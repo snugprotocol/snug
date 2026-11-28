@@ -12,6 +12,7 @@ Part of the [lessons index](../lessons.md).
 - **Run every gate on CI's Node 22 (`export PATH="$HOME/.nvm/versions/node/v22.13.1/bin:$PATH"`), run `pnpm install --frozen-lockfile` after a pull, and print `node --version` inside the gate.** Native modules (`better-sqlite3`) are built for 22; under 24 a green can be turbo replay. (2026-10-04, 2026-10-24)
 - **After any subprocess meant to produce a file, stat the file and read its bytes; a success message is not evidence.** `qlmanage -t` reported success, exited non-zero and wrote nothing; the icon generator re-reads each PNG's IHDR. (2026-08-25)
 - **An empty grep on a file you expect hits in needs a second tool (`grep -a`, ripgrep, Python).** One NUL byte silenced grep; no output is never evidence of absence. (2026-08-10)
+- **One red package in a turbo run hides the reds behind it: after fixing it, run the whole leg again before calling the cause found.** `main`'s db failure masked 27 playground rows with the same cause; CI had shown one failing test for two weeks. A `main` nobody merges to also goes red unseen — date-dependent rows need no commit to break. (2026-11-28)
 
 ### Caches and resolution
 

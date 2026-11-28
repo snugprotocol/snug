@@ -93,7 +93,14 @@ Building a feature got slower as the repo grew. Measured on 2026-11-28: the plan
   - MINOR, taken (each test-first): links with a title, angle brackets or a query now count; links inside a code fence or an HTML comment do not; markdown under another extension and symlinks inside a paged directory are refused instead of skipped; CRLF no longer counts toward a line; an index outside the repo is rejected; the count script computes every rewrite before writing any; PROCESS Gate 6 and `/close-session` wording; the desktop-gate rule a lessons merge had dropped is restored on `lessons/data-loss.md`.
   - Fidelity sample by the reviewer: 19 lessons bullets (18 faithful, 1 weaker — restored) and about 20 code-map rows (all faithful).
   - Not taken: reference-style links are not parsed (a page linked only that way is reported as not linked, which fails safe).
-- State: all changes on `feat/TASK-20261128-context-budgets`; the gate legs are the owner's choice at `/close-session`.
+- **Gate verdict on the final tree (Node 22, `gate:local --legs=workspace,smoke`):** `PARTIAL PASS — 2/6 legs green (workspace, smoke). NOT VERIFIED: e2e, rust, desktop, release. This run is NOT equivalent to ci.yml. Merging on it accepts the gap above.` turbo 30/30 tasks; db 1163/1163; playground 7301 passed, 3 skipped; context-budget OK. Two earlier runs the same day were red on the clock bomb above (db, then playground).
+- State: two commits on `feat/TASK-20261128-context-budgets` (`b4fe22c` the clock fix, `f3b4ed2` the budgets), not pushed; the gate legs are the owner's choice at `/close-session`.
 - Next step: `/close-session` (the owner picks the gate legs), then push, PR, merge.
 - Open questions for the owner: (1) the legacy ceilings leave about 2 KB of headroom on `architecture.md` and `next-steps.md`, so the next task that adds to either must prune first — reversible by raising two numbers; (2) items 1–4 and 7 of the speed-up proposal.
 - **Self-sign-off (High tier):** the only High-tier surface touched is one added command in `gate-local.mjs`'s `workspace` leg; `ci.yml` is unchanged, the gate's own AC3 test passes, and the new check was shown able to fail before it was shown green.
+
+### 2026-11-28 — Claude (Fable 5.2) — session close (Gate 6)
+- Done: the owner chose "merge on current gate" (workspace + smoke; e2e, rust, desktop and release deselected and disclosed). Lessons: two added (`vi.useFakeTimers` no-op on `lessons/tests.md`; a red package masks the reds behind it on `lessons/green-runs.md`), one sharpened (fixed instants, third instance). Docs drift: none beyond this task's own changes. `packages/protocol` untouched → no spec-changelog entry. Memory step done.
+- State: pushed, PR opened, done line added, this file retired in the same PR (ADR-0027).
+- Next step: none for this task. The owner decides items 1–4 and 7 of the speed-up proposal (next-steps 2026-11-28).
+- Open questions: the legacy ceilings' 2 KB headroom (reversible by two numbers).

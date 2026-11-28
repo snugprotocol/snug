@@ -57,6 +57,7 @@ Part of the [lessons index](../lessons.md).
 - **Name the shell by absolute path (`/bin/sh`) in `spawnSync` under a controlled env, and isolate fixture roots under the temp dir.** The command resolves against the child's PATH; real dirs like `/opt/homebrew/bin` reach the real machine. (2026-09-13)
 - **Realpath a macOS temp dir before spawning a script there, and check the script's output exists.** `/var` is a symlink, so the `main` guard skips silently (`publish-starters.mjs` `realBuild`). (2026-10-09)
 - **Rebuild before believing a page-level e2e: it reads the last `dist/` build, not the source.** (2026-09-13)
+- **`vi.useFakeTimers()` is a no-op while timers are already faked: a row that needs a different `toFake` set calls `vi.useRealTimers()` first.** `materialise.test.ts`'s timeout row silently kept the file-wide `Date`-only fake and its `advanceTimersByTimeAsync` advanced nothing. (2026-11-28)
 
 ### Walk the product
 
