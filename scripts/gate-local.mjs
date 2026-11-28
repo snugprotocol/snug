@@ -62,7 +62,7 @@ const REPO = resolve(HERE, '..');
 export const LEGS = [
   {
     name: 'workspace',
-    description: 'build + all package tests + threat-model + sandbox guard (~2 min)',
+    description: 'build + all package tests + threat-model + sandbox guard + context budgets (~2 min)',
     defaultOn: true,
     commands: [
       'pnpm exec turbo run build --force',
@@ -74,6 +74,9 @@ export const LEGS = [
       // above produces.
       'pnpm run check-host-kit',
       'pnpm run check-host-mcp',
+      // The planning docs' byte budgets (ADR-0079). Local only: ci.yml does not run it,
+      // and this gate sits before every merge the maintainer makes.
+      'pnpm run check-context-budget',
       // The gate's own tests. Deliberately self-referential: this script is now
       // the only merge gate, so "the gate is still wired to ci.yml correctly"
       // (AC3) has to be a property the gate itself checks on every run. Note it

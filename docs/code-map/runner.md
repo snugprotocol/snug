@@ -1,0 +1,15 @@
+# Code map — `packages/runner`
+
+Part of the [code map](../code-map.md). One row per concept: what it is, where it lives, which tests cover it.
+
+| Area / concept | Location | Tests |
+|---|---|---|
+| **Iframe runner** — CSP/sandbox, bridge host, transport/db-driver seams, browser-CSP suite template; `TransportResult` carries optional `stopReason`: a parse failure with `max_tokens` charges no strike and answers HOST_ERROR (cut off by the output token limit), not PARSE_FAILED | `packages/runner/src` ✅ | `packages/runner` vitest (184) + child-6 Playwright |
+| **NetHandler seam** — host-assigned `netAppId` binding (never app-claimed, mirrors `dbNamespace`); routes net-request to the handler and posts net-response; value-blind lint (the runner imports no fetch-calling module); oversized net-response → terminal `NET_SIZE_EXCEEDED`; `net` capability flag | `packages/runner/src/{host,transport}.ts` ✅ | `packages/runner` `host-net.test.ts` + `net-value-blind.test.ts` |
+| **Host-kit seams across packages** — runner `RunnerHostBaseOptions.streaming?` (default true) feeds `host-ready.capabilities.streaming` (advertisement only, forwarded by `SnugAppFrame`); db `wasmBinary` on `CreateDbDriverOptions` and `OpenUserDbOptions` via one rule `sqlJsInitConfig` (bytes replace the locator); db `UserDbImportOptions.stripSecrets` (deletes `snug_secrets` + VACUUM before adoption); knowledge `HostPlatform` `'host'`; playground `run/sqlJsEngine.ts` + `run/copy.ts` | `packages/runner/src/{host.ts,react/SnugAppFrame.tsx}` + `packages/db/src/{driver.ts,userdb/userdb.ts}` + `packages/knowledge/src/assemble.ts` + `apps/playground/src/run/{sqlJsEngine,copy}.ts` ✅ | runner `host-lifecycle` + `snug-app-frame` pins · db `wasm-binary` (4) + `userdb` stripSecrets (2) · knowledge `platform-truth` host block (4) · playground `hostWasmWiring` (4) |
+| **Workspace sandbox guard (C2)** — workspace-wide check that no iframe carries `allow-same-origin` (the runner's own `source-guard.test.ts` sees only `packages/runner/src`); reads the sandbox value rather than banning `setAttribute`, so the desktop C2 gate can build probe frames | `scripts/check-sandbox-guard.test.mjs` ✅ | itself (4 checks, node:test; `pnpm run check-sandbox-guard`, run by `pnpm test` and CI) |
+| **Access between apps — the runner's seat** (ADR-0075 §1) — `AccessHandler` in `transport.ts`; db, net and access routed through one `routeCapability` ladder over a `CapabilitySeat` per capability; host-assigned `{ access, accessAppId }` on `RunnerHostOptions` (≡ `dbNamespace`); `capabilities.access` advertised only with a handler; `ACCESS_SIZE_EXCEEDED`; `answerUnparseable`; `accessSeat.ok` handles `write`/`refresh`/`discover`, an unknown op → `MALFORMED` (the 1.1 feature detection); value-blind | `packages/runner/src/{host,transport}.ts` + `packages/runner/src/react/SnugAppFrame.tsx` ✅ | runner `host-access.test.ts` · `host-lifecycle.test.ts` · `snug-app-frame.test.tsx` · `net-value-blind.test.ts` |
+
+## See also — rows on other pages that touch this package
+
+- Open-url capability → [protocol.md](protocol.md)

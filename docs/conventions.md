@@ -43,8 +43,8 @@ Optimize for **clarity and maintainability over cleverness**.
 ## Memory hygiene {#memory-hygiene}
 
 - No work outside a task file; close every session with `/close-session`.
-- Decisions append-only; next-steps dated; lessons to [lessons.md](lessons.md); deep write-ups to [solutions/](solutions/).
-- Load only what a task needs.
+- Decisions append-only; next-steps dated; lessons to the matching page under [lessons/](lessons/) (index: [lessons.md](lessons.md)); deep write-ups to [solutions/](solutions/).
+- Load only what a task needs: indexes first, then the pages for the area touched. Planning docs have byte budgets enforced by `pnpm run check-context-budget` (ADR-0079).
 
 ## Sync rule for the three root AI files {#sync-rule}
 
