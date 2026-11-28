@@ -530,9 +530,12 @@ describe('the access log — appendAccessLog / listAccessLog (the source keeps t
 
   it('when nothing prunable is left — every entry the latest of its kind for a grant the file holds — the write is refused with ACCESS_LIMIT and nothing changes', async () => {
     // Half live, half revoked (recently, so not pruned): the revoked ones hold no live seat.
+    // "Recently" is measured against the clock `putAccessGrant` prunes on — the real one here —
+    // so the stop is dated from now. A fixed instant made this row a time bomb: it went red on
+    // 2026-11-09, thirty days (`ACCESS_ENDED_RETENTION_MS`) after the old fixed date.
     for (let i = 0; i < ACCESS_LOG_MAX_ENTRIES; i += 1) {
       const revoked = i % 2 === 1;
-      const held = grant(revoked ? { status: 'revoked', revokedAt: AT } : {});
+      const held = grant(revoked ? { status: 'revoked', revokedAt: daysAgo(1) } : {});
       db.putAccessGrant(held);
       db.appendAccessLog(LEDGER, entry(revoked ? 'revoked' : 'granted', held.id, sec(i)));
     }

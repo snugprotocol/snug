@@ -172,6 +172,13 @@ const namesOf = (set: MaterialisedSet): string[] => set.tables.map((table) => ta
 const sortRows = (rows: unknown[][]): unknown[][] => [...rows].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
 beforeEach(async () => {
+  // The user DB prunes ended grants on its OWN clock (`Date.now()` in `putAccessGrant`, thirty days:
+  // `ACCESS_ENDED_RETENTION_MS`), while this file plants grants around the fixed T0 and hands the
+  // engine an injected clock. Against the real clock every such grant became prunable thirty days
+  // after T0 and these rows went red on `main` (2026-11-09). Only `Date` is faked, at T0, so the two
+  // clocks agree and polling timers stay real.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(T0);
   resetAccessSession();
   resetScopedReadForTests();
   localStorage.removeItem(NO_ACCESS_ASKS_KEY);
@@ -458,7 +465,11 @@ describe('D-PR2-6 / D-PR2-18 materialise — every grant-level failure is a skip
     const grant = await grantFor({ duration: 'always' });
     const svc = accessService();
     configureScopedRead({ createWorker: silentWorkers(), wasm: { wasmUrl: locateWasm() }, now: () => clock.now });
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // `useFakeTimers` is a no-op while timers are already faked, so the file-wide `Date` fake is
+    // taken down first; this row then fakes the timeout's timers as well, with `Date` still at T0.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(T0);
     let set: MaterialisedSet | undefined;
     void svc.materialise(chatClosed()).then((answer) => {
       set = answer;

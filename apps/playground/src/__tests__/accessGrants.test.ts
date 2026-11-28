@@ -26,7 +26,7 @@
 // each way, live accesses only, session ones included — and the offer's belt: `carryOut` refuses
 // ANY write on a pending the source offered (`offeredBy: 'source'`), writing nothing.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { UserDb } from '@snugprotocol/db';
 import {
@@ -112,6 +112,13 @@ let askSeq = 0;
 const askFrame = (): AccessRequestFrame => ({ v: PROTOCOL_VERSION, type: FRAME_TYPES.accessRequest, requestId: `ask-${++askSeq}`, instanceId: 'i1', op: 'request', purpose: 'to show spending' });
 
 beforeEach(async () => {
+  // The user DB prunes ended grants on its OWN clock (`Date.now()` in `putAccessGrant`, thirty days:
+  // `ACCESS_ENDED_RETENTION_MS`), while this file plants grants around the fixed T0 and hands the
+  // engine an injected clock. Against the real clock every such grant became prunable thirty days
+  // after T0 and these rows went red on `main` (2026-11-09). Only `Date` is faked, at T0, so the two
+  // clocks agree and polling timers stay real.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(T0);
   resetAccessSession();
   resetScopedReadForTests();
   clock = { now: T0 };
@@ -131,6 +138,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const off of unregister) off();
   resetAccessSession();
   resetScopedReadForTests();
