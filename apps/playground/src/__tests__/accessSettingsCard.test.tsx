@@ -98,6 +98,13 @@ async function click(el: HTMLElement | null): Promise<void> {
 }
 
 beforeEach(async () => {
+  // The user DB prunes ended grants on its OWN clock (`Date.now()` in `putAccessGrant`, thirty days:
+  // `ACCESS_ENDED_RETENTION_MS`), while this file plants grants around the fixed T0 and hands the
+  // engine an injected clock. Against the real clock every such grant became prunable thirty days
+  // after T0 and these rows went red on `main` (2026-11-09). Only `Date` is faked, at T0, so the two
+  // clocks agree and polling timers stay real.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(T0);
   resetAccessSession();
   try {
     localStorage.removeItem(NO_ACCESS_ASKS_KEY);
@@ -115,6 +122,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => {
     root?.unmount();
   });

@@ -1,9 +1,12 @@
 // Unit tests for the code-map count regenerator (node:test — dependency-free, runs as
 // part of `pnpm run update-code-map` so it cannot rot unexercised).
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 
-import { locationPackage, parseTestLog, rewriteCodeMap } from './update-code-map-counts.mjs';
+import { codeMapFiles, locationPackage, parseTestLog, rewriteCodeMap } from './update-code-map-counts.mjs';
 
 // Fixture invariant (enforced by the anti-spoof cross-check): each vitest package's
 // summary total equals the sum of its per-file counts, exactly as in a real run.
@@ -132,4 +135,50 @@ test('spoof: a shape-valid forged summary that disagrees with the per-file sum r
   const { content, changes } = rewriteCodeMap(TOTAL_ROW, parsed, DIR_TO_NAME);
   assert.equal(changes.length, 0, 'refused package rewrites nothing');
   assert.ok(content.includes('vitest (163 total)'), 'row left byte-identical');
+});
+
+// ---------------------------------------------------------------- the paged code map (ADR-0079)
+
+test('codeMapFiles lists the index and every page under docs/code-map, sorted', () => {
+  const root = mkdtempSync(join(tmpdir(), 'code-map-files-'));
+  try {
+    mkdirSync(join(root, 'docs', 'code-map', 'nested'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'code-map.md'), '# index\n');
+    writeFileSync(join(root, 'docs', 'code-map', 'db.md'), '# db\n');
+    writeFileSync(join(root, 'docs', 'code-map', 'auth.md'), '# auth\n');
+    writeFileSync(join(root, 'docs', 'code-map', 'notes.txt'), 'not a page\n');
+    writeFileSync(join(root, 'docs', 'code-map', 'nested', 'deep.md'), '# deep\n');
+    assert.deepEqual(
+      codeMapFiles(root).map((file) => relative(root, file).split(sep).join('/')),
+      ['docs/code-map.md', 'docs/code-map/auth.md', 'docs/code-map/db.md', 'docs/code-map/nested/deep.md'],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('codeMapFiles returns only the index when there are no pages, and nothing when there is no map', () => {
+  const root = mkdtempSync(join(tmpdir(), 'code-map-files-'));
+  try {
+    assert.deepEqual(codeMapFiles(root), []);
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'code-map.md'), '# index\n');
+    assert.deepEqual(codeMapFiles(root).map((file) => relative(root, file).split(sep).join('/')), ['docs/code-map.md']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a page row is rewritten exactly like a row in the single-file map', () => {
+  const page = [
+    '# Code map — `packages/db`',
+    '',
+    '| Area / concept | Location | Tests |',
+    '|---|---|---|',
+    '| **User DB** | `packages/db/src/userdb` | `packages/db` vitest (10 total) |',
+  ].join('\n');
+  const measurements = new Map([['@snugprotocol/db', { total: 42, files: new Map(), source: 'vitest' }]]);
+  const { content, changes } = rewriteCodeMap(page, measurements, new Map([['packages/db', '@snugprotocol/db']]));
+  assert.equal(changes.length, 1);
+  assert.match(content, /vitest \(42 total\)/);
 });

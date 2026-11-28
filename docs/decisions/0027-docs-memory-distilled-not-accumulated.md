@@ -1,6 +1,6 @@
 # 0027 — Docs memory is distilled, not accumulated
 
-- **Status:** accepted (plan approved by owner 2026-08-15)
+- **Status:** accepted (plan approved by owner 2026-08-15); amended by [0079](0079-context-budgets-enforced-by-the-gate.md), 2026-11-28 — the budgets are enforced by a gate check, and lessons and the code map are paged
 - **Date:** 2026-08-15
 - **Task:** TASK-20260815-docs-context-cleanup
 

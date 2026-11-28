@@ -10,8 +10,9 @@ or manually:
 ```
 New task: <what and why, 2–5 sentences>.
 Acceptance criteria: <list>. Out of scope: <list>.
-Create the task file in docs/tasks/active/ from docs/tasks/TEMPLATE.md, read
-docs/architecture.md + docs/code-map.md + docs/lessons.md + relevant docs/decisions/
+Create the task file in docs/tasks/active/ from docs/tasks/TEMPLATE.md, read only what
+the task touches (the area's section of docs/architecture.md, its page under
+docs/code-map/, the theme pages docs/lessons.md selects, relevant docs/decisions/)
 and the actual code, write the plan into the task file (note spec-sync impact if
 packages/protocol is touched), create the branch, and STOP for my approval.
 ```

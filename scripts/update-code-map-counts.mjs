@@ -1,6 +1,9 @@
 #!/usr/bin/env node
-// update-code-map-counts.mjs — regenerate the test-count numbers in docs/code-map.md's
-// Tests column from a real `pnpm test` run (TASK-20260805-doctrines-devex, roadmap A15).
+// update-code-map-counts.mjs — regenerate the test-count numbers in the code map's Tests
+// column from a real `pnpm test` run (TASK-20260805-doctrines-devex, roadmap A15).
+//
+// The code map is an index (docs/code-map.md) plus one page per package under
+// docs/code-map/ (ADR-0079); every one of those files is rewritten the same way.
 //
 // The counts drift every task and were re-baselined by hand. This script rewrites ONLY
 // the numbers it can resolve from a measured run and leaves everything else
@@ -21,7 +24,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // ------------------------------------------------------------------ parse the run log
@@ -202,6 +205,26 @@ export function workspaceDirToName(root) {
   return map;
 }
 
+/**
+ * The files that make up the code map: the index, then every markdown page under
+ * docs/code-map/ (recursive), sorted. Absolute paths; empty when there is no map.
+ */
+export function codeMapFiles(root) {
+  const index = join(root, 'docs', 'code-map.md');
+  if (!existsSync(index)) return [];
+  const pages = [];
+  const walk = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const next = join(dir, entry.name);
+      if (entry.isDirectory()) walk(next);
+      else if (entry.name.endsWith('.md')) pages.push(next);
+    }
+  };
+  walk(join(root, 'docs', 'code-map'));
+  return [index, ...pages.sort()];
+}
+
 function main() {
   const root = repoRoot();
   const fromFlag = process.argv.indexOf('--from');
@@ -229,17 +252,27 @@ function main() {
     console.error('No per-package test output recognized in the run log — nothing rewritten.');
     process.exit(1);
   }
-  const mapPath = join(root, 'docs', 'code-map.md');
-  const before = readFileSync(mapPath, 'utf8');
-  const { content, changes } = rewriteCodeMap(before, measurements, workspaceDirToName(root));
-  if (changes.length === 0) {
-    console.log('docs/code-map.md test counts already match the measured run — no changes.');
-    return;
+  const files = codeMapFiles(root);
+  if (files.length === 0) {
+    console.error('docs/code-map.md not found — nothing to rewrite.');
+    process.exit(1);
   }
-  writeFileSync(mapPath, content);
-  console.log(`Updated ${changes.length} row(s) in docs/code-map.md:`);
-  for (const change of changes) {
-    console.log(`  - ${change.row}\n      ${change.from}\n    → ${change.to}`);
+  const dirToName = workspaceDirToName(root);
+  // Compute every rewrite before writing any, so a failure cannot leave the map half-updated.
+  const rewrites = files
+    .map((file) => ({ file, ...rewriteCodeMap(readFileSync(file, 'utf8'), measurements, dirToName) }))
+    .filter((rewrite) => rewrite.changes.length > 0);
+  let updated = 0;
+  for (const { file, content, changes } of rewrites) {
+    writeFileSync(file, content);
+    updated += changes.length;
+    console.log(`Updated ${changes.length} row(s) in ${relative(root, file)}:`);
+    for (const change of changes) {
+      console.log(`  - ${change.row}\n      ${change.from}\n    → ${change.to}`);
+    }
+  }
+  if (updated === 0) {
+    console.log(`The code map's test counts already match the measured run — no changes (${files.length} files read).`);
   }
 }
 

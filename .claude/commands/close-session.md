@@ -21,7 +21,7 @@ available. **`pnpm run gate:local` is the only thing between this commit and `ma
 First run `pnpm run gate:local --list` to show the legs, then **ASK the user which to run**,
 using the AskUserQuestion tool with a multi-select and these defaults:
 
-- `workspace` — **checked** (build + all package tests + threat-model + sandbox guard, ~2 min)
+- `workspace` — **checked** (build + all package tests + threat-model + sandbox guard + context budgets, ~2 min)
 - `smoke` — **checked** (server boot + CSP header, ~10 s)
 - `e2e` — unchecked (Playwright, ~6 min)
 - `rust` — unchecked (cargo test, ~1 min)
@@ -50,24 +50,40 @@ why; if code changed, create one retroactively.
 
 ## Step 2 — Lessons
 
-Surprises, wrong assumptions, bug patterns, landmines → `docs/lessons.md` (deep write-ups →
-`docs/solutions/`). None? State "no lessons" explicitly.
+Surprises, wrong assumptions, bug patterns, landmines → the matching theme page under
+`docs/lessons/` (index: `docs/lessons.md`; deep write-ups → `docs/solutions/`). One bullet
+per rule: the rule in bold, one clause on where it bit, the date. Check the page first — if
+the rule is already there, sharpen that bullet instead of adding a second. None? State "no
+lessons" explicitly.
 
 ## Step 3 — Docs
 
-Fix drift — architecture, code-map, conventions, glossary, next-steps (dated) — in the same
-branch. ADR if a decision was made. **If `packages/protocol` changed: spec-changelog entry +
+Fix drift — architecture, the code-map page for each package touched, conventions, glossary,
+next-steps (dated; prune what shipped) — in the same branch. ADR if a decision was made. **If `packages/protocol` changed: spec-changelog entry +
 spec-sync plan.** Honor the root-file sync rule (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`).
+
+## Step 3b — Memory (ADR-0079)
+
+Your session auto-memory, if your tool keeps one: a task that is closed gets no memory
+file — move any fact the repo does not record into an existing reference note and delete the
+rest; keep the memory index to one pointer line per file, with no status text.
 
 ## Step 4 — Retire the task file, then commit
 
-If this task is finished and about to merge: add one line to `docs/tasks/done/INDEX.md` and
+If this task is finished and about to merge: add one line to `docs/tasks/done/INDEX.md` (id ·
+title · PR · ADRs · one-clause outcome; at most 400 bytes, the gate enforces it) and
 delete the task file (ADR-0027; git history keeps the full text). This has to happen BEFORE
 the commit — a task file retired after the merge would need a second PR to land.
 
 Not finished? Leave the task file in `active/` and say so in the journal.
 
-Then show `git status` and commit everything (task-id-prefixed).
+Then run `pnpm run check-context-budget` — after every doc write above, because the
+lessons, the docs and the done line are exactly what it grades. If it is red, distill or
+page the doc it names (merge overlapping entries, drop what later work superseded; git
+history keeps it) and run it again. Never raise a budget to get green.
+
+Then show `git status` and commit this task's files by name (task-id-prefixed). Leave
+unrelated local changes out of the commit.
 
 ## Step 5 — Push and open the PR
 

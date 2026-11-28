@@ -27,8 +27,8 @@ Optimize for **clarity and maintainability** over cleverness.
 | Page | What it is | Load when |
 |------|-----------|-----------|
 | [product-vision.md](product-vision.md) | What Snug is, differentiators, v1 scope, roadmap | Any product/scope call |
-| [architecture.md](architecture.md) | Current architecture + dependency graph | Designing or changing structure |
-| [code-map.md](code-map.md) | "Where does X live" across the repo | Finding the right file to touch |
+| [architecture.md](architecture.md) | Current architecture + dependency graph | Designing or changing structure — read Components, Dependency graph and the section for the area touched, not the whole file |
+| [code-map.md](code-map.md) | "Where does X live" — an index of one page per package under [code-map/](code-map/) | Finding the right file to touch — read the index, then only the page for the package touched |
 
 ## Working agreements
 
@@ -50,7 +50,7 @@ Optimize for **clarity and maintainability** over cleverness.
 | [spec-changelog.md](spec-changelog.md) | Every change pushed to `snugprotocol/spec`, with task id | Any protocol change; preparing a spec release |
 | [whitepaper/](whitepaper/README.md) | The protocol whitepaper (PDF) — source, build, and the spec-conformance checker | Explaining *why* the protocol is shaped this way; any edit to the paper |
 | [decisions/](decisions/README.md) | Append-only ADRs | Understanding *why* |
-| [lessons.md](lessons.md) | Append-only rules learned the hard way | **Always at Gate 2**; append at Gate 6 |
+| [lessons.md](lessons.md) | Rules learned the hard way — an index of theme pages under [lessons/](lessons/) | **At Gate 2:** read the index, then only the pages its "load when" lines select; add or merge a rule at Gate 6 |
 | [glossary.md](glossary.md) | Domain terms (envelope, bridge, micro app…) | Meeting an unfamiliar term |
 | [good-first-issues.md](good-first-issues.md) | Curated contributor entry points, mirrored on the `good first issue` label | Community/contributor work; keep true when fixing a listed item |
 | [security/](security/) | Threat models and security deltas — what each change added to the attack surface, and what is **accepted and not mitigated** | Any auth/credential/sandbox change; before shipping a security-bearing rewrite |
@@ -67,4 +67,5 @@ Pre-launch strategy, market audits and launch operations are maintained **outsid
 - **Edit the wiki, not the root files** ([conventions.md](conventions.md#sync-rule)).
 - **Decisions are append-only** — new ADR per decision; a superseding ADR updates the old one's status line in the same change.
 - **Distill, don't only append (ADR-0027).** Working tree = currently-true memory; git history = archive. Done tasks compact to one line in `tasks/done/INDEX.md`; lessons merge/drop when superseded; next-steps prunes shipped/superseded items on every touch.
+- **Budgets are a gate (ADR-0079).** `pnpm run check-context-budget` caps the docs loaded at planning time. A red budget is fixed by distilling or paging, never by raising the number.
 - **Amend conventions/standards in the same change** that motivates them.

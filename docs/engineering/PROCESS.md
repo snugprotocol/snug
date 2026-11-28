@@ -12,7 +12,7 @@ Working agreements on top: [conventions.md](../conventions.md) · [architecture.
 Create the task file from [tasks/TEMPLATE.md](../tasks/TEMPLATE.md) (or `/start-task`). WHAT and WHY, acceptance criteria, out-of-scope, risk tier.
 
 ## Gate 2 — Plan
-Read [architecture.md](../architecture.md), [code-map.md](../code-map.md), open ADRs, [lessons.md](../lessons.md), relevant [solutions/](../solutions/) **and the actual code**; write the plan INTO the task file: files to touch, test plan, cross-package impact, spec-sync implications (does this touch `packages/protocol` schemas? → [SPEC_SYNC.md](SPEC_SYNC.md)). Owner approves before implementation.
+Read only what the task touches (ADR-0079): in [architecture.md](../architecture.md) the Components and Dependency graph sections plus the section for the area touched; the [code-map.md](../code-map.md) index, then the page for each package touched; the [lessons.md](../lessons.md) index, then the theme pages its "load when" lines select; open ADRs, relevant [solutions/](../solutions/) **and the actual code**. Then write the plan INTO the task file: files to touch, test plan, cross-package impact, spec-sync implications (does this touch `packages/protocol` schemas? → [SPEC_SYNC.md](SPEC_SYNC.md)). Owner approves before implementation.
 
 ## Gate 3 — Tests first
 Failing tests before implementation ([TDD.md](TDD.md)). One per acceptance criterion; regression test per bug; **negative tests for anything touching C1/C2** (e.g. an app envelope carrying an `Authorization` header must be stripped; an iframe with `allow-same-origin` must fail CI).
@@ -24,9 +24,9 @@ One branch per task — `feat/TASK-<id>` or `fix/TASK-<id>` off `main`. Small ta
 Run suites of every package touched **plus dependents** (graph in [architecture.md](../architecture.md); in doubt → `pnpm test` at root). AI review first, human second — diff AND task file.
 
 ## Gate 6 — Close the loop (never skip)
-`/close-session`: journal entry → lessons → doc drift fixed in the same branch → ADR if a decision was made → **spec-changelog entry if `packages/protocol` changed** → commit everything. Merged & done → add one line to `tasks/done/INDEX.md` and delete the task file (ADR-0027; git history is the archive).
+`/close-session`: journal entry → lessons → doc drift fixed in the same branch → ADR if a decision was made → **spec-changelog entry if `packages/protocol` changed** → `pnpm run check-context-budget` → commit this task's files. Merged & done → add one line to `tasks/done/INDEX.md` and delete the task file (ADR-0027; git history is the archive).
 
-**Distill, don't only append (ADR-0027).** Memory the agent loads every session stays small: prune shipped/superseded `next-steps` items on every touch; merge or drop `lessons.md` rules that later work superseded; a superseding ADR updates the old ADR's status line in the same change. Git keeps every historical byte — the working tree keeps only what is currently true.
+**Distill, don't only append (ADR-0027).** Memory the agent loads every session stays small: prune shipped/superseded `next-steps` items on every touch; merge or drop rules on the `lessons/` pages that later work superseded; a superseding ADR updates the old ADR's status line in the same change. Git keeps every historical byte — the working tree keeps only what is currently true. **The budget is a gate (ADR-0079):** `pnpm run check-context-budget` fails when a planning doc outgrows its budget; the fix is to distill or page the doc, never to raise the number.
 
 ## Handoffs
 `/handoff` then `/pickup <task-id>`. A handoff to future-you is still a handoff.
