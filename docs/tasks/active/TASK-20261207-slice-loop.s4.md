@@ -17,3 +17,13 @@
   - 0041's status is a multi-line block. The amendment is appended to its last status line, so only that line changes.
   - The 0001 index line now also names the earlier 0027 amendment, which was missing.
   - ADR-0080 carries an `Amends:` header line. The template has none; it follows 0076/0077 practice.
+
+### 2026-12-07 — slice 4 verifier (sonnet/medium)
+PASS
+
+1. No gaps. Check 1: ADR-0080 has Status/Date/Task, Context, Decision, Alternatives, Consequences (32 lines, 4.8 KB). Decision points 1-7 cover fresh agent per slice, model/effort with ceiling and fallback, sequence or parallel, thin conductor, stop list (linked by anchor to PROCESS.md, not restated), merge on green CI, High-tier fresh-context plan review, and an `Amends:` line (0001, 0041).
+2. Check 2: 0001 and 0041 each change one status line only. Both are justified: 0001 for the human-merge process, 0041:47 "direct human control" for the leg selection. In the grep of docs/decisions, "owner approved the plan" in 0018/0019/0026/0028/0029/0038/0039/0061/0065/0068/0078 is history, and "human review" in 0017/0022 concerns product templates. 0076:125 (owner pushes the spec) stays as stop-list item 1 or 3. No missed amendment.
+3. Check 3: README 0080 line sits in order after 0079. The 0001 and 0041 annotations match their files.
+4. Check 4: `node scripts/check-context-budget.mjs` exits 0.
+
+Nits: (a) 0041's amendment is appended inside a long status block, so its README annotation is the more visible one. (b) The `Amends:` header is not in the template, per the builder's deviation note.
