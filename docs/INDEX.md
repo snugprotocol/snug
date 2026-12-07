@@ -35,7 +35,7 @@ Optimize for **clarity and maintainability** over cleverness.
 | Page | What it is | Load when |
 |------|-----------|-----------|
 | [conventions.md](conventions.md) | Hard constraints, code style, deps policy, security, testing, memory hygiene | Before writing or reviewing any code |
-| [engineering/PROCESS.md](engineering/PROCESS.md) | **The six-gate process** — task files, risk tiers, release rules, Definition of Done | Starting, resuming, or closing any work |
+| [engineering/PROCESS.md](engineering/PROCESS.md) | **The six-gate process** — task files, the owner stop list, the slice loop (ADR-0080), risk tiers, release rules, Definition of Done | Starting, resuming, or closing any work |
 | [engineering/TDD.md](engineering/TDD.md) | Test-first policy + test command table | Before writing tests/implementation |
 | [engineering/SPEC_SYNC.md](engineering/SPEC_SYNC.md) | **How this repo drives the `spec` repo** | Any protocol/schema change |
 | [engineering/PROMPT_TEMPLATES.md](engineering/PROMPT_TEMPLATES.md) | Copy-paste prompts per workflow stage | Steering an agent manually |

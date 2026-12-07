@@ -14,14 +14,31 @@ Create the task file in docs/tasks/active/ from docs/tasks/TEMPLATE.md, read onl
 the task touches (the area's section of docs/architecture.md, its page under
 docs/code-map/, the theme pages docs/lessons.md selects, relevant docs/decisions/)
 and the actual code, write the plan into the task file (note spec-sync impact if
-packages/protocol is touched), create the branch, and STOP for my approval.
+packages/protocol is touched), add a Slices table (per slice: goal, After, model,
+effort), create the branch, commit the task file and plan, and go. Stop for me only for
+the list in docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner.
 ```
 
-## Approve the plan → implement (Gate 3–4)
+## Run the slice loop → implement (Gate 3–4)
+Slash-less tools: act as the conductor. Per ready row of the task file's Slices table,
+start one fresh agent with the slice brief below; read back only its one-line reply.
 ```
-Plan approved. Proceed test-first per docs/engineering/TDD.md: show me the failing
-tests before implementation, small task-id-prefixed commits, journal as you go.
+Run the slices of task <task-id> per docs/engineering/PROCESS.md#the-slice-loop.
+Pick each row whose After slices are done; use the row's Model and Effort. After each
+slice: check saved state (Slices row, commit), then go on. Proceed test-first per
+docs/engineering/TDD.md. Stop only for the stop list (PROCESS.md#when-the-agent-stops-for-the-owner).
 ```
+
+### Slice brief (copy per slice)
+```
+You deliver ONE slice of <task-id>, row <n>, on branch <branch>. Cold start: read the
+task file's header, Spec, Plan, Slices, Decisions and last two journal entries, the root
+AI file, and the docs the plan names. Do exactly the Plan's S<n> bullet. Small
+task-id-prefixed commits; journal entry; set the Slices row to done with your last
+commit sha. Decide open points by the nearest faithful reading and record a deviation.
+Reply ONE line: DONE <n> <sha> | OWNER <n> | SPLIT <n> | BLOCKED <n>.
+```
+The full template (checks, owner-question format, split rule) is in `.claude/commands/run-slices.md`.
 
 ## Resume (any gate)
 ```
@@ -32,7 +49,9 @@ tests before implementation, small task-id-prefixed commits, journal as you go.
 ```
 Run the suites of every package this task touched plus their dependents
 (docs/architecture.md dependency graph; in doubt run `pnpm test`).
-Then AI code review. Report failures verbatim — do not fix in the same breath.
+Then AI code review (a fresh-context agent given the diff and the task file); fix
+the findings; open the PR and merge it once required CI checks are green (ADR-0080).
+Report failures verbatim. Never push to main. Stop list: PROCESS.md#when-the-agent-stops-for-the-owner.
 ```
 
 ## Hand off / end session / record a decision

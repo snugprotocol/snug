@@ -11,7 +11,7 @@
   to merge past reds — is why ADR-0058 parked the Windows leg rather than leaving it red.
   Originally accepted 2026-08-20 (owner decision at Gate 2; shipped with
   TASK-20260820-local-ci-gate), amending the operating assumption behind
-  `.github/workflows/ci.yml` (authored TASK-20260812-desktop-hub-scaffold P5).
+  `.github/workflows/ci.yml` (authored TASK-20260812-desktop-hub-scaffold P5). **Amended by [0080](0080-slice-loop.md)** (2026-12-07): §2's per-merge leg selection is no longer an owner beat — the agent picks the legs from the diff.
 - **Date:** 2026-08-20
 - **Task:** TASK-20260820-local-ci-gate
 

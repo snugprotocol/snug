@@ -1,6 +1,6 @@
 # SPEC_SYNC — how this repo drives `snugprotocol/spec`
 
-**This monorepo is the master.** The `spec` repo is a clean, human-readable publication of the protocol — `SPEC.md`, `schemas/`, the whitepaper PDF, a README — no process files, no code, no churn. It is **never edited directly**; every change lands there from here. Its `main` takes pull requests only (branch protection), and every push is the owner's own act after an explicit ask in the session (PROCESS.md release rules).
+**This monorepo is the master.** The `spec` repo is a clean, human-readable publication of the protocol — `SPEC.md`, `schemas/`, the whitepaper PDF, a README — no process files, no code, no churn. It is **never edited directly**; every change lands there from here. Its `main` takes pull requests only (branch protection), and every push is the owner's own act after an explicit ask in the session (PROCESS.md release rules; stop-list items 1 and 3).
 
 ## Source of truth
 - Envelope message types + zod schemas: `packages/protocol/src/` (JSON Schema exported byte-identical to `packages/protocol/schemas/` by `pnpm --filter @snugprotocol/protocol gen:schemas`; `schemas-stable.test.ts` pins the sixteen file names and committed == generated).
