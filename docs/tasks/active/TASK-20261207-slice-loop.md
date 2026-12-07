@@ -89,8 +89,8 @@ Tests: no code changes. Each slice's targeted check is `pnpm run check-context-b
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | PROCESS.md stop list + slice loop + gates/tiers/DoD; TEMPLATE.md Slices + Owner questions; tasks/README | — | opus | high | open | |
-| 2 | New `.claude/commands/run-slices.md` (request §5, repo-mapped) | — | opus | high | open | |
+| 1 | PROCESS.md stop list + slice loop + gates/tiers/DoD; TEMPLATE.md Slices + Owner questions; tasks/README | — | opus | high | in-progress | |
+| 2 | New `.claude/commands/run-slices.md` (request §5, repo-mapped) | — | opus | high | in-progress | |
 | 3 | start-task, pickup, adr, handoff, close-session: remove stops, chain into /run-slices | 1, 2 | sonnet | medium | open | |
 | 4 | ADR-0080 + index + amended ADRs' status lines | 1, 2 | opus | medium | open | |
 | 5 | PROMPT_TEMPLATES, root AI files ×3, CONTRIBUTING, .github text, INDEX, code-map/tooling, lessons/process | 3, 4 | sonnet | low | open | |
