@@ -1,0 +1,19 @@
+### 2026-12-07 — slice 4 (opus/medium)
+- **Changed**: new `docs/decisions/0080-slice-loop.md` (Context, seven-point Decision, Alternatives, Consequences; the stop list is linked by anchor, not restated). Added the 0080 index line to `docs/decisions/README.md`.
+- **Amended ADRs** (status line only, ADR-0027 rule; index lines given a status):
+  - **0001**: the process. Verification and the merge are no longer a human beat. The PROCESS.md intro "humans own … verification" and Gate 5 "AI first, human second" derive from it.
+  - **0041**: §2 "the user selects legs per merge at `/close-session` … under direct human control". The agent now picks the legs from the diff (D6).
+- **Checked, not amended**:
+  - 0058 has no human-merge or leg-selection rule. 0080 relies on its required CI.
+  - 0047, 0054, 0064 and other "explicit ask" release rules stay, as stop-list items 1 and 3 (D7).
+  - "Owner approved the plan" in 0004–0079 status lines records history, not a standing rule.
+  - The "human review" in 0017 and 0022 is about product templates, not process.
+  - 0027's retirement rule is unchanged.
+- **Tests**: `node scripts/check-context-budget.mjs` · tree s4 HEAD · exit 0
+- **Tests**: `git diff 174f937 --stat` → only `docs/decisions/{0001,0041,0080,README}` + this side file
+- **Tests**: `git diff 174f937 -- docs/decisions/0001* docs/decisions/0041*` → one status line each
+- **Deviations**:
+  - The brief's `git diff d35bd01 --stat` also lists slices 1–2, which merged after d35bd01. The check was run against this sub-branch's base, 174f937.
+  - 0041's status is a multi-line block. The amendment is appended to its last status line, so only that line changes.
+  - The 0001 index line now also names the earlier 0027 amendment, which was missing.
+  - ADR-0080 carries an `Amends:` header line. The template has none; it follows 0076/0077 practice.

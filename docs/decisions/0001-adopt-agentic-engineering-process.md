@@ -1,6 +1,6 @@
 # 0001 — Adopt the agentic engineering process
 
-- **Status:** accepted (amended by 0027 — memory is distilled, not only appended)
+- **Status:** accepted (amended by 0027 — memory is distilled, not only appended; amended by [0080](0080-slice-loop.md), 2026-12-07 — a planned task runs to merge in a slice loop: AI review, and the agent merges on green CI; the owner is asked only the stop list)
 - **Date:** 2026-07-31
 - **Task:** TASK-20260731-bootstrap
 
