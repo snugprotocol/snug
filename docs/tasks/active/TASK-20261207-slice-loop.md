@@ -1,6 +1,6 @@
 # TASK-20261207-slice-loop: Slice loop — a planned task runs to merge on its own
 
-- **Status**: in-progress
+- **Status**: done
 - **Owner**: jeetu (conductor: Claude Code, Opus 5.5)
 - **Risk tier**: medium — the table says Low (docs and `.claude/commands/` only; no code, no CI config), but the change moves merge authority from the owner to the agent, so every slice gets a fresh AI verifier
 - **Branch**: `feat/TASK-20261207-slice-loop` (worktree `/Users/jeetu/SnugProtocol/snug-slice-loop`)
@@ -94,7 +94,7 @@ Tests: no code changes. Each slice's targeted check is `pnpm run check-context-b
 | 3 | start-task, pickup, adr, handoff, close-session: remove stops, chain into /run-slices | 1, 2 | sonnet | medium | done | 721e9c9 |
 | 4 | ADR-0080 + index + amended ADRs' status lines | 1, 2 | opus | medium | done | f5813ca |
 | 5 | PROMPT_TEMPLATES, root AI files ×3, CONTRIBUTING, .github text, INDEX, code-map/tooling, lessons/process | 3, 4 | sonnet | low | done | 05aa7d2 |
-| 6 | CLOSE-OUT: full suite, AI review fixed, stop grep (AC7), row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 5 | sonnet | medium | in-progress | |
+| 6 | CLOSE-OUT: full suite, AI review fixed, stop grep (AC7), row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 5 | sonnet | medium | done | 808b5e8 |
 
 ## Owner questions
 
@@ -244,3 +244,10 @@ Nits: (a) 0041's amendment is appended inside a long status block, so its README
 - Nits (no FAIL):
   1. docs/engineering/PROMPT_TEMPLATES.md:13 — manual start prompt omits "print the plan in ≤ 15 lines" (request §3) and the one-batch item-4 question rule.
   2. docs/engineering/PROMPT_TEMPLATES.md:34 — short slice brief omits "never commit/merge to main", IN SEQUENCE/PARALLEL and the side-file rule; mitigated by the pointer at :41 to run-slices.md.
+
+### 2026-12-07 — slice 6 close-out (sonnet/medium)
+- **Full suite**: `pnpm test` (Node 22.13.1) on tree e307159, exit 0. Full suite: exit 0 on e307159 (next-steps edit 808b5e8 is docs-only; `node scripts/check-context-budget.mjs` exit 0 after it, next-steps 163,170 of 168,960 B).
+- **AI review (D3)**: fresh sonnet reviewer on `git diff origin/main...HEAD`: NONE. It noted one broken link, `docs/code-map/tooling.md` to `runbooks/publish-starters.md`, which exists unchanged on origin/main, so it is out of scope and not fixed here.
+- **AC status**: AC1 PROCESS.md stop list and slice-loop sections present; AC2 TEMPLATE Slices and Owner questions present; AC3 run-slices.md exists; AC4 five commands point at the stop list, start-task and pickup chain into /run-slices; AC5 ADR-0080 indexed, 0001 and 0041 status lines updated; AC6 root files' shared bodies identical, 3.4 KB each; AC7 grep below; AC8 budget green locally, CI gate runs on the PR.
+- **AC7 survivors** (all fine, no contradictions): commands adr:7, close-session:17, handoff:7, pickup:7, start-task:7, run-slices:9-11, CLAUDE/AGENTS/GEMINI:22, PROMPT_TEMPLATES:18,19,29,54, TEMPLATE:35, PROCESS:11-22 = pointers to or the list itself; close-session:34, run-slices:187, :254 = item 2 and the blocked-owner procedure; close-session:92-94,100, run-slices:226 = wait for CI and merge with no confirmation; run-slices:23 = "0 approvals" ruleset fact; run-slices:106,135,141 = wait for parallel slices or missing task id; start-task:9,13,14 and pickup:11 = "not approval, do not wait"; PROCESS:25,47 = item 4 questions batched; PROCESS:60,66,68,69 = High-tier C1/C2 and release rules (items 1 and 3); SPEC_SYNC:3 = "human-readable"; CODEOWNERS:8 = outside-PR maintainer review; security.md:3 and ci.yml = unrelated wording.
+- **Deviations**: next-steps prune took the shipped stage-0 narrative of the 2026-08-24 entry down to its open follow-ups.
