@@ -94,7 +94,7 @@ Tests: no code changes. Each slice's targeted check is `pnpm run check-context-b
 | 3 | start-task, pickup, adr, handoff, close-session: remove stops, chain into /run-slices | 1, 2 | sonnet | medium | done | 721e9c9 |
 | 4 | ADR-0080 + index + amended ADRs' status lines | 1, 2 | opus | medium | done | f5813ca |
 | 5 | PROMPT_TEMPLATES, root AI files ×3, CONTRIBUTING, .github text, INDEX, code-map/tooling, lessons/process | 3, 4 | sonnet | low | done | 05aa7d2 |
-| 6 | CLOSE-OUT: full suite, AI review fixed, stop grep (AC7), row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 5 | sonnet | medium | open | |
+| 6 | CLOSE-OUT: full suite, AI review fixed, stop grep (AC7), row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 5 | sonnet | medium | in-progress | |
 
 ## Owner questions
 
