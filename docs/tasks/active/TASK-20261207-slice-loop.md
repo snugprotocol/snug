@@ -237,3 +237,10 @@ Nits: (a) 0041's amendment is appended inside a long status block, so its README
 - **Changed**: PROMPT_TEMPLATES (manual start prompt without the approval stop, conductor prompt, copyable slice brief pointing at run-slices.md, Verify with AI review/merge on green CI); CLAUDE/AGENTS/GEMINI rule 3, stop-list pointer, `/run-slices`; CONTRIBUTING AI-review bullet; CODEOWNERS comment only (no rule line); INDEX PROCESS row; code-map/tooling row; SPEC_SYNC line 3 names stop-list items 1 and 3.
 - **Checks**: root-file diff of tails empty; sizes 3427/3404/3406 B (< 4096); `node scripts/check-context-budget.mjs` exit 0 (35 targets OK), tree snug-slice-loop.
 - **Deviations**: PULL_REQUEST_TEMPLATE has no sign-off promise, unchanged. INDEX lists ADRs only via decisions/README, so no ADR-0080 row added. lessons/process.md, README, tasks/README, TDD: no contradicting stops (README "human-approved" is the product ceiling). .gitignore modified locally, not committed.
+
+### 2026-12-07 — slice 5 verifier (opus/medium)
+**PASS**
+- Checks: no "STOP for my approval"/"Plan approved" in PROMPT_TEMPLATES; manual start (plan + Slices, commit, go), conductor prompt and slice brief match run-slices.md §9.1 reply format; Verify = AI review, fix, PR, merge on green CI, stop-list pointer. Root shared bodies identical (CLAUDE/AGENTS/GEMINI), 3427/3404/3406 B; `/run-slices` listed; rule 3 drops human review; rule 4 and C1–C5 unchanged. CODEOWNERS: comment lines only. CONTRIBUTING keeps the outside-contributor maintainer review. PR template, lessons/process.md: no contradicting stop. `node scripts/check-context-budget.mjs` exit 0.
+- Nits (no FAIL):
+  1. docs/engineering/PROMPT_TEMPLATES.md:13 — manual start prompt omits "print the plan in ≤ 15 lines" (request §3) and the one-batch item-4 question rule.
+  2. docs/engineering/PROMPT_TEMPLATES.md:34 — short slice brief omits "never commit/merge to main", IN SEQUENCE/PARALLEL and the side-file rule; mitigated by the pointer at :41 to run-slices.md.
