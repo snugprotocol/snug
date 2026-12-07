@@ -89,7 +89,7 @@ Tests: no code changes. Each slice's targeted check is `pnpm run check-context-b
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | PROCESS.md stop list + slice loop + gates/tiers/DoD; TEMPLATE.md Slices + Owner questions; tasks/README | — | opus | high | in-progress | |
+| 1 | PROCESS.md stop list + slice loop + gates/tiers/DoD; TEMPLATE.md Slices + Owner questions; tasks/README | — | opus | high | done | 03f537d |
 | 2 | New `.claude/commands/run-slices.md` (request §5, repo-mapped) | — | opus | high | in-progress | |
 | 3 | start-task, pickup, adr, handoff, close-session: remove stops, chain into /run-slices | 1, 2 | sonnet | medium | open | |
 | 4 | ADR-0080 + index + amended ADRs' status lines | 1, 2 | opus | medium | open | |
@@ -118,3 +118,19 @@ None asked at plan time: the request settles intent; every other choice is recor
 - Owner stops found before the change: `start-task.md:2,13` (stop for plan approval); `pickup.md:10` (on confirmation); `adr.md:9-10` (draft for approval); `close-session.md:21` (AskUserQuestion leg selection) and `:37` (red gate STOP); `PROCESS.md:15` (owner approves plan), `:24` (human review second), `:39` (Medium: human review), `:55` (DoD: approved plan, reviewed); `PROMPT_TEMPLATES.md:17` (STOP for my approval), `:20-23` (plan approved); `TEMPLATE.md:22` (approved before implementation); root files rule 3 "review (AI first, human second)"; `CONTRIBUTING.md:25` (human maintainer review second). Kept by design: release/deploy owner asks (stop-list items 1/3).
 - Gate constraints: `docs/next-steps.md` is 165,829 B against a 168,960 B legacy ceiling (prune as much as is added); root AI files ≤ 4 KiB (≈ 800 B headroom each).
 - Next step: `/run-slices` — slices 1 and 2 in parallel.
+
+### 2026-12-07 — slice 1 (opus/high)
+- Done (dd6c63d): `docs/engineering/PROCESS.md` — `## When the agent stops for the owner` right after "The one rule", spliced verbatim from the spec quote (blank lines added only for rendering), plus a line that it is the only stop list; Gate 1 batches only item-4 questions; Gate 2 commits the plan with a Slices table, sets Status in-progress and runs the loop (High: fresh-context AI plan review in the journal); Gate 5 AI review → fix → PR → agent squash-merges on green CI, never push to main; Gate 6 the close-out retires the task file before the merge; `## The slice loop` replaces "Conductor vs orchestrator" (summary linking `.claude/commands/run-slices.md`); Medium/High tiers get a fresh AI verifier per slice; release rules kept, mapped to items 1/3; DoD rewritten. `docs/tasks/TEMPLATE.md` — `## Slices` (seven columns, statuses, close-out last row), `## Owner questions`, Plan line without approval. `docs/tasks/README.md` — the close-out retires the file before the merge.
+- Checks (tree dd6c63d): `pnpm run check-context-budget` → exit 0. AC1/AC2 script (7 owner lines matched verbatim against the spec; slice-loop heading + link; Slices header, CLOSE-OUT last row; Owner questions) → exit 1 before the edits, exit 0 after. Stop-word grep (AC7 pattern) over the three files: survivors are the owner's own "no longer stop" line and High tier's "self-sign-off" (the agent's own journal sign-off, not an owner stop).
+- Deviations: (a) intro line "humans own … verification" → "AI does the implementation, the review and the merge; the owner owns intent and the stop list" (it contradicted the new gates). (b) Template Status values `planned` and `in-review` dropped (the plan commit is in-progress; D1). (c) Journal heading template accepts `slice k (model/effort)`. (d) `.gitignore` carries an uncommitted `/graft/` line from local trail setup; left unstaged on purpose.
+
+### 2026-12-07 — slice 1 verifier (sonnet/medium)
+PASS
+
+1. No gaps found. Checked against the spec and the diff:
+   - Check 1: PROCESS.md:13-20 matches the owner's section 2 word for word, covering the four items, the "These no longer stop" line and the "To stop" procedure. Line 22 is an added pointer sentence, not a change to the quoted text.
+   - Check 2: every change in the S1 bullet is present (Gate 2 at :25, Gate 5, the Medium and High tiers at :59-60, the release rules at :66, the slice loop section at :44-49 with the run-slices link, the Definition of Done). The old "Conductor vs orchestrator" section is removed and replaced by the slice loop section.
+   - Check 3: TEMPLATE.md has the seven columns, the close-out as the last row, `## Owner questions` with the Q form, and no "approved before implementation".
+   - Check 4: the only stops left are the release rules, which line 66 ties to items 1 and 3. No constraint, security rule, test-first rule or never-weaken-a-test rule was dropped.
+   - Check 5: `node scripts/check-context-budget.mjs` exits 0.
+2. Nit, not a gap: the TEMPLATE.md close-out row is brief on D2's two-commit split; it is covered by Decisions.
