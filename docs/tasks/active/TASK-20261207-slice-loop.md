@@ -1,0 +1,120 @@
+# TASK-20261207-slice-loop: Slice loop — a planned task runs to merge on its own
+
+- **Status**: in-progress
+- **Owner**: jeetu (conductor: Claude Code, Opus 5.5)
+- **Risk tier**: medium — the table says Low (docs and `.claude/commands/` only; no code, no CI config), but the change moves merge authority from the owner to the agent, so every slice gets a fresh AI verifier
+- **Branch**: `feat/TASK-20261207-slice-loop` (worktree `/Users/jeetu/SnugProtocol/snug-slice-loop`)
+- **Packages touched**: none (docs, `.claude/commands/`, root AI files, `.github/` text)
+- **Spec impact**: none
+- **Related**: ADR-0001 (process), ADR-0027 (task file retired on merge), ADR-0041/0058 (merge gate), ADR-0079 (context budgets); new ADR-0080
+
+## Spec (what & why)
+
+The owner wants a planned task to run to merge without them: one fresh agent per slice, on the model and effort that slice needs, in sequence or in parallel, with a thin conductor that works only from saved state and relays questions. The agent stops only for the four items on one stop list. This change is itself delivered under the new rules.
+
+**The owner's request is the spec, verbatim below.** Every slice reads the part it implements here; never paraphrase the stop list or the `/run-slices` behaviour from memory.
+
+<details><summary>Owner's request, 2026-12-07 (verbatim)</summary>
+
+> 2. ONE STOP LIST. Add this section to the process doc. Every other file points at it and carries no stop of its own:
+>
+>    ## When the agent stops for the owner
+>    1. A change to production: a deploy, a prod config or app setting, a migration applied to the prod database, starting, stopping or changing a live service, job or deployment, or anything that acts on real users or real money.
+>    2. A failing test that cannot be fixed without deleting or weakening it.
+>    3. Something irreversible or outward-facing that the plan does not cover: deleting data or files outside the repo, spending money, creating or rotating a secret, messaging people outside the session.
+>    4. A question only the owner can answer: business intent that the request, the code and the docs do not settle, where a wrong guess would waste the task. A preference you can reasonably pick does not qualify; decide it and record it.
+>    These no longer stop: plan approval, confirming the ticket, merges, reading or pulling prod data, and a change in scope or risk tier compared with the plan (journal it and apply the new tier's extra requirements yourself).
+>    To stop: commit everything, set the slice row to `blocked: owner — <question>`, journal it, and send me one message with the question, the options and your recommendation. Record my answer in the task file and resume the loop.
+>
+> 3. REMOVE EVERY OTHER STOP.
+>    - start-task (or this repo's equivalent): bind the ticket id given; otherwise search and bind a clear match or create one, with no confirmation. Ask only stop-list item 4 questions (one batch); record every other assumption in the spec. Write the plan and a Slices table, commit, move the ticket to In Progress, print the plan in ≤ 15 lines so I can redirect it, do NOT wait, then run /run-slices.
+>    - pickup: no confirmation; if the task has open slices, run /run-slices.
+>    - adr: no approval step; write it, index it, commit it.
+>    - Domain commands with their own "STOP for approval": the same treatment. Keep a stop only if it is on the list (e.g. stopping a live deployment is item 1).
+>    - Review and merge: AI review of the diff and the task file (/code-review or the repo's equivalent), fix what it finds, open the PR, and merge it yourself once CI and the gates are green (no CI: run the full suite locally on the PR's head and journal the result). Never push to main directly.
+>    - A High-tier "second plan review before implementation" stays, as a fresh-context AI plan review recorded in the journal, not an owner stop.
+>    - Ticket status: In Progress when the plan is committed, not on approval.
+>    - Keep everything else: hard constraints, security rules, test-first, never weakening a failing test, deploy rules, the end-of-session close.
+>
+> 4. TASK TEMPLATE. Add a `## Slices` table (| # | Goal | After | Model | Effort | Status | Commit |) and an `## Owner questions` section. Statuses: open / in-progress / done / blocked: owner — Q<k>.<n> / blocked: agent — <why>. "After" lists the rows that must be done first. Each slice is one reviewable increment with its own targeted tests. The LAST row is always the CLOSE-OUT: full test suite, AI review with its findings fixed, then on the branch the row marked done, the task file moved to done/, docs and next-steps updated, a closing journal entry; then push and open the PR. Doing this bookkeeping before the merge leaves nothing to commit after it. The conductor merges.
+>
+> 5. ADD the command /run-slices (.claude/commands/run-slices.md) with this behavior:
+>    THE CONDUCTOR STAYS THIN UNTIL THE TASK ENDS.
+>    - The session is the conductor. It works only from the state agents save: the task file's header, Slices table and Owner questions (read with grep/sed, never the whole file), `git log --oneline` lines and exit codes. It never reads source, diffs, test output or an agent's transcript; a test it reruns goes to a log file and it reads the exit code only. Its jobs: choose what runs next and on which model, check saved state, merge parallel work, and relay questions and answers between me and the agents.
+>    - Each slice goes to ONE fresh agent that manages its own context and replies with ONE line only: "DONE <k> <sha>" | "OWNER <k>" | "SPLIT <k>" | "BLOCKED <k>". Everything else (journal entry, deviations, row status, questions) goes into the task file. The conductor never reads past the first line of a reply.
+>    - MODEL AND EFFORT PER SLICE, chosen at plan time and recorded in the row: the cheapest model that does the slice well, and the effort its reasoning needs. Use this harness's models, for example: mechanical work (doc sync, renames, fixtures, config, searches) → smallest model, low effort; routine work in a known area → mid model, medium; design-heavy, cross-module, unfamiliar code, tricky bugs, ambiguous specs → large model, high; high-risk areas (money, auth, secrets, migrations, live systems) or architecture-setting slices → the strongest model, high or xhigh; the close-out → mid model, medium (large/high for a high-risk task); a verifier → a different model from the builder. Pass them on every agent start (the Agent tool's model and effort, or Workflow agent options); the command is the explicit instruction to set them. When a slice comes back wrong, raise the model (up to the ceiling) or the effort and record it in the row.
+>    - THE CEILING: rank the models (e.g. haiku < sonnet < opus < fable). NO agent ever runs on a model above the conductor's own model, whatever the table, the row or a retry says: a conductor on Opus never routes a slice to Fable; it caps the row at Opus and writes the capped model into it. The conductor checks its own model at the start of each run and after any model switch. Slice agents cap their own sub-agents at their own model. "The strongest model" always means the strongest at or under the ceiling.
+>    - FALLBACK: if an agent start fails because the model's credits, quota or usage limit are exhausted, or the model is unavailable, drop the ceiling one rank (e.g. Fable → Opus) for the rest of the run. Rerun that slice at once on the lower model with the same effort, rewrite every open row above the new ceiling, journal the downgrade (from, to, time, the error's first line), and continue without asking me. A transient overload gets one retry on the same model first; if even the mid model is unavailable, the slice is blocked: agent.
+>    - SEQUENCE OR PARALLEL: the ready set is every open row whose After rows are done. One ready row runs in the task worktree. Several ready rows whose paths the plan says are disjoint run IN PARALLEL, each in its own worktree on a sub-branch <branch>-s<k>. A parallel agent never edits the task file: it writes its journal entry (and any owner question) to a side file <task-file-stem>.s<k>.md. After verifying, the conductor merges the sub-branch, folds the side file into the task file without reading it (cat onto the journal, sed for the row), deletes it, and commits.
+>    - Set up: find the task file, work in its worktree and branch (a worktree whenever another session may share the checkout), have a fresh planning agent write the Slices table if it is missing, run the high-risk fresh-context plan review if the tier needs one and the journal has none, move the ticket to In Progress if it isn't, and settle rows left in-progress by an earlier run from git log.
+>    - Loop: re-read the Slices table FROM DISK. A `blocked: owner` row reopens only when its answer is in Owner questions; a `blocked: agent` row only when the journal records what changed. Never retry a blocked row silently. Mark the ready rows in-progress, commit, start their agents, and wait.
+>    - Replies: OWNER → read just that question; if it is not on the stop list, write a ruling under it and start a fresh agent; if it is, keep the row blocked. SPLIT → the agent committed part of the slice and added rows; re-read the table. DONE → verify on disk: the sha on the branch, the row done (or the side file), the journal entry, the targeted tests rerun green (exit code only). For medium and high risk, a fresh verifier agent reads the diff against the spec, writes its findings to the journal and replies "PASS <k>" or "FAIL <k>". For the close-out, check its named full-suite run in the journal, the task file in done/ and the PR open, instead of rerunning. On a gap or FAIL, a fresh fix agent pointed at the journal's findings (at most twice, on a stronger model or effort), then `blocked: agent — <why>`.
+>    - Print one line per slice: `slice k/N done — <goal> — <model>/<effort> — <sha>`.
+>    - Asking me: only once nothing else is ready (finish every row that doesn't depend on a blocked one first). Commit, journal, post to the ticket, then send me ONE message with every open question, its options and the agent's recommendation. Write my answer word for word under each question, reopen the rows, and resume. The fresh agent reads the answer from the file; the conductor never carries context from one agent to another.
+>    - Finish: wait for CI (a red check becomes a new fix row), merge the PR yourself, move the ticket to Done, and print slices with their model/effort, the PR, the merge commit and anything I should look at after the fact. A prod deploy is never part of the loop.
+>    - A compaction is safe because everything is on disk; re-read the Slices table after one. Never SendMessage a running agent (it can fork a second live copy that edits the same worktree); an agent that needs a ruling replies OWNER instead.
+>    - Slice brief (put it in the command as a fill-in template): "You are delivering ONE slice of task <id> in <worktree> on <branch> (IN SEQUENCE | IN PARALLEL with …). You start cold and manage your own context: read the task file (header, Spec, Plan, Slices, Decisions, Owner questions, last two journal entries), the root AI file and the docs the plan names; prefer targeted search to reading whole files, and use your own sub-agents for wide searches. Deliver slice <k>: <goal>, and only that. Never commit to main; never merge to main. Work test-first; run this slice's targeted tests (the full suite belongs to the close-out). If the slice is too big for one context, commit what is done, add rows for the rest (After, Model, Effort filled), and reply SPLIT. Decide anything open by the nearest faithful reading of the spec and plan and record it as a deviation; never wait on the conductor. Stop only for the stop list: write the question under Owner questions as 'Q<k>.<n> (slice <k>): question | options | recommendation', set the row to blocked: owner, commit, reply OWNER. In parallel, write to the side file instead of the task file. Run long commands in the foreground in pieces under 3 minutes, or poll a log; never leave a background task to notify you. Finish with small task-id-prefixed commits, a journal entry of ≤ 300 words headed with the slice (what changed; tests with command, tree and result; deviations), the row set to done with the sha, Status overwritten, all committed (close-out only: also move the task file to done/, update docs, push, open the PR). Your reply is ONE line: DONE <k> <sha> | OWNER <k> | SPLIT <k> | BLOCKED <k>. Everything else belongs in the task file."
+>
+> 6. DOCUMENT IT. Write an ADR (slices run in a loop with a fresh agent each, on a model and effort per slice, in sequence or parallel; the conductor stays thin and relays questions; the agent stops only for the owner's list; which ADRs it amends). Add a "slice loop" section to the process doc. Update the Definition of Done (every slice done; AI-reviewed; merged), the prompt templates for tools without slash commands, the root AI files (add /run-slices to the command list; the same edit in all of them per the sync rule), and any bootstrap or scaffold doc that embeds copies of these files.
+>
+> 8. VERIFY AND SHIP. Grep again for stops; every survivor must be on the list, or name why it stays.
+
+</details>
+
+**Acceptance criteria** (docs task: each is checked by a grep or a gate, named in the close-out journal):
+1. `docs/engineering/PROCESS.md` carries the section `## When the agent stops for the owner` with the four items, the "no longer stop" line and the "To stop" procedure, word for word, and a `## The slice loop` section.
+2. `docs/tasks/TEMPLATE.md` has `## Slices` (the seven columns, the close-out as the last row) and `## Owner questions`.
+3. `.claude/commands/run-slices.md` exists and implements every bullet of request §5, with the slice brief as a fill-in template.
+4. `/start-task`, `/pickup`, `/adr`, `/close-session`, `/handoff` carry no owner stop of their own; each points at the stop list; `/start-task` and `/pickup` end by running `/run-slices`.
+5. ADR-0080 is written and indexed; every ADR it amends has its status line updated in the same change (ADR-0027 rule).
+6. The Definition of Done, `PROMPT_TEMPLATES.md`, and the three root AI files are updated; `diff` of the three root files' shared bodies is empty.
+7. A final grep for `STOP|approv|confirm|wait for|sign-off|human review|owner's word|ask the developer|on confirmation` over the process files finds only stop-list items or survivors whose reason is named in the close-out journal.
+8. `pnpm run check-context-budget` is green; the full gate (CI `workspace` + `desktop-shell (macos-latest)`) is green on the PR.
+
+**Out of scope**: changing any code, CI config or release script; the deploy runbooks' 🔑 steps (they are stop-list item 1 and stay); the open tasks in `docs/tasks/active/`.
+
+## Plan
+
+Paths per slice (disjoint where slices run in parallel):
+- **S1** `docs/engineering/PROCESS.md` — add `## When the agent stops for the owner` (verbatim from the spec; anchor `#when-the-agent-stops-for-the-owner`) right after "The one rule"; add `## The slice loop` (a short summary that points at `.claude/commands/run-slices.md` for the mechanics); Gate 2: "Owner approves before implementation" → plan committed with a Slices table, no wait; High tier's plan review is a fresh-context AI review recorded in the journal; Gate 5: "AI review first, human second" → AI review (`/code-review`), findings fixed, the agent merges on green CI; Medium tier "human review" → fresh-context AI verifier; Release rules: keep them, each named as an instance of stop-list item 1 or 3; "Conductor vs orchestrator" → rewrite around the slice loop; Definition of Done → every slice done · AI-reviewed · merged by the agent on green CI. `docs/tasks/TEMPLATE.md` — Status values, `## Slices` table with a close-out row, `## Owner questions`, Plan line "Approved before implementation" removed. `docs/tasks/README.md` — one sentence on Slices and the close-out retiring the file.
+- **S2** `.claude/commands/run-slices.md` (new) — request §5 as an operating procedure, mapped to this repo (Decisions D1–D6), slice brief and verifier brief as fill-in templates.
+- **S3** `.claude/commands/{start-task,pickup,adr,handoff,close-session}.md` — request §3 applied; `close-session` loses the AskUserQuestion leg selection (legs chosen from the diff, D6) and its stale "Actions dormant" premise (ADR-0058); a red gate is fixed, never weakened, and stops only under item 2.
+- **S4** `docs/decisions/0080-slice-loop.md` + `docs/decisions/README.md` index line + status lines of the ADRs it amends (at least 0001; check 0041/0058 for the "leg selection is the human beat" rule).
+- **S5** `docs/engineering/PROMPT_TEMPLATES.md` (a manual slice-loop and slice-brief template for tools without slash commands; no "STOP for my approval"), `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` (identical edit: `/run-slices` in the command list; rule 3's "review (AI first, human second)" → AI review, agent merges on green; a pointer to the stop list; stay under 4 KiB), `CONTRIBUTING.md` (maintainer-driven agent work is AI-reviewed and merged by the agent; outside contributors' PRs keep a maintainer review), `.github/PULL_REQUEST_TEMPLATE.md` and `.github/CODEOWNERS` comments if they promise a human sign-off for agent PRs, `docs/INDEX.md` and `docs/code-map/tooling.md` rows, `docs/lessons/process.md` if it carries a stop.
+- **S6** Close-out (see Slices).
+
+Tests: no code changes. Each slice's targeted check is `pnpm run check-context-budget` (exit 0) plus its own greps; S5 adds the root-file sync diff. The close-out runs `pnpm test` at the root as the full suite (`turbo` forced: `pnpm turbo run test --force` is not needed for a docs-only diff, but the root script runs the doc gates).
+
+## Slices
+
+| # | Goal | After | Model | Effort | Status | Commit |
+|---|------|-------|-------|--------|--------|--------|
+| 1 | PROCESS.md stop list + slice loop + gates/tiers/DoD; TEMPLATE.md Slices + Owner questions; tasks/README | — | opus | high | open | |
+| 2 | New `.claude/commands/run-slices.md` (request §5, repo-mapped) | — | opus | high | open | |
+| 3 | start-task, pickup, adr, handoff, close-session: remove stops, chain into /run-slices | 1, 2 | sonnet | medium | open | |
+| 4 | ADR-0080 + index + amended ADRs' status lines | 1, 2 | opus | medium | open | |
+| 5 | PROMPT_TEMPLATES, root AI files ×3, CONTRIBUTING, .github text, INDEX, code-map/tooling, lessons/process | 3, 4 | sonnet | low | open | |
+| 6 | CLOSE-OUT: full suite, AI review fixed, stop grep (AC7), row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 5 | sonnet | medium | open | |
+
+## Owner questions
+
+None asked at plan time: the request settles intent; every other choice is recorded under Decisions.
+
+## Decisions & surprises
+
+- **D1 Ticket.** The repo has no ticket tracker (no Linear/Jira/GitHub-issue rule in the process docs). The nearest equivalent is the task file's **Status** line: "ticket In Progress" = `Status: in-progress` committed with the plan; "post to the ticket" = a journal entry; "ticket Done" = the `docs/tasks/done/INDEX.md` line, which lands with the merge.
+- **D2 "Task file moved to done/".** This repo retires a finished task by adding one line to `docs/tasks/done/INDEX.md` and deleting the file (ADR-0027). The close-out does it in two commits: (a) row 6 done + closing journal entry, (b) INDEX line + `git rm` of the task file. The conductor verifies the close-out with `git show <b>^:<task path> | grep` (row, full-suite line) and the INDEX line on the branch.
+- **D3 Review command.** The repo names no review command of its own; "AI review" is the Claude Code `/code-review` skill (other tools: a fresh-context review agent given the diff and the task file). Findings are fixed in the branch before the PR.
+- **D4 Merge.** The `main-pr-only` ruleset requires a PR and the `workspace` + `desktop-shell (macos-latest)` checks, with 0 approvals. The agent merges with `gh pr merge --squash` once `gh pr checks` is green (squash is the repo's style; branches auto-delete).
+- **D5 Models.** Ranking `haiku < sonnet < opus < fable`. This run's conductor is Opus 5.5, so the ceiling is `opus`; no row may say `fable`.
+- **D6 close-session legs.** The AskUserQuestion leg selection was an owner beat (owner decision 2026-08-20). Under the stop list it goes: the agent picks `gate:local` legs from the diff using the existing recommendations, and CI is the merge gate (ADR-0058).
+- **D7 Release rules stay.** npm publish, Playground/website/relay deploy, a push to `snugprotocol/spec`, a GitHub Release and a repo visibility change remain owner acts, as instances of stop-list item 1 (production, real users) or item 3 (outward-facing).
+- **D8 Memory.** Request §7 (a standing-rule memory, older memories marked superseded) lives outside the repo; the conductor does it, not a slice.
+
+## Session journal (append-only, newest last)
+
+### 2026-12-07 — conductor (Opus 5.5) — plan
+- Done: survey (process doc, template, 7 commands, root files + sync rule, ADR folder, CONTRIBUTING, `.github/`, budgets gate, memory); worktree and branch; this task file with Spec, Plan, Slices, Decisions.
+- Owner stops found before the change: `start-task.md:2,13` (stop for plan approval); `pickup.md:10` (on confirmation); `adr.md:9-10` (draft for approval); `close-session.md:21` (AskUserQuestion leg selection) and `:37` (red gate STOP); `PROCESS.md:15` (owner approves plan), `:24` (human review second), `:39` (Medium: human review), `:55` (DoD: approved plan, reviewed); `PROMPT_TEMPLATES.md:17` (STOP for my approval), `:20-23` (plan approved); `TEMPLATE.md:22` (approved before implementation); root files rule 3 "review (AI first, human second)"; `CONTRIBUTING.md:25` (human maintainer review second). Kept by design: release/deploy owner asks (stop-list items 1/3).
+- Gate constraints: `docs/next-steps.md` is 165,829 B against a 168,960 B legacy ceiling (prune as much as is added); root AI files ≤ 4 KiB (≈ 800 B headroom each).
+- Next step: `/run-slices` — slices 1 and 2 in parallel.
