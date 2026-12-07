@@ -23,3 +23,17 @@
   - A reply that is not one of the four forms counts as BLOCKED.
   - The mapping cites ADR-0080 (slice 4 writes it).
   - Split-row insertion reads rows from a file: BSD awk rejects a newline in `-v`.
+
+### 2026-12-07 — slice 2 verifier (sonnet/medium)
+PASS
+
+Checked every §5 bullet against `.claude/commands/run-slices.md`, the D1–D6 mapping, the stop-list pointer, the shell one-liners and the budget gate. No missing or contradicted requirement. No broken one-liner.
+- The row sed, ready-set awk, Owner-questions sed, Plan-path grep, `\|` grep, close-out After sed, question insert and split-row insert were run on a scratch copy of the task file under macOS BSD sed/awk/grep and zsh. All gave the expected output.
+- `node scripts/check-context-budget.mjs` exits 0.
+
+Nits (not failures):
+1. run-slices.md:106 "none: stop and say so" is a stop the command invents, while :11 says it adds none. Reword it as `blocked: agent` or "report and end the run".
+2. run-slices.md:10 and :255 link to `PROCESS.md#when-the-agent-stops-for-the-owner`. That anchor does not exist on this branch until slice 1 merges. Re-check it at the fold.
+3. run-slices.md:99 says "mid model" is `sonnet`. Fine, but state it as the mid rank so a changed ranking does not break it.
+4. run-slices.md:200 puts the folded journal after a blank line only. This relies on the journal being the last section, as the template has it. The assumption is recorded, so it is acceptable.
+5. run-slices.md:60 and :208 use `#` as the sed delimiter, which breaks if a status contains `#`. The warning is stated at :59 for the status cell only; :208's `<after list>` is digits and commas, so it is safe.
