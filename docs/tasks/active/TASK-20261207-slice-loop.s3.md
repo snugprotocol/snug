@@ -15,3 +15,13 @@
   - close-session:100 "Confirm the merge landed" — verification, not owner confirmation.
 
 **Deviations.** None of substance. In close-session the leg list also maps `release` to release config/script changes (the old text had no diff rule for it).
+
+### 2026-12-07 — slice 3 verifier (opus/medium)
+PASS
+
+Checks 1–7 hold against request §3, AC4, the S3 bullet and D1/D3/D4/D6. Each of the five commands points at `PROCESS.md#when-the-agent-stops-for-the-owner` (the anchor exists at PROCESS.md:11). Every grep survivor is a pointer to the list, an explicit non-stop, item 2 (close-session:34), item 4 (start-task:10), a wait on CI (:92) or a verification step (:100). No constraint was dropped: C1/C2 auto-escalation, ADR-0079 reading list, TDD test-first, spec-sync, never weakening a test, never pushing to main, journal, lessons, docs, memory, retire-before-commit, the budget gate, return to main, the closing sentence and the `model:` pin are all still there.
+
+Nits (not failures):
+1. start-task.md:13 says "Commit the plan and set Status to in-progress". Status should be set before the commit, or the commit misses it. Reorder the words.
+2. close-session.md:94: after a red CI check is fixed and pushed, the text does not say to watch CI again before merging. It is implied, but state it.
+3. close-session.md:28: the new `release` leg rule ("release config or scripts") has no source in the old text. The builder notes this as a deviation, and it is harmless.
