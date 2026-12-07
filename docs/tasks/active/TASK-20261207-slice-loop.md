@@ -232,3 +232,8 @@ PASS
 4. Check 4: `node scripts/check-context-budget.mjs` exits 0.
 
 Nits: (a) 0041's amendment is appended inside a long status block, so its README annotation is the more visible one. (b) The `Amends:` header is not in the template, per the builder's deviation note.
+
+### 2026-12-07 — slice 5 (sonnet/low)
+- **Changed**: PROMPT_TEMPLATES (manual start prompt without the approval stop, conductor prompt, copyable slice brief pointing at run-slices.md, Verify with AI review/merge on green CI); CLAUDE/AGENTS/GEMINI rule 3, stop-list pointer, `/run-slices`; CONTRIBUTING AI-review bullet; CODEOWNERS comment only (no rule line); INDEX PROCESS row; code-map/tooling row; SPEC_SYNC line 3 names stop-list items 1 and 3.
+- **Checks**: root-file diff of tails empty; sizes 3427/3404/3406 B (< 4096); `node scripts/check-context-budget.mjs` exit 0 (35 targets OK), tree snug-slice-loop.
+- **Deviations**: PULL_REQUEST_TEMPLATE has no sign-off promise, unchanged. INDEX lists ADRs only via decisions/README, so no ADR-0080 row added. lessons/process.md, README, tasks/README, TDD: no contradicting stops (README "human-approved" is the product ceiling). .gitignore modified locally, not committed.
