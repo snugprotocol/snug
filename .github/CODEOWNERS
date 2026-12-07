@@ -4,8 +4,9 @@
 # High risk-tier paths (docs/engineering/PROCESS.md): the schemas ARE the public
 # spec, the runner is the sandbox (C2), auth is the credential boundary (C1),
 # and workflows are the CI/release surface. Changes here require tests-first
-# with negative security tests and explicit maintainer sign-off — expect the
-# strictest review in the repo.
+# with negative security tests; maintainer agent work is AI-reviewed (ADR-0080,
+# the ruleset requires 0 approvals) and outside PRs get a maintainer review —
+# expect the strictest review in the repo.
 /packages/protocol/ @jeetumaker
 /packages/runner/ @jeetumaker
 /packages/auth/ @jeetumaker

@@ -19,8 +19,8 @@ Optimize for clarity and maintainability over cleverness. **Update the wiki as p
 **Process (non-negotiable — [`docs/engineering/PROCESS.md`](docs/engineering/PROCESS.md)):**
 1. All work follows the six gates; **no work outside a task file** (`docs/tasks/active/`) — start with `/start-task`, resume with `/pickup`, **always** end the session with `/close-session`.
 2. Test-first for Medium/High risk tiers ([`docs/engineering/TDD.md`](docs/engineering/TDD.md)); never delete or weaken a failing test to get green.
-3. Never commit or push directly to `main` — branch `feat|fix/TASK-<id>`, PR, review (AI first, human second).
+3. Never commit or push directly to `main` — branch `feat|fix/TASK-<id>`, PR, AI review; the agent merges on green CI (ADR-0080). Stop for the owner only for the list in [`PROCESS.md`](docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner).
 4. **Never publish npm packages, deploy the Playground, push to `snugprotocol/spec`, create/edit a GitHub Release (desktop binaries — ADR-0047), or flip a repo public without an explicit human ask in that session.**
 5. **Memory is git — if state exists only in a chat, it doesn't exist.**
 
-Slash commands (Claude Code): `/start-task` · `/pickup` · `/handoff` · `/close-session` · `/adr` · `/learn`. Other tools follow the same gates manually via [`docs/engineering/PROMPT_TEMPLATES.md`](docs/engineering/PROMPT_TEMPLATES.md).
+Slash commands (Claude Code): `/start-task` · `/pickup` · `/handoff` · `/close-session` · `/adr` · `/learn` · `/run-slices`. Other tools follow the same gates manually via [`docs/engineering/PROMPT_TEMPLATES.md`](docs/engineering/PROMPT_TEMPLATES.md).
