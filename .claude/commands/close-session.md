@@ -14,28 +14,24 @@ your session setting).
 
 ## Step 0 — Choose the gate legs, then run them
 
-GitHub Actions is dormant (billing-blocked; see `.github/workflows/ci.yml`), and this repo
-has no branch protection — private on a free org plan, so required status checks were never
-available. **`pnpm run gate:local` is the only thing between this commit and `main`.**
+Stops are the stop list only: [`docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner`](../../docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner). This command adds none.
 
-First run `pnpm run gate:local --list` to show the legs, then **ASK the user which to run**,
-using the AskUserQuestion tool with a multi-select and these defaults:
+CI is live (ADR-0058): `main` requires `workspace` + `desktop-shell (macos-latest)`, and the
+`main-pr-only` ruleset requires a PR. `pnpm run gate:local` stays the **pre-push gate**.
 
-- `workspace` — **checked** (build + all package tests + threat-model + sandbox guard + context budgets, ~2 min)
-- `smoke` — **checked** (server boot + CSP header, ~10 s)
-- `e2e` — unchecked (Playwright, ~6 min)
-- `rust` — unchecked (cargo test, ~1 min)
-- `desktop` — unchecked (package tests + in-shell WKWebView gate, ~5 min)
-- `release` — unchecked (release-inertness proof, ~5 min)
+Run `pnpm run gate:local --list`, then choose the legs from the diff — no question to the owner:
 
-Offer "everything (`--all`, ~15–20 min)" as a choice too. Recommend legs that match the
-diff: touched `apps/desktop` → suggest `desktop` + `rust`; touched `packages/runner`,
-`packages/auth`, or the playground UI → suggest `e2e`.
+- `workspace` — always (build + all package tests + threat-model + sandbox guard + context budgets, ~2 min)
+- `smoke` — always (server boot + CSP header, ~10 s)
+- `desktop` + `rust` — if `apps/desktop` changed (~5 min, ~1 min)
+- `e2e` — if `packages/runner`, `packages/auth` or the playground UI changed (Playwright, ~6 min)
+- `release` — if release config or scripts changed (~5 min)
+- `--all` (~15–20 min) when the diff spans several of these
 
-Then run `pnpm run gate:local --legs=<selection>` (or `--all`).
+Run `pnpm run gate:local --legs=<selection>` (or `--all`).
 
-**If the gate fails: STOP.** Report which leg failed and why. Write nothing, commit
-nothing, open no PR, merge nothing. A red gate ends the session — the fix is its own work.
+**If the gate fails**, fix it in the branch and rerun — never by deleting or weakening a test.
+Stop for the owner only under stop-list item 2 (it cannot be fixed without weakening a test).
 
 **If the gate passes**, carry its verdict line forward verbatim; it names any leg that was
 NOT verified, and that disclosure belongs in both the journal and the PR body.
@@ -93,12 +89,11 @@ shows which evidence backed this merge.
 
 ## Step 6 — Merge
 
-Merge the PR (squash). **No confirmation is required** — owner decision 2026-08-20: the leg
-selection in step 0 IS the human beat, and it deliberately sits before the work rather than
-after it.
+Wait for CI: `gh pr checks <pr> --watch`. Once it is green (`workspace` + `desktop-shell
+(macos-latest)`), merge: `gh pr merge <pr> --squash`. No confirmation is required — merging
+is not a stop. A red check is fixed in the branch (never by weakening a test) and pushed.
 
-Refuse to merge only if the gate did not pass, or if the merge itself errors (conflict,
-protected branch, network). Report any such refusal plainly rather than retrying blindly.
+Report a merge error (conflict, network) plainly rather than retrying blindly. Never push to `main`.
 
 ## Step 7 — Return to main
 
