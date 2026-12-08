@@ -1,6 +1,6 @@
 # TASK-20261207-plan-then-fresh-session: Plan in one session, run from saved state in a fresh one
 
-- **Status**: planned
+- **Status**: in-progress
 - **Owner**: jeetu (planned by Claude Code, Opus 5.5)
 - **Risk tier**: medium — by the table Low (docs and `.claude/commands/` only), run as medium like TASK-20261207-slice-loop because it changes when work starts: every slice gets a fresh AI verifier
 - **Branch**: `feat/TASK-20261207-plan-then-fresh-session` (worktree `/Users/jeetu/SnugProtocol/snug-plan-fresh`)
