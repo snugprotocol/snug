@@ -16,7 +16,7 @@ docs/code-map/, the theme pages docs/lessons.md selects, relevant docs/decisions
 and the actual code, write the plan into the task file (note spec-sync impact if
 packages/protocol is touched), add a Slices table (per slice: goal, After, model,
 effort), create the branch, commit the task file and plan with Status `planned`, push the
-branch, print the plan (<= 15 lines) and the start line, and END. Do not start the run in
+branch, print the plan (<= 15 lines) and the start line (`cd <worktree>`, then `/run-slices <task-id>`), and END. Do not start the run in
 this session. Stop for me only for the list in
 docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner.
 ```
