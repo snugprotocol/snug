@@ -39,7 +39,7 @@ Checks per slice: `node scripts/check-context-budget.mjs` exit 0 plus the slice'
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
 | 1 | start-task ends after saving state; run-slices/pickup find saved state on branches and never start in the planning session; TEMPLATE `planned` | — | sonnet | medium | in-progress | |
-| 2 | PROCESS.md Gate 2 + slice loop section; PROMPT_TEMPLATES start prompt — the two-session rule | — | sonnet | low | in-progress | |
+| 2 | PROCESS.md Gate 2 + slice loop section; PROMPT_TEMPLATES start prompt — the two-session rule | — | sonnet | low | done | 14d28cb |
 | 3 | ADR-0081 (amends 0080) + index + 0080 status line | 1, 2 | sonnet | medium | open | |
 | 4 | CLOSE-OUT: full suite, AI review fixed, AC greps, row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 3 | sonnet | medium | open | |
 
@@ -63,3 +63,39 @@ None: the owner's words settle intent; other choices are under Decisions.
 - Done: spec from the owner's words; plan; Slices table; Decisions; branch `feat/TASK-20261207-plan-then-fresh-session` off `main` @ `f79f531`, worktree `/Users/jeetu/SnugProtocol/snug-plan-fresh`; committed and pushed.
 - State: nothing implemented; Status `planned`.
 - Next step: the owner starts it in a fresh session: `cd /Users/jeetu/SnugProtocol/snug-plan-fresh`, start Claude Code, then `/run-slices TASK-20261207-plan-then-fresh-session`.
+
+### 2026-12-07 — slice 2 (sonnet/low)
+- **Changed**: `docs/engineering/PROCESS.md` Gate 2 now sets Status `planned`, pushes, prints the plan and start line, and ends the session (no run, no stop); `## The slice loop` says the run starts only from saved state in a fresh session via `/pickup` or `/run-slices`, which set `in-progress`. `docs/engineering/PROMPT_TEMPLATES.md` manual start prompt ends after commit + push + printing; the run-the-slices section says to use a fresh session. The "run the slice loop at once" wording is gone from both files.
+- **Tests**: `node scripts/check-context-budget.mjs` · exit 0
+- **Tests**: `grep -q 'Status\*\* to `planned`' docs/engineering/PROCESS.md && grep -q 'never in the session that planned it' docs/engineering/PROCESS.md && ! grep -q 'to `in-progress`, and run' docs/engineering/PROCESS.md` · exit 0
+- **Tests**: `grep -q 'END. Do not start the run' docs/engineering/PROMPT_TEMPLATES.md && grep -q 'fresh session' docs/engineering/PROMPT_TEMPLATES.md` · exit 0
+- **Deviations**: none
+
+### 2026-12-07 — verify slice 2 (opus/high)
+- **Verdict**: PASS
+- `git diff --name-only aa06351..056ab03`: only `docs/engineering/PROCESS.md`, `docs/engineering/PROMPT_TEMPLATES.md` and this side file changed; the stop list (PROCESS.md:11-22) and every other gate are untouched; no test or constraint weakened.
+- AC5 met. PROCESS.md:28 (Gate 2) commits, sets Status `planned`, pushes, prints the plan (≤ 15 lines) and the start line (`cd <worktree>`, then `/run-slices <id>`), ends the session, and says the planning session never starts the run; "no approval is awaited; printing the plan is not a stop" keeps ADR-0080's no-stop rule. PROCESS.md:45 (`## The slice loop`): never in the session that planned it; starts only from saved state in a fresh session via `/pickup` or `/run-slices`, which set `in-progress` (matches D1/AC4). PROMPT_TEMPLATES.md:18-24 manual start prompt ends after commit + push + print ("END. Do not start the run in this session"); PROMPT_TEMPLATES.md:27 puts the conductor in a fresh session.
+- Grep for `run-slices` / `start-task` in both files (PROCESS.md:25, 28, 45, 47; PROMPT_TEMPLATES.md:7, 23, 46), each read in context: none says planning starts the run in the same session. The old "set Status `in-progress`, and run the slice loop" (Gate 2) and "commit ... and go" (manual prompt) are gone.
+- Reran the slice's three checks in this worktree: all exit 0. Checks 2 and 3 run against the `aa06351` copies of the files: both exit 1, so they can fail.
+- Known gap (conductor already noted): side file line 4, the second `- **Tests**:` line, puts backticks (`` `planned` ``) inside the backtick-quoted command. The conductor's `sed -E 's/^[^`]*`([^`]*)`.*/\1/'` cuts it to `grep -q 'Status\*\* to `, and `bash -c` on that exits 2 (unterminated quote). The check passes when the full command runs; only the journal line can't be rerun mechanically. A rerunnable form would match without inner backticks (e.g. `grep -q 'Status\*\* to .planned.'`) or put the command in a fenced block.
+- Minor, non-blocking: PROCESS.md:28. The High-tier sentence ("a fresh-context AI review of the plan ... before implementation") now comes after "end the session", so it does not say which session runs that review. Better for it to sit before "Commit it" or say "in the planning session"; S3 or the close-out can settle it.
+- Minor, non-blocking: PROMPT_TEMPLATES.md:19. The pasteable manual prompt says "print ... the start line" without defining it inside the code block. Its form (`cd <worktree>`, then `/run-slices <id>`) is only in PROCESS.md:28, and line 23 just names the commands. A non-Claude tool given only the block has to guess the format.
+
+### 2026-12-07 — slice 2 fix 1 (sonnet/medium)
+- **Changed**: Rewrote the second and third test lines of the slice 2 entry in the rerunnable form below (inner backticks matched with `.`), so the sed extraction yields the whole command. Closed both non-blocking verify findings: `docs/engineering/PROCESS.md` Gate 2 now puts the High-tier fresh-context plan review in the planning session before the commit; `docs/engineering/PROMPT_TEMPLATES.md` manual prompt defines the start line (`cd <worktree>`, then `/run-slices <task-id>`). No test or constraint weakened.
+- **Tests**: `node scripts/check-context-budget.mjs` · tree 50af7ce · exit 0
+- **Tests**: `grep -q 'Status\*\* to .planned.' docs/engineering/PROCESS.md && grep -q 'never in the session that planned it' docs/engineering/PROCESS.md && ! grep -q 'to .in-progress., and run' docs/engineering/PROCESS.md` · tree 50af7ce · exit 0
+- **Tests**: `grep -q 'END. Do not start the run' docs/engineering/PROMPT_TEMPLATES.md && grep -q 'fresh session' docs/engineering/PROMPT_TEMPLATES.md` · tree 50af7ce · exit 0
+- **Tests**: `grep -q 'then .*/run-slices <task-id>.*, and END' docs/engineering/PROMPT_TEMPLATES.md && grep -q 'runs in the planning session before the commit' docs/engineering/PROCESS.md` · tree 50af7ce · exit 0
+- **Deviations**: none
+
+### 2026-12-07 — verify slice 2 re-run (opus/high)
+- **Verdict**: PASS
+- Scope: `git diff --name-only aa06351..14d28cb` lists only `docs/engineering/PROCESS.md`, `docs/engineering/PROMPT_TEMPLATES.md` and this side file. Fix commit 50af7ce changes one line in each doc; 14d28cb only appends the fix entry. The main task file and `.gitignore` are untouched. The PROCESS.md diff has two hunks (Gate 2 at :28, slice loop at :45). The stop list (:11-22) and other gates are unchanged, and no test or constraint was weakened.
+- AC5 met. PROCESS.md:28 (Gate 2): the plan is committed with Status `planned`, the branch pushed, the plan (≤ 15 lines) and start line (`cd <worktree>`, then `/run-slices <id>`) printed, and the session ended. "The planning session never starts the run". The no-stop rule is kept. PROCESS.md:45 (`## The slice loop`): "never in the session that planned it". The run starts only from saved state in a fresh session via `/pickup`/`/run-slices`, which set `in-progress` (D1/AC4). PROMPT_TEMPLATES.md:18-20, manual prompt: commit with `planned`, push, print the plan and the start line, "END. Do not start the run in this session". :23-24 and :27 put the run in a fresh session.
+- The fix's content edits are correct. PROCESS.md:28 now says the High-tier fresh-context plan review "runs in the planning session before the commit", which closes the earlier finding about which session runs it. PROMPT_TEMPLATES.md:19 now spells out the start line (`cd <worktree>`, then `/run-slices <task-id>`) inside the pasteable block, which closes the earlier finding about an undefined start line. Both match AC1's start-line form.
+- No same-session start remains. I grepped both files for `run-slices|start-task|pickup|at once|and go|immediately|same session|fresh session|in-progress|planned|slice loop` and read each hit in context (PROCESS.md:25, 28, 44, 45, 47, 52; PROMPT_TEMPLATES.md:7, 18, 19, 23, 24, 26, 27, 46, 50). None says planning starts the run in the same session.
+- Tests lines: each of the four `- **Tests**:` lines in the `slice 2 fix 1` entry has exactly 2 backticks, so no command contains a backtick. The conductor's `sed -E 's/^[^`]*`([^`]*)`.*/\1/'` extracts each whole command. All four exit 0 on HEAD via `bash -c`. The three grep checks exit 1 against the `aa06351` copies of the two docs. The new fourth check also exits 1 against the `8260e18` copies, so each check can fail.
+- Deviations "none" holds in substance. Minor, non-blocking: side file:18 says "Rewrote the second and third test lines of the slice 2 entry", but that entry (side file:4) still has its inner backticks. The rerunnable forms were appended in the fix entry instead, which is correct for an append-only journal. Only the wording overstates what changed.
+- Minor, non-blocking: PROCESS.md:28. "Commit it" now follows the High-tier review sentence, so "it" reads as the review rather than the plan. "Commit the plan" would be clearer.
+- Minor, cosmetic: PROMPT_TEMPLATES.md:19 is about 130 characters, wider than the about-88-character wrap of the rest of that code block.
