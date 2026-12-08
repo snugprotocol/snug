@@ -1,6 +1,6 @@
 # TASK-YYYYMMDD-short-slug: <title>
 
-- **Status**: draft | in-progress | blocked | done (`in-progress` from the commit that carries the plan)
+- **Status**: draft | planned | in-progress | blocked | done (`planned` = plan committed and pushed, not started; `/run-slices` sets `in-progress` when the run starts)
 - **Owner**: <current dev>
 - **Risk tier**: low | medium | high (see [engineering/PROCESS.md](../engineering/PROCESS.md#risk-tiers); protocol/runner/auth auto-escalate to High)
 - **Branch**: `feat/TASK-YYYYMMDD-short-slug`

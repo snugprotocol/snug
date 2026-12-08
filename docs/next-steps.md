@@ -6,7 +6,7 @@ Dated backlog of OPEN work only (ADR-0027: shipped/superseded history lives in g
 
 ## Now / next
 
-- **2026-12-07 — Slice loop shipped (TASK-20261207-slice-loop, ADR-0080).** A planned task now runs to merge on its own: `/start-task` or `/pickup` ends in `/run-slices`, which plans slices, runs each in a fresh agent, AI-verifies, reviews and merges on green CI. The agent stops only for the four items in `PROCESS.md#when-the-agent-stops-for-the-owner`. Start it with `/start-task <idea>` or `/run-slices <task id>`; the owner answers any `Owner questions` in one batch.
+- **2026-12-07 — Slice loop shipped (TASK-20261207-slice-loop, ADR-0080; amended by ADR-0081).** `/start-task` plans, saves (Status `planned`, branch pushed) and ends; the run starts only in a fresh session via `/run-slices <task id>` or `/pickup`: fresh agent per slice, AI verify and review, merge on green CI. The agent stops only for the four items in `PROCESS.md#when-the-agent-stops-for-the-owner`; the owner answers any `Owner questions` in one batch.
 - **2026-11-28 — Context budgets are a gate (TASK-20261128-context-budgets, ADR-0079).** `lessons.md` and `code-map.md` are indexes over pages; `pnpm run check-context-budget` caps the planning docs. Still open:
   - (1) **Distill `architecture.md` and this file**, then replace their legacy ceilings with ordinary budgets. Until then a task prunes at least as much as it adds to either.
   - (2) 🔑 **Owner decision — the rest of the 2026-11-28 speed-up proposal:** a fast lane by risk tier; a test budget and a rule for retiring tests; no new source-scan, count-pin or copy-pin tests outside C1/C2 guards; a test audit, playground first; per-task time and ratio in the done line.

@@ -15,11 +15,16 @@ the task touches (the area's section of docs/architecture.md, its page under
 docs/code-map/, the theme pages docs/lessons.md selects, relevant docs/decisions/)
 and the actual code, write the plan into the task file (note spec-sync impact if
 packages/protocol is touched), add a Slices table (per slice: goal, After, model,
-effort), create the branch, commit the task file and plan, and go. Stop for me only for
-the list in docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner.
+effort), create the branch, commit the task file and plan with Status `planned`, push the
+branch, print the plan (<= 15 lines) and the start line (`cd <worktree>`, then `/run-slices <task-id>`), and END. Do not start the run in
+this session. Stop for me only for the list in
+docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner.
 ```
+The run starts in a fresh session (`/run-slices <task-id>` or `/pickup <task-id>`), never
+in the session that planned the task.
 
 ## Run the slice loop → implement (Gate 3–4)
+Use a fresh session, started from the saved task file (never the session that planned it).
 Slash-less tools: act as the conductor. Per ready row of the task file's Slices table,
 start one fresh agent with the slice brief below; read back only its one-line reply.
 ```

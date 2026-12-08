@@ -25,6 +25,10 @@ answers between the owner and the agents. It stops only for the stop list,
   `low < medium < high < xhigh < max` (its `effort`). This command is the explicit instruction to
   set both on every agent start.
 
+**Never start a task in the session that planned it.** If this session ran `/start-task` for the
+task, say so, print the start line (`cd <worktree>`, then `/run-slices <id>`) and end. The run
+starts only from saved state in a fresh session.
+
 ---
 
 ## 1. What the conductor reads — and nothing else
@@ -102,17 +106,23 @@ sed -n '/^## Slices/,/^## /p' "$TF" | awk -F'|' '/^\| *[0-9]/{k=$2+0; a=$4; gsub
 ## 3. Set up
 
 0. Rank your own model (§2.4); rewrite any open row above that ceiling with the capped model.
-1. Find the task file: `ls docs/tasks/active/ | grep -i -- "$ARGUMENTS"` (several hits: pick the
-   exact id; none: stop and say so).
-2. Work in its worktree and branch, read from the header's `**Branch**` line. Use a worktree
-   whenever another session may share the checkout: `git worktree list | grep -- "$BR"`, else
-   `git worktree add "$WT" "$BR"`.
+1. Find the saved state from any checkout. First the current `docs/tasks/active/`:
+   `ls docs/tasks/active/ | grep -i -- "$ARGUMENTS"` (several hits: pick the exact id). None there:
+   a local task branch. Strip a leading `TASK-` from the argument (`A="${ARGUMENTS#TASK-}"`), then
+   `git branch --list --format='%(refname:short)' "*TASK-*$A*" | grep -v -- '-s[0-9]*$'` (the `grep`
+   drops the parallel sub-branches `<branch>-s<k>`; several hits: take the one the header names),
+   then its task file with `git show "<branch>:docs/tasks/active/<id>.md"` (no such branch or file:
+   stop and say so).
+2. Work in its worktree and branch, read from the header's `**Branch**` line. Find the worktree
+   with `git worktree list | grep -- "$BR"`; if missing, create it at the path the header names, else
+   at `<main checkout>-<slug>` (the first `git worktree list` path plus the task slug):
+   `WT=...; git worktree add "$WT" "$BR"`. Then `cd "$WT"` and re-read the task file there.
 3. No `## Slices` table: start a fresh planning agent (`opus`/`high`, capped) to write it from the
    Plan per `docs/tasks/TEMPLATE.md`, close-out as the last row, commit. Re-read the table.
 4. Risk tier High and no `plan review` entry in the journal (`grep -c 'plan review' "$TF"`): start a
    fresh-context plan-review agent (strongest ≤ ceiling, `high`) that writes its review to the
    journal and commits. It is not an owner stop.
-5. Status line not `in-progress`: set it, commit `<id>: in-progress`.
+5. Status `planned` (set by `/start-task`): move it from `planned` to `in-progress`; any other Status but `in-progress` (draft, blocked) also becomes `in-progress`. Commit `<id>: in-progress`.
 6. Rows left `in-progress` by an earlier run — settle each from saved state:
    - parallel (`git rev-parse -q --verify "$BR-s<k>"` exits 0) and its side file is on the
      sub-branch (`git cat-file -e "$BR-s<k>:docs/tasks/active/$ID.s<k>.md"`): treat as a `DONE`
