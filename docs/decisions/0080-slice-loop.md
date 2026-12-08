@@ -1,6 +1,6 @@
 # 0080 — A planned task runs to merge in a slice loop; the agent stops only for the owner's list
 
-- **Status:** accepted
+- **Status:** accepted (amended by 0081)
 - **Date:** 2026-12-07
 - **Task:** TASK-20261207-slice-loop
 - **Amends:** [0001](0001-adopt-agentic-engineering-process.md) (the process: verification and the merge are no longer a human beat), [0041](0041-local-merge-gate.md) (§2's per-merge leg selection "under direct human control")
