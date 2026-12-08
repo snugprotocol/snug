@@ -40,7 +40,7 @@ Checks per slice: `node scripts/check-context-budget.mjs` exit 0 plus the slice'
 |---|------|-------|-------|--------|--------|--------|
 | 1 | start-task ends after saving state; run-slices/pickup find saved state on branches and never start in the planning session; TEMPLATE `planned` | — | sonnet | medium | done | 3815272 |
 | 2 | PROCESS.md Gate 2 + slice loop section; PROMPT_TEMPLATES start prompt — the two-session rule | — | sonnet | low | done | 14d28cb |
-| 3 | ADR-0081 (amends 0080) + index + 0080 status line | 1, 2 | sonnet | medium | in-progress | |
+| 3 | ADR-0081 (amends 0080) + index + 0080 status line | 1, 2 | sonnet | medium | done | 61896dd |
 | 4 | CLOSE-OUT: full suite, AI review fixed, AC greps, row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 3 | sonnet | medium | open | |
 
 Slices 1 and 2 touch disjoint paths and run in parallel.
@@ -141,3 +141,10 @@ None: the owner's words settle intent; other choices are under Decisions.
 - Minor, non-blocking: `start-task.md:9,13` — step 1 creates the task file in the current checkout, but step 5 creates the worktree only afterwards. When the planner starts in the main checkout, the uncommitted file sits there and not in the new worktree, so it must be moved before the commit. No step says so.
 - Minor, non-blocking: the `-s[0-9]*$` filter (`run-slices.md:113`, `pickup.md:9`) also drops a real task branch whose slug ends in `-s` or `-s<digits>`, for example `…-upload-to-s3`. This is a rare edge case.
 - Met: AC1 (`start-task.md:2,13-15`: frontmatter, commit, `planned`, `git push -u origin`, the ≤ 15-line plan, the start line, END, no `/run-slices`, no new stop). AC2 (`run-slices.md:28-30` near the top; `pickup.md:12`). AC3 (`run-slices.md:110-119`, `pickup.md:9`: `docs/tasks/active/` first, then the `*TASK-*$A*` branch, then `git worktree list`, creating the worktree if missing). AC4 (`TEMPLATE.md:3`, `run-slices.md:125`). Paths: `git diff --name-only aa06351..3815272` lists only the four S1 files and this side file, and the main task file is untouched. No hard constraint (C1–C5) or test was weakened. `node scripts/check-context-budget.mjs` exits 0. Each edited command reads coherently end to end, apart from the minor points above. The deviations "none" is faithful: the worktree path is a documented default, and D3 is a rule, not a mechanism.
+
+### 2026-12-07 — slice 3 (sonnet/medium)
+- **Changed**: added `docs/decisions/0081-plan-and-run-in-separate-sessions.md` (house format; amends 0080; quotes the owner's words verbatim; records D1–D5 as five decisions, alternatives, consequences). ADR-0080 status line is now "accepted (amended by 0081)"; `docs/decisions/README.md` gets the 0081 index line and 0080's index line is annotated "amended by 0081, 2026-12-07" (ADR-0027: status line only, body untouched).
+- **Tests**: `node scripts/check-context-budget.mjs > /dev/null` · tree 61896dd · exit 0
+- **Tests**: `test -f docs/decisions/0081-plan-and-run-in-separate-sessions.md && grep -q 'Amends:.*0080' docs/decisions/0081-plan-and-run-in-separate-sessions.md && grep -q 'kick start immediately in the same session' docs/decisions/0081-plan-and-run-in-separate-sessions.md` · tree 61896dd · exit 0
+- **Tests**: `grep -q 'Status:\*\* accepted (amended by 0081)' docs/decisions/0080-slice-loop.md && grep -q '^- \[0081 .*0081-plan-and-run-in-separate-sessions.md' docs/decisions/README.md && grep -q '^- \[0080 .*amended by 0081' docs/decisions/README.md` · tree 61896dd · exit 0
+- **Deviations**: none
