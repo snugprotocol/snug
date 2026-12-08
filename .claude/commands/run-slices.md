@@ -108,17 +108,21 @@ sed -n '/^## Slices/,/^## /p' "$TF" | awk -F'|' '/^\| *[0-9]/{k=$2+0; a=$4; gsub
 0. Rank your own model (§2.4); rewrite any open row above that ceiling with the capped model.
 1. Find the saved state from any checkout. First the current `docs/tasks/active/`:
    `ls docs/tasks/active/ | grep -i -- "$ARGUMENTS"` (several hits: pick the exact id). None there:
-   a local branch, `git branch --list "*TASK-*$ARGUMENTS*"`, then its task file with
-   `git show "<branch>:docs/tasks/active/<id>.md"` (no such branch or file: stop and say so).
+   a local task branch. Strip a leading `TASK-` from the argument (`A="${ARGUMENTS#TASK-}"`), then
+   `git branch --list --format='%(refname:short)' "*TASK-*$A*" | grep -v -- '-s[0-9]*$'` (the `grep`
+   drops the parallel sub-branches `<branch>-s<k>`; several hits: take the one the header names),
+   then its task file with `git show "<branch>:docs/tasks/active/<id>.md"` (no such branch or file:
+   stop and say so).
 2. Work in its worktree and branch, read from the header's `**Branch**` line. Find the worktree
-   with `git worktree list | grep -- "$BR"`; if missing, create it:
-   `git worktree add "$WT" "$BR"`. Then `cd "$WT"` and re-read the task file there.
+   with `git worktree list | grep -- "$BR"`; if missing, create it at the path the header names, else
+   at `<main checkout>-<slug>` (the first `git worktree list` path plus the task slug):
+   `WT=...; git worktree add "$WT" "$BR"`. Then `cd "$WT"` and re-read the task file there.
 3. No `## Slices` table: start a fresh planning agent (`opus`/`high`, capped) to write it from the
    Plan per `docs/tasks/TEMPLATE.md`, close-out as the last row, commit. Re-read the table.
 4. Risk tier High and no `plan review` entry in the journal (`grep -c 'plan review' "$TF"`): start a
    fresh-context plan-review agent (strongest ≤ ceiling, `high`) that writes its review to the
    journal and commits. It is not an owner stop.
-5. Status line is `planned` (or anything but `in-progress`): set it `planned` to `in-progress`, commit `<id>: in-progress`.
+5. Status `planned` (set by `/start-task`): move it from `planned` to `in-progress`; any other Status but `in-progress` (draft, blocked) also becomes `in-progress`. Commit `<id>: in-progress`.
 6. Rows left `in-progress` by an earlier run — settle each from saved state:
    - parallel (`git rev-parse -q --verify "$BR-s<k>"` exits 0) and its side file is on the
      sub-branch (`git cat-file -e "$BR-s<k>:docs/tasks/active/$ID.s<k>.md"`): treat as a `DONE`
