@@ -40,7 +40,7 @@ Checks per slice: `node scripts/check-context-budget.mjs` exit 0 plus the slice'
 |---|------|-------|-------|--------|--------|--------|
 | 1 | start-task ends after saving state; run-slices/pickup find saved state on branches and never start in the planning session; TEMPLATE `planned` | — | sonnet | medium | done | 3815272 |
 | 2 | PROCESS.md Gate 2 + slice loop section; PROMPT_TEMPLATES start prompt — the two-session rule | — | sonnet | low | done | 14d28cb |
-| 3 | ADR-0081 (amends 0080) + index + 0080 status line | 1, 2 | sonnet | medium | open | |
+| 3 | ADR-0081 (amends 0080) + index + 0080 status line | 1, 2 | sonnet | medium | in-progress | |
 | 4 | CLOSE-OUT: full suite, AI review fixed, AC greps, row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 3 | sonnet | medium | open | |
 
 Slices 1 and 2 touch disjoint paths and run in parallel.
