@@ -1,6 +1,6 @@
 # TASK-20261207-plan-then-fresh-session: Plan in one session, run from saved state in a fresh one
 
-- **Status**: in-progress
+- **Status**: done
 - **Owner**: jeetu (planned by Claude Code, Opus 5.5)
 - **Risk tier**: medium — by the table Low (docs and `.claude/commands/` only), run as medium like TASK-20261207-slice-loop because it changes when work starts: every slice gets a fresh AI verifier
 - **Branch**: `feat/TASK-20261207-plan-then-fresh-session` (worktree `/Users/jeetu/SnugProtocol/snug-plan-fresh`)
@@ -41,7 +41,7 @@ Checks per slice: `node scripts/check-context-budget.mjs` exit 0 plus the slice'
 | 1 | start-task ends after saving state; run-slices/pickup find saved state on branches and never start in the planning session; TEMPLATE `planned` | — | sonnet | medium | done | 3815272 |
 | 2 | PROCESS.md Gate 2 + slice loop section; PROMPT_TEMPLATES start prompt — the two-session rule | — | sonnet | low | done | 14d28cb |
 | 3 | ADR-0081 (amends 0080) + index + 0080 status line | 1, 2 | sonnet | medium | done | 61896dd |
-| 4 | CLOSE-OUT: full suite, AI review fixed, AC greps, row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 3 | sonnet | medium | in-progress | |
+| 4 | CLOSE-OUT: full suite, AI review fixed, AC greps, row done, task retired (INDEX line + delete), next-steps, journal, push, PR | 3 | sonnet | medium | done | 3773ba4 |
 
 Slices 1 and 2 touch disjoint paths and run in parallel.
 
@@ -160,3 +160,10 @@ None: the owner's words settle intent; other choices are under Decisions.
 - Minor, non-blocking: 0081:14 puts "in progress once the plan is committed" in quotes as ADR-0080's words, but ADR-0080 has no such text. That rule lived in `start-task.md` step 5 on `main` ("ticket In Progress = plan committed, not approved"), the mechanics ADR-0080 delegates to its commands. It is a paraphrase shown as a quotation. "the slice loop's rule (start-task step 5)" or dropping the quotation marks would be exact.
 - Minor, non-blocking: 0081:13 states the branch lookup as `*TASK-*<arg>*`, the AC3 wording. The implemented lookup (`run-slices.md:111-113`, `pickup.md:9`) also strips a leading `TASK-` and drops `-s<k>` sub-branches. That is fine at ADR level, because the mechanics are in the commands.
 - Deviations "none" holds. The journal's "records D1–D5 as five decisions" overstates slightly. D1, D2 and D3 map to decisions 3, 1 and 5. D4 (this task follows its own rule) and D5 (the model ceiling) are task-local and, rightly, not in the ADR. The ADR's decisions 2 and 4 come from AC2/AC3 and the spec instead.
+
+### 2026-12-07 — slice 4 (sonnet/medium)
+- **Changed**: close-out. AI review (sonnet sub-agent on the diff + task file) found 3: `docs/next-steps.md` still said `/start-task` ends in `/run-slices` (reworded to the two-session rule); `start-task.md` step 5 now moves the task file into the new worktree before committing; ADR index line for 0080 had the date twice (fixed). AC1-AC6 greps rerun from the slices' last Tests lines, all exit 0; AC7 CI is checked on the PR. Task retired (INDEX line, file removed in the next commit).
+- **Full suite**: `pnpm test` · tree 2db920d · exit 0
+- **Tests**: `node scripts/check-context-budget.mjs` · tree 20490b4 · exit 0
+- **Tests**: `grep -q 'move it into the worktree' .claude/commands/start-task.md && ! grep -q 'ends in .\/run-slices' docs/next-steps.md` · tree 20490b4 · exit 0
+- **Deviations**: ran `pnpm test` under Node 22.13.1 after `pnpm install --frozen-lockfile` in this worktree (it had no node_modules; the default shell Node was 24). The suite started before the review fixes were committed; the fixes touch only docs and the budget check was rerun after them.
