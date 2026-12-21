@@ -1,6 +1,6 @@
 # TASK-20261221-claude-key-models: with a Claude key, pick any model and thinking level your account offers
 
-- **Status**: planned
+- **Status**: in-progress
 - **Owner**: Jeetu (conductor session: Fable 5.2)
 - **Risk tier**: high — escalated at Gate 2 from medium: the plan sends the user's key on a new request path and changes what an Anthropic error may carry, which is C1 ("anything touching C1/C2", PROCESS.md risk tiers). No `packages/auth`, `protocol` or `runner` change. High's extras apply: a fresh-context plan review in the journal before the run, a verifier per slice, explicit self-sign-off at close-out.
 - **Branch**: `feat/TASK-20261221-claude-key-models` (worktree `/Users/jeetu/SnugProtocol/snug-claude-key-models`, off `origin/main` @ `d02e433`)
@@ -90,7 +90,7 @@
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | Adapters: Models API client, capability parser, request-params function, named failures | — | opus | high | open | |
+| 1 | Adapters: Models API client, capability parser, request-params function, named failures | — | opus | high | in-progress | |
 | 2 | Adapters: Messages wire sends the level, carries thinking blocks, names a refusal, scrubs the key | 1 | opus | high | open | |
 | 3 | Playground state: account list per key generation, level row, one effort read per send, adapter arm | 2 | opus | high | open | |
 | 4 | Playground UI: Settings, chip, app pin and builder selects offer account models and levels | 3 | sonnet | medium | open | |
@@ -136,3 +136,13 @@ Only [stop-list](../../engineering/PROCESS.md#when-the-agent-stops-for-the-owner
 - Could not verify: `x-api-key` on `/v1/models` (A1), CORS for that GET (A2), `capabilities` under `2026-10-21` vs other versions (A3), `output_config` under `2023-06-01` (A5); no real stream could be recorded without a key in an agent's hands (A4).
 - State: planned. Next step: `cd /Users/jeetu/SnugProtocol/snug-claude-key-models`, then `/run-slices TASK-20261221-claude-key-models` in a fresh session.
 - Open questions: none for the owner.
+
+### 2026-12-21 — conductor (fable) — owner's two rulings, reference facts, run started
+- **Owner (2026-12-21 19:30Z, relayed from another of the owner's sessions, verbatim): "Keep both as is"** — in answer to the conductor's two open points: (1) Anthropic's server-side refusal fallback stays OFF for the key option (a declined turn is named, never answered by a model the user did not pick); (2) the Max/Team monthly API credits line STAYS in the key flow (AC9).
+- **Reference facts for the slice agents** (from the Claude API reference bundled with the conductor's session, cached 2026-11; they narrow two of the plan's "not verified" items — still confirm on the owner's walk):
+  - The reference's raw-HTTP example for the Models API is `curl https://api.anthropic.com/v1/models/claude-opus-4-8 -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2026-10-21"`, and its sample body carries `id`, `display_name`, `max_input_tokens`, `max_tokens` and `capabilities` with `thinking: { supported, types: { enabled: { supported }, adaptive: { supported } } }` and `effort: { supported, low: { supported }, …, max: { supported } }`. So `x-api-key` is accepted there, and the capabilities tree is returned under `2026-10-21`.
+  - `output_config: { effort }` is GA with no beta header. Omitting `thinking` runs adaptive on current models but runs WITHOUT thinking on Opus 4.8 / 4.7, and Opus 4.6 / Sonnet 4.6 want `{ type: "adaptive" }` set explicitly — so when a level is chosen and `capabilities.thinking.types.adaptive.supported` is true, send `thinking: { type: "adaptive" }` with it. `{ type: "disabled" }` and `budget_tokens` are rejected by several current models: never send either on the adaptive path. Thinking text is omitted by default (`display`), which is fine here — the blocks are replayed, not shown.
+  - On API version `2026-10-21` a Messages request that sends `temperature`, `top_p` or `top_k` is a 400 on every model; several current models reject non-default sampling values on any version. Check what the adapter sends today before touching the Messages version.
+  - Forced `tool_choice` (`any` / `tool`) and assistant prefill are 400s on several current models; `stop_reason: "refusal"` arrives with HTTP 200 and a `stop_details` object.
+- **Merge order:** this task merges first; `TASK-20261221-proven-updates` merges `origin/main` into its branch before its adapter slice starts.
+- State: in-progress; slice 1 starts now.
