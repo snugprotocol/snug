@@ -495,6 +495,54 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     expect(variants).toBe(9 * 4 + 6 * 2);
   });
 
+  it('EVERY sequence of up to 8 lines of markers and text parses as the grammar says: whole blocks, or a fault and nothing', () => {
+    // The reference knows only the grammar — reply := (text | block)*, block := SEARCH text*
+    // ======= (text | =======)* REPLACE — and nothing of the parser: 87,381 replies, every way
+    // a marker line can be missing, extra or out of place among them.
+    const LINES = { S: search, D: divider, R: replace, t: 'x' } as const;
+    type Kind = keyof typeof LINES;
+    const KINDS: Kind[] = ['S', 'D', 'R', 't'];
+    /** How many blocks the sequence holds, or -1 when it is not a sequence of whole blocks. */
+    function blocksIn(kinds: readonly Kind[]): number {
+      let at = 0;
+      let blocks = 0;
+      let dividerOutside = false;
+      while (at < kinds.length) {
+        const kind = kinds[at];
+        at += 1;
+        if (kind === 'R') return -1;
+        if (kind === 'D') dividerOutside = true;
+        if (kind !== 'S') continue;
+        while (kinds[at] === 't') at += 1;
+        if (kinds[at] !== 'D') return -1;
+        while (kinds[at] === 'D' || kinds[at] === 't') at += 1;
+        if (kinds[at] !== 'R') return -1;
+        at += 1;
+        blocks += 1;
+      }
+      return blocks > 0 && dividerOutside ? -1 : blocks;
+    }
+
+    let checked = 0;
+    const wrong: string[] = [];
+    for (let length = 0; length <= 8; length += 1) {
+      for (let code = 0; code < 4 ** length; code += 1) {
+        const kinds = Array.from({ length }, (_, index) => KINDS[Math.floor(code / 4 ** index) % 4]!);
+        const parsed = parseEditBlocks(kinds.map((kind) => LINES[kind]).join('\n'));
+        const expected = blocksIn(kinds);
+        const sound =
+          expected === -1
+            ? parsed.incomplete && parsed.edits.length === 0 && parsed.fault !== undefined && parsed.fault.line >= 1 && parsed.fault.line <= length
+            : !parsed.incomplete && parsed.fault === undefined && parsed.edits.length === expected;
+        const clean = parsed.edits.every((edit) => !/^(?:<{7} SEARCH|>{7} REPLACE)$/m.test(`${edit.oldString}\n${edit.newString}`) && !edit.oldString.includes(divider));
+        if (!sound || !clean) wrong.push(kinds.join(''));
+        checked += 1;
+      }
+    }
+    expect(wrong.slice(0, 5)).toEqual([]);
+    expect(checked).toBe(87_381);
+  });
+
   it('a reply that holds a document cut short offers no edits either — the change the model was sending is not complete', () => {
     const reply = [...A, '', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
     expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-document', line: 7 } });
