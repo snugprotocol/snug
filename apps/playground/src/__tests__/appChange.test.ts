@@ -464,6 +464,11 @@ describe('a later revision that is cut off means the reply is cut off (verify sl
     }
   });
 
+  it('a fenced draft cut off inside a template literal, its fence closed, then a fenced revision: the revision', () => {
+    const cutInTemplate = '```html\n<!doctype html>\n<html><body>\n<script>\n  out.innerHTML = `<p>${n}\n```';
+    expect(extractAppChange(`${cutInTemplate}\nSorry, that got cut. Full file:\n\`\`\`html\n${revision}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
+  });
+
   it('a BARE draft cut off inside its script, then a fenced revision: the revision, never a merge', () => {
     const cutInScript = '<!doctype html>\n<html><body>\n<script>\n  let a = 1;\n';
     expect(extractAppChange(`${cutInScript}\nSorry, here is the full file:\n\`\`\`html\n${revision}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
@@ -495,7 +500,7 @@ describe('a page inside someone’s code is not the app the reply sends', () => 
     '```\nreturn html`\n  <!doctype html>\n  <html><body>${rows}</body></html>\n`;\n```',
     "const page = ['<!doctype html>', '<html><body></body></html>'].join('');",
   ];
-  /** After other code in a fence labelled as a programming or data language. */
+  /** Right under a line that opens a string, in a fence labelled as some language's code. */
   const EMBEDDED = [
     '```python\nPAGE = """\n<!doctype html>\n<html><body>{{ rows }}</body></html>\n"""\n```',
     "```bash\ncat > index.html <<'EOF'\n<!doctype html>\n<html><body>hi</body></html>\nEOF\n```",
@@ -508,6 +513,14 @@ describe('a page inside someone’s code is not the app the reply sends', () => 
       const reply = `\`\`\`html\n${next}\n\`\`\`\nThe export button builds its page like this:\n${snippet}\n`;
       expect(extractAppChange(reply, CURRENT), snippet).toEqual({ kind: 'document', html: next, title: 'Counter' });
       expect(extractAppHtml(reply), snippet).toEqual({ html: next, title: 'Counter' });
+    }
+  });
+
+  it('a page under a string opener in a code fence is that code’s string, whatever the fence is called', () => {
+    const page = 'PAGE = """\n<!doctype html>\n<html><body>{{ rows }}</body></html>\n"""';
+    for (const label of ['python', 'python3', 'py', 'text', 'console', 'c#', 'docker', 'conf']) {
+      const reply = `\`\`\`html\n${next}\n\`\`\`\n\nServe it:\n\`\`\`${label}\n${page}\n\`\`\``;
+      expect(extractAppChange(reply, CURRENT), label).toEqual({ kind: 'document', html: next, title: 'Counter' });
     }
   });
 
@@ -665,12 +678,22 @@ describe('text inside a document is not structure', () => {
     expect(extractAppChange(`\`\`\`html\n${bodyOnly}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: bodyOnly, title: 'your app' });
   });
 
-  it('cut in the text that follows an inner </html> on its line, a fenced reply is cut-off — not the page so far', () => {
+  it('cut in the text that follows an inner </html> on its line, a reply is cut-off — not the page so far', () => {
     const page = CURRENT.replace('<body>', '<body>\n<ul>\n<li></html> closes the page, always last</li>\n</ul>');
-    const reply = `\`\`\`html\n${page}\n\`\`\``;
-    for (let cut = reply.indexOf('closes') + 1; cut < reply.lastIndexOf('</html>') + 7; cut += 1) {
-      expect(extractAppChange(reply.slice(0, cut), CURRENT), reply.slice(cut - 20, cut)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    for (const reply of [`\`\`\`html\n${page}\n\`\`\``, `Here:\n${page}\n`]) {
+      for (let cut = reply.indexOf('closes') + 1; cut < reply.lastIndexOf('</html>') + 7; cut += 1) {
+        expect(extractAppChange(reply.slice(0, cut), CURRENT), reply.slice(cut - 20, cut)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      }
     }
+  });
+
+  it('prose on the closing tag’s own line: after the document once the line has ended, not known before', () => {
+    const next = CURRENT.replace('red', 'blue');
+    expect(extractAppChange(`${next} Done.\n`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(`\`\`\`html\n${next} Enjoy!\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(`\`\`\`html\n${next} Enjoy!\n`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    // The reply ends before that line does: the text may be the page's own, with a tag still to come.
+    expect(extractAppChange(`${next} Done.`, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
   });
 
   it('a fenced example in a script’s prompt template, a textarea or a comment never becomes the document — fenced page or bare', () => {
