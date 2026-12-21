@@ -65,6 +65,10 @@ export interface BootReport {
 /**
  * The host's opt-in report seat (`RunnerHostOptions.bootReport`). Configure it ONLY on a
  * rehearsal frame, with the nonce given to `injectBootReporter` for that frame's html.
+ *
+ * One seat hears one rehearsal: the nonce is captured when the host is created and the
+ * per-category caps count for the host's lifetime, so mount a fresh frame (a new React
+ * `key`, a new nonce) for each version rehearsed — never reuse one for the baseline.
  */
 export interface BootReportOptions {
   /**
