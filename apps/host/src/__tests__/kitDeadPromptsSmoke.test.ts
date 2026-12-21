@@ -45,6 +45,9 @@ const TOOL_PROMPTS = [
   'artifact-edit',
   'schedule-propose',
   'access-propose',
+  // TASK-20261221-proven-updates (AC9): kit-dead like the other lane tools' prompts (its only reader
+  // rides the swapped laneTools), kept in the store as they are.
+  'request-app-change',
 ] as const satisfies readonly knowledge.ToolPromptName[];
 
 describe('the kit runs on the cut store', () => {
