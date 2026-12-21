@@ -27,6 +27,13 @@
 // reset to factory (`run/VersionsPanel.tsx`), and the starter update (`starter/starterUpdate.ts`).
 // A source scan in accessDrift.test.ts pins every `saveAppVersion(`, `revertApp(` and
 // `resetToFactory(` call site to reach this fan-out.
+//
+// And because every writer reaches it, it is also how the UI learns an app's code changed under it
+// (TASK-20261221-proven-updates AC6): a per-app COUNTER with the change's source. A bump says
+// "re-read this app's file", never "here is the new code" — one source of truth (ADR-0059 rule 2),
+// and no second store a new writer could forget to call. The run view follows it: an `own` change
+// from any thread swaps the open frame when the app is idle; every other source is offered
+// (ADR-0045). Plain listeners, no React here — this module runs at the db altitude.
 
 import type { UserDb } from '@snugprotocol/db';
 
@@ -43,11 +50,46 @@ export interface AppVersionChangeOutcome {
   accessSuspended: number;
 }
 
-/** `appId` is now at `version` because of `source`: pause what trusted the old code. */
+/** One app's newest version change as the fan-out saw it: a counter to re-read on, and who made it. */
+export interface AppVersionRevision {
+  /** Strictly increases on every change of this app's version (one sequence across all apps). */
+  readonly revision: number;
+  readonly source: AppChangeSource;
+}
+
+let lastRevision = 0;
+let revisions: ReadonlyMap<string, AppVersionRevision> = new Map();
+const revisionListeners = new Set<() => void>();
+
+/** `appId`'s newest change since this page loaded; `undefined` when none. Identical between changes. */
+export function appVersionRevision(appId: string): AppVersionRevision | undefined {
+  return revisions.get(appId);
+}
+
+/** Hear every app's version change (a `useSyncExternalStore` subscribe). */
+export function subscribeAppVersionRevisions(listener: () => void): () => void {
+  revisionListeners.add(listener);
+  return () => {
+    revisionListeners.delete(listener);
+  };
+}
+
+function bumpAppVersionRevision(appId: string, source: AppChangeSource): void {
+  lastRevision += 1;
+  revisions = new Map(revisions).set(appId, { revision: lastRevision, source });
+  for (const listener of [...revisionListeners]) listener();
+}
+
+/** `appId` is now at `version` because of `source`: pause what trusted the old code, then tell the readers. */
 export function onAppVersionChanged(db: UserDb, appId: string, version: number, source: AppChangeSource, nowIso: string): AppVersionChangeOutcome {
-  disarmSchedulesForAppVersion(db, appId, version, nowIso);
-  // The schedules' rule predates the starter source; a starter update pauses nothing there either.
-  const schedulesPaused = source === 'starter' ? 0 : pauseSchedulesForAppVersion(db, appId, version, source, nowIso);
-  const accessSuspended = suspendAccessForAppVersion(db, appId, version, source, nowIso);
-  return { schedulesPaused, accessSuspended };
+  try {
+    disarmSchedulesForAppVersion(db, appId, version, nowIso);
+    // The schedules' rule predates the starter source; a starter update pauses nothing there either.
+    const schedulesPaused = source === 'starter' ? 0 : pauseSchedulesForAppVersion(db, appId, version, source, nowIso);
+    const accessSuspended = suspendAccessForAppVersion(db, appId, version, source, nowIso);
+    return { schedulesPaused, accessSuspended };
+  } finally {
+    // The version is in the file whatever the pauses did: a reader must re-read it either way.
+    bumpAppVersionRevision(appId, source);
+  }
 }
