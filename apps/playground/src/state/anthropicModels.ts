@@ -22,7 +22,8 @@
 // and the model's ceiling instead of dropping them silently until some picker happens to render. A
 // BOOT ASKS NOTHING, and so does an always-mounted surface; an UNATTENDED send (a scheduled step, a
 // run nobody started) starts nothing either. Every send then waits, bounded, for a list on its way
-// (`anthropicModelsReadyBounded`) — a list that fails or never answers never holds a turn.
+// (`anthropicModelsReadyBounded`) — a list that fails or never answers never holds a turn, and a fetch
+// that never answers is itself ended at `ANTHROPIC_MODELS_TIMEOUT_MS`, so it stops being "on its way".
 // THE GATE LIVES HERE, not in the hooks (a picker calls its hooks before it knows it renders nothing):
 // no request unless the mode is `byok`, the brain is the file's own (no demo, WebLLM or host brain),
 // an Anthropic key is present and this platform shows the brain settings at all.
@@ -104,6 +105,14 @@ export const ANTHROPIC_MODELS_DEBOUNCE_MS = 500;
 export const ANTHROPIC_MODELS_READY_BOUND_MS = 3_000;
 
 /**
+ * How long ONE list fetch may take, all its pages together. A request that never answers would
+ * otherwise stay "on its way" until the key changed or the page reloaded, and every attended send
+ * would wait its whole bound for it again. At the timeout the request is aborted and the list has
+ * failed like any other that could not be fetched — named, retryable, and in no send's way.
+ */
+export const ANTHROPIC_MODELS_TIMEOUT_MS = 10_000;
+
+/**
  * What an API key can be made of: visible ASCII, nothing else. A key holding a line break, a space or
  * a character outside it is one no transport can carry as a key (a real `fetch` throws on the header
  * before any request) — it is refused HERE, never sent, and named as exactly that
@@ -169,6 +178,30 @@ function namedFailure(result: Extract<AnthropicModelsResult, { ok: false }>): An
 type ListOutcome = { kind: 'no-key' } | { kind: 'models'; models: readonly AnthropicModel[] } | { kind: 'failed'; failure: AnthropicModelsFailure };
 
 /**
+ * `run` under the list's one timeout. The signal `run` is given aborts when the caller's does or when
+ * the time is up; at the timeout this resolves `'timeout'` WITHOUT waiting for `run` to notice — a
+ * transport that ignores an abort is not waited for either. The timer never outlives `run`.
+ */
+function withinTimeout<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T | 'timeout'> {
+  const bounded = new AbortController();
+  const stop = (): void => bounded.abort();
+  if (signal.aborted) stop();
+  else signal.addEventListener('abort', stop, { once: true });
+  return new Promise<T | 'timeout'>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      stop();
+      resolve('timeout');
+    }, ANTHROPIC_MODELS_TIMEOUT_MS);
+    run(bounded.signal)
+      .then(resolve, reject)
+      .finally(() => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', stop);
+      });
+  });
+}
+
+/**
  * One fetch. THE KEY LIVES IN THIS FRAME ONLY: read from the file now, trimmed, shape-checked, handed
  * to the adapter's list call over the platform's fetch (the desktop's native transport, the browser's
  * own) and gone when this returns. Never throws.
@@ -180,7 +213,8 @@ async function listOnce(signal: AbortSignal): Promise<ListOutcome> {
     if (!KEY_SHAPE.test(key)) return { kind: 'failed', failure: KEY_UNSENDABLE };
     const platformFetch = getPlatform().fetchImpl;
     const fetchImpl: FetchLike = platformFetch ?? ((input, init) => globalThis.fetch(input, init));
-    const result = await listAnthropicModels({ apiKey: key, fetch: fetchImpl, signal });
+    const result = await withinTimeout(signal, (bounded) => listAnthropicModels({ apiKey: key, fetch: fetchImpl, signal: bounded }));
+    if (result === 'timeout') return { kind: 'failed', failure: failureOf(ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE, true) };
     if (!result.ok) return { kind: 'failed', failure: namedFailure(result) };
     // An account lists at least one model. A page with none Snug would store (every id malformed) is
     // a list that could not be read — never "your account has no models".

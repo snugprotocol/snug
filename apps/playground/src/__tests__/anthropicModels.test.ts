@@ -45,6 +45,7 @@ import {
   ANTHROPIC_KEY_UNSENDABLE_SENTENCE,
   ANTHROPIC_MODELS_DEBOUNCE_MS,
   ANTHROPIC_MODELS_READY_BOUND_MS,
+  ANTHROPIC_MODELS_TIMEOUT_MS,
   anthropicEffortFor,
   anthropicModelInfo,
   anthropicModelView,
@@ -939,5 +940,122 @@ describe('the stored default model row is the keyed provider’s own (unchanged 
     expect(db.getSetting('providerModel:anthropic')).toBe(OPUS);
     expect(resolveAnthropicModel()).toBe(OPUS);
     expect(view().defaultId).toBe(OPUS);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Slice 4 — ONE timeout on the list fetch (the slice-3 verifier's note: a hung list cost every
+// attended send its 3 s wait until the key changed or the page reloaded)
+// ---------------------------------------------------------------------------------------------
+
+describe('a list fetch that never answers ends at its timeout — named, aborted, and no longer in any send’s way', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  /** A transport that never answers; `aborts` counts the requests it was told to give up on. */
+  function hang(): { aborts: number } {
+    const seen = { aborts: 0 };
+    anthropic.models = (call) =>
+      new Promise<Response>((_resolve, reject) => {
+        call.init?.signal?.addEventListener('abort', () => {
+          seen.aborts += 1;
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+    return seen;
+  }
+
+  it('the bound is ten seconds, and longer than a send’s wait', () => {
+    expect(ANTHROPIC_MODELS_TIMEOUT_MS).toBe(10_000);
+    expect(ANTHROPIC_MODELS_TIMEOUT_MS).toBeGreaterThan(ANTHROPIC_MODELS_READY_BOUND_MS);
+  });
+
+  it('still loading one tick before the timeout; at it, the request is aborted and the failure is the adapter’s "unavailable", retryable', async () => {
+    const seen = hang();
+    seedKey();
+    const asked = refreshAnthropicModels();
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS - 1);
+    expect(state().status).toBe('loading');
+    expect(seen.aborts).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await asked;
+    expect(seen.aborts).toBe(1);
+    expect(state()).toEqual({
+      generation: state().generation,
+      status: 'failed',
+      failure: { code: ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE, message: ANTHROPIC_ERROR_SENTENCES[ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE], retryable: true },
+    });
+    expect(view().fromAccount).toBe(false);
+    expect(everythingHeld()).not.toContain(FAKE_KEY);
+  });
+
+  it('a transport that ignores the abort is not waited for either, and its late answer never lands', async () => {
+    const pending = deferredResponse();
+    anthropic.models = () => pending.promise;
+    seedKey();
+    const asked = refreshAnthropicModels();
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS);
+    await asked;
+    expect(state().status).toBe('failed');
+    pending.resolve(modelsPage(ACCOUNT_MODELS));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state().status).toBe('failed');
+    expect(state().models).toBeUndefined();
+  });
+
+  it('after the timeout a send waits for nothing and asks nothing more; a refresh asks again and can succeed', async () => {
+    hang();
+    seedKey();
+    void ensureAnthropicModels();
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS);
+    expect(state().status).toBe('failed');
+    const waits: number[] = [];
+    await anthropicModelsForSend(false, (ms) => {
+      waits.push(ms);
+      return new Promise(() => undefined);
+    });
+    expect(waits).toEqual([]);
+    expect(anthropic.modelCalls()).toHaveLength(1);
+
+    anthropic.models = () => modelsPage(ACCOUNT_MODELS);
+    await refreshAnthropicModels();
+    expect(state().status).toBe('ready');
+    expect(ids()).toEqual([OPUS, SONNET, HAIKU]);
+  });
+
+  it('a list that answers in time leaves no timer behind: nothing fails later', async () => {
+    seedKey();
+    await refreshAnthropicModels();
+    expect(state().status).toBe('ready');
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS * 2);
+    expect(state().status).toBe('ready');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a kept list survives a timed-out refresh, stale', async () => {
+    seedKey();
+    await refreshAnthropicModels();
+    hang();
+    const asked = refreshAnthropicModels();
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS);
+    await asked;
+    expect(state().status).toBe('failed');
+    expect(ids()).toEqual([OPUS, SONNET, HAIKU]);
+    expect(view().stale).toBe(true);
+  });
+
+  it('a newer key ends the older fetch’s timer with it: the old timeout never fails the new generation', async () => {
+    hang();
+    seedKey();
+    void refreshAnthropicModels();
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS - 100);
+    anthropic.models = () => modelsPage(ACCOUNT_MODELS);
+    await setByokKey('anthropic', OTHER_FAKE_KEY);
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state().status).toBe('ready');
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_TIMEOUT_MS * 2);
+    expect(state().status).toBe('ready');
   });
 });
