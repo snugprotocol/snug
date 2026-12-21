@@ -20,6 +20,7 @@ import {
 } from '@snugprotocol/adapters';
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
+import { anthropicTurnOptions } from '../state/anthropicModels.js';
 import { chatgptBearerSource, resolveChatgptModel, withChatgptLimitObserver } from '../state/chatgptPlan.js';
 import type { ByokProvider, PlaygroundMode } from '../state/mode.js';
 import { getPlatform } from '../platform/platform.js';
@@ -47,10 +48,11 @@ export interface TurnAdapterConfig {
   localUrl?: string;
   /**
    * The thinking level for THIS send, in the brain's own vocabulary (TASK-20261023-siwc-chatgpt-plan
-   * D6, ADR-0070 §3): the callers read it per send through `chatgptEffortFor` (state/chatgptPlan.ts —
-   * the stored `providerEffort:chatgpt` row, only when the model offers that level) and the chatgpt
-   * arm sends it as `reasoning.effort`; the other arms ignore it. Never a mapped tier. Unattended
-   * scheduled steps pass the model's DEFAULT level, never the top one.
+   * D6, ADR-0070 §3): the callers read it per send through `effortForSend` (state/effort.ts — the
+   * brain's own stored row, only when the model offers that level). The chatgpt arm sends it as
+   * `reasoning.effort`, the anthropic arm as `output_config.effort` (TASK-20261221-claude-key-models);
+   * the other arms ignore it. Never a mapped tier. An unattended scheduled step passes the plan
+   * model's DEFAULT level and, on a Claude key, none at all — never a level picked for interactive use.
    */
   effort?: string;
   /**
@@ -226,7 +228,7 @@ export function createTurnAdapter(config: TurnAdapterConfig, purpose: ByokPurpos
         throw new Error(`adapterKindFor said '${kind}' without a key`);
       }
       return kind === 'anthropic'
-        ? anthropicAdapter({ apiKey: key, ...modelDep, ...fetchDep })
+        ? anthropicAdapter({ apiKey: key, ...anthropicTurnOptions(config.model, config.effort), ...fetchDep })
         : openaiAdapter({ apiKey: key, ...modelDep, ...fetchDep });
     }
     case 'chatgpt': {

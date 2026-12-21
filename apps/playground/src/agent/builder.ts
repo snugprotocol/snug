@@ -11,7 +11,7 @@ import { ERROR_CODES } from '@snugprotocol/protocol';
 import { getPlatform } from '../platform/platform.js';
 import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
 import { endpointsNeedConfirm, getByokKey, type ByokProvider } from '../state/mode.js';
-import { chatgptEffortFor } from '../state/chatgptPlan.js';
+import { effortForSend } from '../state/effort.js';
 import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type DirectMode } from './adapter.js';
 import type { ArtifactSink } from './artifactSink.js';
 import { buildByokTools, type ByokToolHooks } from './tools.js';
@@ -297,7 +297,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // view mounted. An explicit `options.model` still wins (test pins, existing callers).
       const model = options.model ?? resolveModelForApp(options.appId);
       // The plan's thinking level rides per send too; a builder turn is always attended.
-      const effort = options.mode === 'chatgpt' ? chatgptEffortFor(model, false) : undefined;
+      const effort = await effortForSend({ mode: options.mode, provider }, model, false);
       // ONE config object feeds both the provenance stamp and the constructor
       // (ADR-0059 rule 2): building them from separate spreads is how a stamp
       // starts lying about the route.

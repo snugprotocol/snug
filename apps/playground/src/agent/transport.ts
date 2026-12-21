@@ -21,7 +21,7 @@ import {
   type ByokProvider,
   type PlaygroundMode,
 } from '../state/mode.js';
-import { chatgptEffortFor } from '../state/chatgptPlan.js';
+import { effortForSend } from '../state/effort.js';
 import { getUserDb } from '../state/userdb.js';
 import { currentBrain } from '../state/webllm.js';
 import { createTurnAdapter, type DirectMode } from './adapter.js';
@@ -90,7 +90,8 @@ export interface DirectTransportOptions {
   /**
    * Nobody is watching this turn (a scheduled step — TASK-20261023-siwc-chatgpt-plan, ADR-0078
    * §8): on the ChatGPT plan it runs on the model's DEFAULT thinking level instead of the stored
-   * interactive one. The other arms carry no level and ignore it.
+   * interactive one; on a Claude key it carries no level at all (TASK-20261221-claude-key-models,
+   * AC7). The other arms carry no level and ignore it.
    */
   unattended?: boolean;
 }
@@ -189,9 +190,10 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
         options.mode === 'local' || options.mode === 'webllm' || options.mode === 'host' || options.mode === 'chatgpt'
           ? undefined
           : await readKey(options.provider);
-      // The plan's thinking level, PER SEND like the model (a level changed mid-session reaches
-      // the next turn); unattended turns take the model's default (ADR-0078 §8).
-      const effort = options.mode === 'chatgpt' ? chatgptEffortFor(options.model, options.unattended === true) : undefined;
+      // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
+      // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
+      // default (ADR-0078 §8) and, on a Claude key, no level at all.
+      const effort = await effortForSend({ mode: options.mode, provider: options.provider }, options.model, options.unattended === true);
       const adapter = createTurnAdapter(
         {
           mode: options.mode,
