@@ -612,11 +612,11 @@ type ScanState =
    * as the text goes; `inner`: a fence a later line in its text opened. (Fence lines INSIDE a
    * document are its text — a prompt template in a script — unless the document turns out to
    * have been abandoned there: only then do they count for the reply. See `leaveDocument`.)
-   * `embedded`: it began inside a code-language fence, after other code. `opened`: the names
-   * of the elements its markup has opened. `ticks`: the backticks in the script being read
-   * (odd: inside a template literal). `closedAt`: where its `</html>` ended, while it is not
-   * yet known to be the last one; `trailing`: text of its own, or a closing tag, has followed
-   * that `</html>`.
+   * `embedded`: it began right under a string opener in a code fence (`STRING_OPENER`).
+   * `opened`: the names of the elements its markup has opened. `ticks`: the backticks in the
+   * script being read (odd: inside a template literal). `closedAt`: where its `</html>` ended,
+   * while it is not yet known to be the last one; `trailing`: text of its own, or a closing
+   * tag, has followed that `</html>`.
    */
   | {
       in: 'document';
