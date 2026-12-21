@@ -80,3 +80,24 @@ export {
 } from './openai-responses.js';
 
 export { CHATGPT_ERROR_SENTENCES, ERROR_DETAIL_CAP, redactThenCap } from './errors.js';
+
+// The Claude key route (TASK-20261221-claude-key-models, plan §1–§2): the account's model list
+// over the user's own key (base pinned, redirects refused, failures named with fixed sentences),
+// and the pure capability → request mapping (levels in Anthropic's own words, ADR-0070; only
+// what the chosen model admits is ever sent). The codes are adapter strings apps classify as
+// HOST_ERROR honouring `retryable` (R5).
+export {
+  ANTHROPIC_MODELS_API_VERSION,
+  listAnthropicModels,
+  type AnthropicModelsResult,
+  type ListAnthropicModelsOptions,
+} from './anthropic-models.js';
+
+export {
+  anthropicRequestParams,
+  parseAnthropicModel,
+  type AnthropicModel,
+  type AnthropicRequestParams,
+} from './anthropic-capabilities.js';
+
+export { ANTHROPIC_ERROR_CODES, ANTHROPIC_ERROR_SENTENCES, type AnthropicErrorCode } from './errors.js';

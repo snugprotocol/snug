@@ -92,3 +92,44 @@ export function redactThenCap(text: string, redact: (text: string) => string, ca
   const scrubbed = redact(text).replace(jwtShapeInText(), '***');
   return scrubbed.length > cap ? scrubbed.slice(0, cap) : scrubbed;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The Claude key route (TASK-20261221-claude-key-models, plan §1/§3)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The named results of the Anthropic key route. Strings on the wire that apps classify as
+ * `HOST_ERROR` honouring `retryable` (R5) — no protocol change. `KEY_REJECTED` and
+ * `MODELS_UNAVAILABLE` come from listing the account's models; `MODEL_REFUSED` is a turn that
+ * ended in `stop_reason: "refusal"` (HTTP 200) — named, never rerouted to another model
+ * (ADR-0071). Pinned by value in the adapter test — surfaces may have learned them.
+ */
+export const ANTHROPIC_ERROR_CODES = {
+  KEY_REJECTED: 'ANTHROPIC_KEY_REJECTED',
+  MODELS_UNAVAILABLE: 'ANTHROPIC_MODELS_UNAVAILABLE',
+  MODEL_REFUSED: 'MODEL_REFUSED',
+} as const;
+
+export type AnthropicErrorCode = (typeof ANTHROPIC_ERROR_CODES)[keyof typeof ANTHROPIC_ERROR_CODES];
+
+/**
+ * One fixed sentence per named code — the ONLY prose these results carry. An Anthropic 401 can
+ * echo the key it was sent, so no provider text is forwarded at all (the ChatGPT-plan rule,
+ * C1): a person reads what to do next, never a fragment of a key.
+ */
+export const ANTHROPIC_ERROR_SENTENCES: Record<AnthropicErrorCode, string> = {
+  [ANTHROPIC_ERROR_CODES.KEY_REJECTED]: "Anthropic didn't accept this API key — check it in Settings.",
+  [ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE]: "Couldn't get your models from Anthropic right now — try again shortly.",
+  [ANTHROPIC_ERROR_CODES.MODEL_REFUSED]: 'The model declined this request — rephrase it, or pick another model.',
+};
+
+/** A named Anthropic-route result: the fixed sentence, `retryable` as decided by the caller, partial text kept. */
+export function anthropicErrorResult(code: AnthropicErrorCode, retryable: boolean, partialText = ''): AdapterError {
+  return {
+    ok: false,
+    code,
+    message: ANTHROPIC_ERROR_SENTENCES[code],
+    retryable,
+    ...(partialText !== '' ? { partialText } : {}),
+  };
+}

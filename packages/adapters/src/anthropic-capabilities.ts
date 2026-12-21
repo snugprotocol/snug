@@ -1,0 +1,91 @@
+// anthropic-capabilities.ts — what one model in the account's list admits, and the request
+// parameters that follow from it (TASK-20261221-claude-key-models, plan §2; ADR-0070: levels in
+// Anthropic's own words, no fixed catalogue). Pure: no I/O, no key.
+//
+// "Any model" holds only if the adapter sends a model nothing it rejects. `budget_tokens`,
+// thinking `enabled`/`disabled`/`between_tools`, sampling parameters, assistant prefill and a
+// forced `tool_choice` each 400 on some current model (plan F4), so none of them is ever
+// produced here. Decisions are made per capability SHAPE, never per model id.
+
+import { isModelId } from './model-id.js';
+
+/** One model from `GET /v1/models`, reduced to what Snug reads. */
+export interface AnthropicModel {
+  /** The id sent as `model` — validated by `isModelId` (ADR-0078 §6's settings boundary). */
+  readonly id: string;
+  /** The label a person sees: the API's `display_name`, else the id. */
+  readonly name: string;
+  /** The effort levels marked supported, in the API's key order; empty → no level control. */
+  readonly levels: readonly string[];
+  /** `capabilities.thinking.types.adaptive.supported` — whether `{type: "adaptive"}` may be sent. */
+  readonly adaptive: boolean;
+  /** The model's own `max_tokens` ceiling, when the API states a positive integer. */
+  readonly maxTokens?: number;
+}
+
+/** The request fields a chosen model and level produce. `maxTokensCap` clamps, never raises. */
+export interface AnthropicRequestParams {
+  thinking?: { type: 'adaptive' };
+  output_config?: { effort: string };
+  maxTokensCap?: number;
+}
+
+/** A level name reaches a `<select>` and a request body: a plain lowercase token, nothing else. */
+const LEVEL_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A capability leaf counts only when it is literally `{ supported: true }`. */
+const isSupported = (leaf: unknown): boolean => isRecord(leaf) && leaf['supported'] === true;
+
+function levelsOf(capabilities: Record<string, unknown>): string[] {
+  const effort = capabilities['effort'];
+  if (!isRecord(effort) || effort['supported'] !== true) return [];
+  return Object.keys(effort).filter((key) => key !== 'supported' && LEVEL_PATTERN.test(key) && isSupported(effort[key]));
+}
+
+function adaptiveOf(capabilities: Record<string, unknown>): boolean {
+  const thinking = capabilities['thinking'];
+  if (!isRecord(thinking)) return false;
+  const types = thinking['types'];
+  return isRecord(types) && isSupported(types['adaptive']);
+}
+
+/**
+ * One entry of a `GET /v1/models` page → an `AnthropicModel`, or `undefined` when its id is not
+ * one Snug would store or send. Total: never throws. `capabilities` is nullable (plan F2) —
+ * `null` or absent means no level control and nothing thinking-related is ever sent.
+ */
+export function parseAnthropicModel(raw: unknown): AnthropicModel | undefined {
+  if (!isRecord(raw) || !isModelId(raw['id'])) return undefined;
+  const id = raw['id'];
+  const displayName = raw['display_name'];
+  const capabilities = isRecord(raw['capabilities']) ? raw['capabilities'] : undefined;
+  const maxTokens = raw['max_tokens'];
+  return {
+    id,
+    name: typeof displayName === 'string' && displayName.trim() !== '' ? displayName : id,
+    levels: capabilities === undefined ? [] : levelsOf(capabilities),
+    adaptive: capabilities === undefined ? false : adaptiveOf(capabilities),
+    ...(typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
+  };
+}
+
+/**
+ * The request fields for `model` at `effort`. No effort, or one the model does not list → no
+ * `thinking` and no `output_config`: the model's own default applies (plan F3). A listed level →
+ * `output_config.effort`, plus `thinking: {type: "adaptive"}` only when the model admits it (a
+ * model with effort but no adaptive thinking takes the level alone). No model info — no list
+ * was fetched — sends nothing, because nothing is known to be admitted.
+ */
+export function anthropicRequestParams(model?: AnthropicModel, effort?: string): AnthropicRequestParams {
+  if (model === undefined) return {};
+  const cap = model.maxTokens !== undefined ? { maxTokensCap: model.maxTokens } : {};
+  if (effort === undefined || !model.levels.includes(effort)) return cap;
+  return {
+    ...(model.adaptive ? { thinking: { type: 'adaptive' as const } } : {}),
+    output_config: { effort },
+    ...cap,
+  };
+}
