@@ -24,6 +24,7 @@ import {
   type OpenUrlRequestFrame,
   type Responder,
 } from '@snugprotocol/protocol';
+import { createBootReportIntake, type BootReportOptions } from './boot-reporter.js';
 import type {
   AccessHandler,
   AccessHandlerResult,
@@ -91,6 +92,18 @@ export interface RunnerHostBaseOptions extends RunnerHostCallbacks {
    * transport it actually wired, never by asking the runner to drop frames.
    */
   streaming?: boolean;
+  /**
+   * The boot-report seat (TASK-20261221-proven-updates) — for a REHEARSAL frame only,
+   * whose html went through `injectBootReporter` with this nonce. A message from this
+   * frame carrying the report marker and the exact nonce goes to `onReport` and nowhere
+   * else: it is consumed before the frame parser, is never observed by `onFrame`, and is
+   * never answered. Absent (every live frame) ⇒ the message path is exactly what it was
+   * before the seat existed — such a message is ordinary non-snug traffic.
+   *
+   * A quality signal, never a security decision: the app can read the nonce and forge any
+   * report, which only lets it pass its own check. Report text is untrusted.
+   */
+  bootReport?: BootReportOptions;
 }
 
 /**
@@ -241,6 +254,8 @@ export function createRunnerHost(options: RunnerHostOptions): RunnerHost {
    * is pending gets a named `refused`, never a stacked dialog.
    */
   let openUrlPending = false;
+  /** Present only on a rehearsal frame; undefined leaves `onMessage` on its pre-seat path. */
+  const bootReportIntake = options.bootReport !== undefined ? createBootReportIntake(options.bootReport) : undefined;
 
   const observer = new MutationObserver((records) => {
     allowedLoads += records.length;
@@ -766,6 +781,9 @@ export function createRunnerHost(options: RunnerHostOptions): RunnerHost {
   function onMessage(event: MessageEvent): void {
     if (destroyed || navigatedAway) return;
     if (event.source !== iframe.contentWindow) return; // R4: route by source identity only
+    // A rehearsal frame's own boot report (marker + exact nonce) stops here; everything
+    // else — and everything on a frame with no seat — goes on to the frame parser unchanged.
+    if (bootReportIntake !== undefined && bootReportIntake(event.data)) return;
     const parsed = parseFrame(event.data);
     if (!parsed.ok) {
       if (parsed.ignored) return; // non-snug traffic / unknown snug:* types (R2)

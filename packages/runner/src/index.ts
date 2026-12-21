@@ -4,6 +4,30 @@
 
 export { RUNNER_CSP, injectCsp } from './csp.js';
 
+// Rehearsing a version before it replaces the running one: the reporter injector, the
+// parser for its messages, and the pure judge. No frame is built here — a rehearsal
+// mounts the same SnugAppFrame with `bootReport` configured.
+export {
+  BOOT_REPORTER_ATTRIBUTE,
+  BOOT_REPORT_KINDS,
+  MAX_BOOT_REPORTS_PER_CATEGORY,
+  MAX_BOOT_REPORT_TEXT_CHARS,
+  MAX_REHEARSAL_REASONS,
+  MAX_REHEARSAL_REASON_CHARS,
+  injectBootReporter,
+  judgeRehearsal,
+  parseBootReport,
+  type BootReport,
+  type BootReportKind,
+  type BootReportOptions,
+  type BootReportParse,
+  type RehearsalObservation,
+  type RehearsalReason,
+  type RehearsalReasonCategory,
+  type RehearsalUnverifiedCause,
+  type RehearsalVerdict,
+} from './boot-reporter.js';
+
 export {
   MAX_IN_FLIGHT,
   createRunnerHost,
