@@ -12,11 +12,13 @@
 // edit block (its SEARCH line … its REPLACE line). So a prefix that ends INSIDE the last unit
 // of a reply is always a miss, and a prefix that holds the whole reply is always the change.
 //
-// What no reader of text can do: a prefix that ends BETWEEN two units — after block 1 of 2,
-// after a draft and before its revision — is byte-for-byte a finished reply (the pinned
-// extractor tests have documents followed by prose, and single blocks). It answers what its
-// complete units mean, and this test pins that it answers NOTHING ELSE; only the turn's stop
-// reason can tell such a cut from a finished reply.
+// What no reader of text can do — a cut where the text so far IS a finished reply:
+// - BETWEEN two units (after block 1 of 2, after a draft and before its revision): the pinned
+//   extractor tests have documents followed by prose, and single blocks. Such a prefix answers
+//   what its complete units mean, and this test pins that it answers NOTHING ELSE;
+// - exactly AT an inner `</html>` that a document's own markup holds (`<pre><html></html>…`):
+//   a document that ends in `</html>` is a document. One character further it is a miss.
+// Only the turn's stop reason can tell such a cut from a finished reply.
 import { describe, expect, it } from 'vitest';
 
 import { EDIT_BLOCK_MARKERS, parseEditBlocks, type EditOp } from '../agent/edits.js';
@@ -38,6 +40,12 @@ const CURRENT = [
 
 const DRAFT = CURRENT.replace('Counter', 'Draft');
 const REVISION = CURRENT.replace('color: red', 'color: blue');
+/** The revision as a model that starts it on the doctype's own line writes it. */
+const ONE_LINE_START = REVISION.replace('<!doctype html>\n', '<!doctype html>');
+/** The XHTML doctype, written over two lines as it usually is. */
+const LEGACY = REVISION.replace('<!doctype html>', '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"\n  "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">');
+/** A page that shows markup in a <pre>, unescaped: its own text holds an inner `</html>`. */
+const SHOWS_MARKUP = REVISION.replace('<body>', '<body>\n<pre><html><body></body></html></pre>');
 
 /**
  * A document that carries, as TEXT, everything the extractor must not read as structure: a
@@ -85,6 +93,8 @@ interface Unit {
   means: AppChange;
   /** The edit this unit asks for (an edit block). */
   edit?: EditOp;
+  /** Lengths at which the unit's text so far is itself a whole document (an inner `</html>`). */
+  wholeAt?: number[];
 }
 /**
  * Prose that spells the opening of a document. A reply that ENDS inside it, or right after it,
@@ -103,8 +113,8 @@ interface Row {
 
 const titleOf = (html: string): string => /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? 'your app';
 
-function documentUnit(html: string): Unit {
-  return { text: html, means: { kind: 'document', html, title: titleOf(html) } };
+function documentUnit(html: string, wholeAt: number[] = []): Unit {
+  return { text: html, means: { kind: 'document', html, title: titleOf(html) }, wholeAt };
 }
 
 /** `edits` as the units of one reply: unit k means "edits 1..k applied" to CURRENT. */
@@ -155,6 +165,13 @@ const ROWS: Row[] = [
   { name: 'a fenced draft, then a fenced revision', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n```html\n', documentUnit(REVISION), '\n```\n'] },
   { name: 'a fenced draft, then an UNFENCED revision', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n', documentUnit(REVISION), '\nDone.'] },
   { name: 'a fenced draft, then a revision that starts mid-line', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter: ', documentUnit(REVISION), '\n'] },
+  { name: 'a fenced draft, then a revision glued to the prose before it', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nHere it is: ', documentUnit(ONE_LINE_START), '\n'] },
+  { name: 'a fenced draft, then a revision glued to its fence', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html', documentUnit(ONE_LINE_START), '```'] },
+  { name: 'a fenced draft, then a revision under a two-line doctype', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(LEGACY), '\n```\n'] },
+  {
+    name: 'a fenced draft, then a revision whose markup holds an inner </html>',
+    pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(SHOWS_MARKUP, [SHOWS_MARKUP.indexOf('</html>') + 7]), '\n```\n'],
+  },
   { name: 'a fenced draft, then a revision in a PLAIN fence', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n```\n', documentUnit(REVISION), '\n```\n'] },
   { name: 'an unfenced draft, then an unfenced revision', pieces: ['First try:\n', documentUnit(DRAFT), '\nBetter:\n', documentUnit(REVISION), '\nDone.'] },
   { name: 'an unfenced draft, then a fenced revision', pieces: [documentUnit(DRAFT), '\n\nRevised:\n\n```html\n', documentUnit(REVISION), '\n```'] },
@@ -173,7 +190,8 @@ function withCrlf(row: Row): Row {
       // A document is taken from the reply byte for byte; a block's lines are read line by
       // line, so its edit — and what it means for the LF file — is the same.
       const means = piece.means.kind === 'document' ? documentUnit(crlf(piece.text)).means : piece.means;
-      return { ...piece, text: crlf(piece.text), means };
+      const wholeAt = piece.wholeAt?.map((length) => crlf(piece.text.slice(0, length)).length);
+      return { ...piece, text: crlf(piece.text), means, ...(wholeAt !== undefined ? { wholeAt } : {}) };
     }),
   };
 }
@@ -223,7 +241,9 @@ describe('every prefix of a valid reply answers its complete units or a named mi
         /** At least one character of a unit that has not finished is in the prefix. */
         const insideNext = next !== undefined && cut > next.start;
         const where = `cut at ${cut} of ${reply.length}, after ${JSON.stringify(reply.slice(Math.max(0, cut - 30), cut))}`;
-        const meant = complete > 0 && !insideNext ? units[complete - 1]!.means : undefined;
+        /** The cut is exactly at an inner `</html>` of the open unit: the text so far is a whole document. */
+        const whole = next?.wholeAt?.includes(cut - next.start) === true ? documentUnit(next.text.slice(0, cut - next.start)).means : undefined;
+        const meant = whole ?? (complete > 0 && !insideNext ? units[complete - 1]!.means : undefined);
         /** The prefix ends inside, or right after, prose that spells a document's opening. */
         const onMention = mentions.some((mention) => cut > mention.start && cut <= mention.end);
 
@@ -233,7 +253,7 @@ describe('every prefix of a valid reply answers its complete units or a named mi
           expect(got.message, where).not.toBe('');
           if (!onMention) expect(complete, `a finished reply answered a miss (${got.reason}) — ${where}`).toBeLessThan(units.length);
         } else {
-          expect(insideNext, `a change (${got.kind}) while a later unit was open — ${where}`).toBe(false);
+          expect(insideNext && whole === undefined, `a change (${got.kind}) while a later unit was open — ${where}`).toBe(false);
           expect(got, where).toEqual(meant);
         }
 

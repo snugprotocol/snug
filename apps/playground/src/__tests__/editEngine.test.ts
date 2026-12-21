@@ -146,6 +146,12 @@ describe('applyEdits — a tolerant match writes in the FILE’s line endings (v
     expect(html).toBe('a = 1;\nb = 20;\r\nb2 = 21;\t\r\nc = 3;\r\nd = 4;\n');
   });
 
+  it('a match that begins at a line break begins at the whole break — no stray CR is left before it', () => {
+    const { html, levels } = ok(applyEdits('a\r\n\r\nb\r\nc\r\n', [{ oldString: '\nb\nc', newString: '\nB\nc' }]));
+    expect(levels).toEqual(['line-endings']);
+    expect(html).toBe('a\r\n\r\nB\r\nc\r\n');
+  });
+
   it('an EXACT match is spliced literally, as before — the model’s bytes are the replacement', () => {
     const { html, levels } = ok(applyEdits(crlf, [{ oldString: 'count += 1;', newString: 'count += 2;\nlog();' }]));
     expect(levels).toEqual(['exact']);
@@ -240,6 +246,21 @@ describe('applyEdits — a tolerant level never lands inside a token (verify sli
       reason: 'no-match',
     });
     expect(applyEdits('foo\tbar\n', [{ oldString: 'foo ', newString: 'baz ' }])).toMatchObject({ ok: false, reason: 'no-match' });
+  });
+
+  it('line endings: an oldString whose first line is only a space names a BLANK line — not the end of the line above', () => {
+    const result = applyEdits('// keep this\nfoo();\nbar();  \n', [{ oldString: ' \nfoo();\nbar();', newString: 'init();\nbar();' }]);
+    expect(result).toMatchObject({ ok: false, reason: 'no-match' });
+    // …and where the file has that blank line, it lands.
+    const blank = ok(applyEdits('// keep this\n\t\nfoo();\nbar();  \n', [{ oldString: ' \nfoo();\nbar();', newString: '\ninit();\nbar();' }]));
+    expect(blank.levels).toEqual(['line-endings']);
+    expect(blank.html).toBe('// keep this\n\t\ninit();\nbar();  \n');
+  });
+
+  it('indentation: a match on the file’s very first line re-indents from that line', () => {
+    const { html, levels } = ok(applyEdits('\n  a {\n      b;\n  }\n', [{ oldString: '\na {\n  b;\n}', newString: '\na {\n  c;\n}' }]));
+    expect(levels).toEqual(['indentation']);
+    expect(html).toBe('\n  a {\n      c;\n  }\n');
   });
 
   it('a stripped edge that IS the line edge still lands (the forgiveness is kept)', () => {
@@ -442,6 +463,10 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     refused([...A, '>>>>>>>', 'more prose'], 'malformed-marker', 6);
     refused([...A, '<<<<<<< search', 'x', divider, 'y', '>>>>>>> replace'], 'malformed-marker', 6);
     refused(['>>>>>>> SEARCH', 'x', divider, 'y', replace], 'malformed-marker', 1);
+    // A block whose markers are all too long, or all inside a markdown quote, is not dropped
+    // in silence while the block beside it applies.
+    refused([...A, '<<<<<<<<<< SEARCH', 'const b = 1;', '==========', 'const b = 2;', '>>>>>>>>>> REPLACE'], 'malformed-marker', 6);
+    refused([...A, ...B.map((line) => `> ${line}`)], 'malformed-marker', 6);
     // A `=======` line outside any block, in a reply that HAS blocks: a block that lost both
     // its marker lines leaves exactly this behind.
     refused([...A, 'const b = 1;', divider, 'const b = 2;'], 'stray-marker', 7);

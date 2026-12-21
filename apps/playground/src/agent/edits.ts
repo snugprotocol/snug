@@ -98,7 +98,13 @@ export function applyEdits(current: string, edits: readonly EditOp[]): ApplyEdit
     }
     let replacement = { span: found.span, text: edit.newString };
     if (found.level === 'indentation') replacement = reindent(text, found.span, edit);
-    if (found.level !== 'exact') replacement.text = inFileLineBreaks(text, replacement.span, replacement.text);
+    if (found.level !== 'exact') {
+      // A match that begins at a line break begins at the WHOLE break: in a CRLF file the CR
+      // goes with it, or the file's break would be written after a CR that stayed behind.
+      const { start, end } = replacement.span;
+      if (text[start] === '\n' && text[start - 1] === '\r') replacement.span = { start: start - 1, end };
+      replacement.text = inFileLineBreaks(text, replacement.span, replacement.text);
+    }
     text = text.slice(0, replacement.span.start) + replacement.text + text.slice(replacement.span.end);
     levels.push(found.level);
   }
@@ -122,6 +128,10 @@ type Located =
  *   there — the match must end at the file line's last non-blank character (`total = 1 ` is
  *   not the start of `total = 10;`). A needle that ends on a character makes no such claim and
  *   may stop mid-line, exactly as at the exact rung.
+ * - START, the line-endings rung: a needle whose FIRST line is only spaces or tabs says that
+ *   line is blank — the match must begin where a file line begins (` \nfoo();` is not the end
+ *   of `// keep this` followed by `foo();`). A needle that starts with the line break itself
+ *   makes no such claim, exactly as at the exact rung.
  * - START, the indentation rung: ALWAYS the file line's first non-blank character. The rung's
  *   premise is "the same lines, indented differently", and a model that drops indentation
  *   drops it on the first line too — whether a needle starting `total = 1;` meant a whole line
@@ -136,12 +146,14 @@ function locate(text: string, needle: string): Located {
   const decided = decide('exact', exact);
   if (decided !== undefined) return decided;
   const endsLine = isBlank(needle[needle.length - 1]!, true);
+  const startsBlank = /^[ \t]+\r?\n/.test(needle);
   for (const level of ['line-endings', 'indentation'] as const) {
-    const startsLine = level === 'indentation';
-    const normalNeedle = normalize(needle, startsLine).text;
+    const stripIndent = level === 'indentation';
+    const startsLine = stripIndent || startsBlank;
+    const normalNeedle = normalize(needle, stripIndent).text;
     // A needle that is only whitespace has no tolerant reading: it would match everywhere.
     if (normalNeedle.trim() === '') return { kind: 'none' };
-    const haystack = normalize(text, startsLine);
+    const haystack = normalize(text, stripIndent);
     const spans: Span[] = [];
     for (const start of occurrences(haystack.text, normalNeedle)) {
       const end = start + normalNeedle.length;
@@ -212,7 +224,8 @@ function isBlank(char: string, orReturn: boolean): boolean {
  * Blank lines carry no indentation and are skipped on both sides — a copy may open with one.
  */
 function reindent(text: string, span: Span, edit: EditOp): { span: Span; text: string } {
-  const lineStart = text.lastIndexOf('\n', span.start - 1) + 1;
+  // (`lastIndexOf` reads a negative start as 0 and would find a line break AT offset 0.)
+  const lineStart = span.start === 0 ? 0 : text.lastIndexOf('\n', span.start - 1) + 1;
   // Line k of the oldString is line k of the match: the rung compares line by line.
   const fileLines = text.slice(lineStart, span.end).split('\n');
   const indents: { model: string; file: string }[] = [];
@@ -370,18 +383,20 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //     a smaller change: the reply is a fault. `=======` alone divides a block only in its
 //     SEARCH part; in a REPLACE part and in a document it is text, in prose a markdown underline
 //     — except beside edit blocks, where it is what a block that lost both its markers leaves.
-//     A marker run with no word (`<<<<<<<`) is a fault wherever a marker is due.
-//   - A DOCUMENT starts at a doctype that markup follows (in a sentence, in quotes or in a
-//     `code span` it is a mention) and ends at its `</html>`. Between the two, the text is read
-//     as HTML reads it: inside a `<script>`, a `<style>`, a `<textarea>`, a comment or a quoted
-//     attribute value NOTHING is markup — a `</html>` or a whole inner document there is text.
-//     A document is one unit: fences and prose inside it are its text. One that never reaches
-//     its `</html>` is dropped when another unit begins after it — a later document (a draft,
-//     then its revision) or a SEARCH marker (a quoted snippet, then the edit) — and is the
-//     reply's fault when nothing does.
-//   - FENCES are wrapping, not structure: a document is found fenced, plain-fenced or bare.
-//     Their labels say one thing: a fence that names another language (```js) holds that
-//     language's code, and a document only when the document is what it starts with.
+//     A marker run with no word (`<<<<<<<`) is a fault wherever a marker may come.
+//   - A DOCUMENT starts at a doctype that `<html` follows — one the reply sends, not one it
+//     talks about: in a sentence, in quotes, in a `code span` or in a string of someone's code
+//     it is a mention (`doctypeAt`). Up to its `</html>` the text is read as HTML reads it:
+//     inside a `<script>`, a `<style>`, a `<textarea>`, a comment or a quoted attribute value
+//     NOTHING is markup — a `</html>` or a whole inner document there is text. It ends at its
+//     LAST `</html>` (AC7): one that another element's tag follows is not it. A document is
+//     one unit: fences and prose inside it are its text. One that never reaches its `</html>`
+//     is dropped when another unit begins after it — a later document (a draft, then its
+//     revision) or a SEARCH marker (a quoted snippet, then the edit) — and is the reply's fault
+//     when nothing does.
+//   - FENCES are wrapping, not structure: a document is found fenced under any label, glued to
+//     its fence, or bare. A fence says one thing — a doctype right under a line that OPENED one
+//     starts a new document even inside an unfinished one's script (`scanText`).
 //   - THE END OF THE REPLY is a token too. A reply that ends inside a block or a document —
 //     or on the opening of one (`<<<<<<< SEAR`, `<!doctype html>`, a `<` on its own line; in
 //     the middle of a sentence, once a complete unit came before it) — was cut there.
@@ -389,9 +404,13 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 // So "looks like the start of a change but is not a complete one" has ONE outcome: `fault`,
 // with no edits and no documents. A draft followed by a revision that never finishes is a
 // fault, not the draft; complete blocks followed by a damaged one are a fault, not the
-// complete ones. The one thing no reader of text can see is a cut BETWEEN two units (after a
-// whole block, after a whole draft): that text is a finished reply. Only the turn's stop
-// reason tells it apart.
+// complete ones.
+//
+// What no reader of text can see, because the text IS a finished reply: a cut BETWEEN two
+// units (after a whole block, after a whole draft), and a cut exactly at an inner `</html>`
+// of a document's own markup. Only the turn's stop reason tells those apart. And one thing
+// is grammatical though it may be damage: `=======` inside a REPLACE part is text, so a block
+// that lost its REPLACE line AND the next its SEARCH line read as one block.
 
 /**
  * The tool-free edit grammar's markers (taught by `WEBLLM_BUILD_SUFFIX`, read by
@@ -441,31 +460,48 @@ const SEARCH_LINE = /^[ \t]*<{5,9}[ \t]*SEARCH[ \t]*$/;
 const DIVIDER_LINE = /^[ \t]*={5,9}[ \t]*$/;
 const REPLACE_LINE = /^[ \t]*>{5,9}[ \t]*REPLACE[ \t]*$/;
 /**
- * A marker run followed by the word SEARCH or REPLACE, in any case, whatever comes after. What
- * matches this and is not exactly a marker is a garbled one (`<<<<<<< SEARCH index.html`,
- * `>>>>>>> replace`). `<<<<<<< SEARCHING for more`, `<<<<<<< HEAD`, `>>>>>>> feature/x`: prose.
+ * A run of five or more angle brackets followed by the word SEARCH or REPLACE, in any case,
+ * whatever comes after — in a markdown quote too. What matches this and is not exactly a
+ * marker is a garbled one (`<<<<<<< SEARCH index.html`, `>>>>>>> replace`, a run of ten,
+ * `> <<<<<<< SEARCH`). `<<<<<<< SEARCHING for more`, `<<<<<<< HEAD`, `>>>>>>> feature/x`: prose.
  */
-const GARBLED_MARKER_LINE = /^[ \t]*(?:<{5,9}|>{5,9})[ \t]*(?:SEARCH|REPLACE)(?![A-Za-z0-9_])/i;
+const GARBLED_MARKER_LINE = /^[ \t]*(?:>[ \t]+)*(?:<{5,}|>{5,})[ \t]*(?:SEARCH|REPLACE)(?![A-Za-z0-9_])/i;
 /** A marker run with nothing else on its line: a marker that lost its word, or was cut before it. */
 const MARKER_RUN_LINE = /^[ \t]*(?:<{5,9}|>{5,9})[ \t]*$/;
 /** `<`, `<<<<<<<`, `<<<<<<< SEAR` — a SEARCH marker the reply ended in the middle of. */
 const CUT_SEARCH_LINE = /^[ \t]*(?:<{1,9}|<{5,9}[ \t]*(?:S(?:E(?:A(?:RC?)?)?)?)?)$/;
 /**
  * Three or more backticks and an info string that holds none (CommonMark's fence) — and no
- * `<`: "```html<!doctype html>" is a document whose line break went missing, not a label.
+ * `<`: "```html<!doctype html>" is a document whose line break went missing (`GLUED_FENCE`).
  */
-const FENCE_LINE = /^[ \t]*(`{3,})[ \t]*([^`<]*?)[ \t]*$/;
-const FENCE_TAIL = /^[ \t]*`{3,}[ \t]*$/;
+const FENCE_LINE = /^[ \t]*(`{3,})([^`<]*)$/;
+/** A fence opener with markup glued to it: the fence opens, and the line's text starts after it. */
+const GLUED_FENCE = /^[ \t]*(`{3,})([^`<\s]*)[ \t]*(?=<)/;
+const FENCE_TAIL = /[ \t]*`{3,}[ \t]*$/y;
 const MAY_BE_STRUCTURE = /^[ \t]*[<>=`]/;
+const ONE_LINE_COMMENT = /^[ \t]*<!--.*-->[ \t]*$/;
 
 const DOCTYPE = /<!doctype\s+html/iy;
-const DOCTYPE_DECLARATION = /<!doctype\s+html[^>]*>/iy;
-const DOCTYPE_LINE = /^[ \t]*<!doctype\s+html[^>]*>/i;
-/** `<`, `<!doc`, `<!doctype html` — a doctype the reply ended in the middle of. */
-const CUT_DOCTYPE = /^<(?:!(?:d(?:o(?:c(?:t(?:y(?:p(?:e(?:\s+(?:h(?:t(?:m(?:l[^>\n]*)?)?)?)?)?)?)?)?)?)?)?)?)?\s*$/i;
+/** The whole declaration — it may run over a line break (the XHTML doctypes do) and holds no `<`. */
+const DOCTYPE_DECLARATION = /<!doctype\s+html[^<>]*>/iy;
+/** A declaration the reply ends inside: nothing after `html`, or (the start of) a legacy identifier. */
+const DOCTYPE_UNFINISHED =
+  /<!doctype\s+html\s*(?:P(?:U(?:B(?:L(?:I(?:C(?![a-z])[^<>]*)?)?)?)?)?|S(?:Y(?:S(?:T(?:E(?:M(?![a-z])[^<>]*)?)?)?)?)?)?$/iy;
+/** `<`, `<!doc`, `<!doctype ht` — a doctype the reply ended in the middle of. */
+const CUT_DOCTYPE = /^<(?:!(?:d(?:o(?:c(?:t(?:y(?:p(?:e(?:\s+(?:h(?:t(?:ml?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
+/** The root element's start tag — what a document's markup begins with. */
+const HTML_OPEN = /<html[\s>]/iy;
+/** `<`, `<ht`, `<!-` — the reply ends on what may be the root element's tag, or a comment before it. */
+const CUT_HTML_OPEN = /<(?:h(?:t(?:ml?)?)?|!-?)?$/iy;
 const HTML_CLOSE = /<\/html[ \t]*>/iy;
 const TAG = /<\/?[a-z][^\s/>]*/iy;
+/** A `</html>` that is not the end of a quoted string. */
+const UNQUOTED_HTML_CLOSE = /<\/html[ \t]*>(?!['"`])/gi;
+/** The tag of an element other than `html` itself — or the `<` of one the reply ends on. */
+const ELEMENT_TAG = /<\/?(?:$|(?!html[\s/>])[a-z])/iy;
 const NON_SPACE = /\S/g;
+/** What makes the text after it a quotation: a quote, or the bracket of a call or a list. */
+const QUOTES_BEFORE = '\'"`([{';
 /**
  * Elements whose content is text up to their own end tag — the HTML parser's rule, not a guess.
  * Only the ones an app's text can sit in; the list errs short, because an element wrongly
@@ -488,12 +524,30 @@ function lineKind(text: string): LineKind {
   return FENCE_LINE.test(text) ? 'fence' : 'text';
 }
 
+/** One line of the reply, as the scan reads it. */
+interface Line {
+  text: string;
+  /** 1-based. */
+  number: number;
+  /** Its offset in the reply. */
+  start: number;
+  /** A line break follows it. */
+  terminated: boolean;
+  /** Where its own text begins: past its indentation, and past a fence opener glued to it. */
+  lead: number;
+  /** The line above (blank lines aside) ends inside an open `template literal`. */
+  quotedAbove: boolean;
+  /** Its `code spans`, found on first use. */
+  spans?: Span[];
+}
+
 /** Where the scan is inside a document's HTML. Only `markup` reads tags. */
 type HtmlState =
   | { at: 'markup' }
   /**
-   * Inside a tag. `raw`: the raw-text element it opens. `value`: an `=` was just read, so a
-   * quote now opens a quoted value. `slash`: the last character was `/` (`<script src="x"/>`).
+   * Inside a tag (the doctype declaration is read as one). `raw`: the raw-text element it
+   * opens. `value`: an `=` was just read, so a quote now opens a quoted value. `slash`: the
+   * last character was `/` (`<script src="x"/>`).
    */
   | { at: 'tag'; raw: string | undefined; value: boolean; slash: boolean }
   | { at: 'quoted'; quote: string; raw: string | undefined }
@@ -515,12 +569,10 @@ export function scanReply(reply: string): ReplyScan {
   // cannot see: declared wide, so a check after a helper ran is not narrowed away.
   let state = { in: 'prose' } as ScanState;
   let fence = undefined as { ticks: number; info: string } | undefined;
-  /** The line above (blank lines aside) OPENED a fence. */
+  /** The line above (blank lines and one-line comments aside) OPENED a fence. */
   let freshFence = false;
-  /** `freshFence` as the reply's last line with text began — for the end-of-reply check. */
-  let tailFresh = false;
-  /** The last document may still grow: a later `</html>` in the same run of markup is its end (AC7). */
-  let growing = false;
+  /** The last line with text ended inside an open `template literal` (fences under it aside). */
+  let quotedAbove = false;
   let strayDivider: number | undefined;
   let fault = undefined as ReplyFault | undefined;
 
@@ -528,88 +580,117 @@ export function scanReply(reply: string): ReplyScan {
     fault ??= { reason, line };
   };
 
-  /** What follows `offset`, white space aside: markup, other text, or the end of the reply. */
-  const after = (offset: number): 'markup' | 'text' | 'end' => {
+  /** The first character at or after `offset` that is not white space, or -1 at the reply's end. */
+  const nextText = (offset: number): number => {
     NON_SPACE.lastIndex = offset;
-    const next = NON_SPACE.exec(reply);
-    return next === null ? 'end' : next[0] === '<' ? 'markup' : 'text';
+    return NON_SPACE.exec(reply)?.index ?? -1;
   };
 
   /**
    * A ``` line. A bare one at least as long closes the open fence; with none open, any opens
    * one. A LABELLED line under an open fence is markdown's "text inside the fence" — which is
    * what it is inside a document (a prompt template in a script). In prose it starts a block
-   * of that language all the same: a reply wrapped in ```markdown still holds its ```html block.
+   * all the same: a reply wrapped in ```markdown still holds its ```html block.
    */
-  const readFence = (text: string, inDocument: boolean): void => {
-    const [, ticks = '', info = ''] = FENCE_LINE.exec(text) ?? [];
-    const closes = fence !== undefined && info === '' && ticks.length >= fence.ticks;
+  const readFence = (ticks: number, label: string, inDocument: boolean): void => {
+    const info = label.trim();
+    const closes = fence !== undefined && info === '' && ticks >= fence.ticks;
     const opens = !closes && (fence === undefined || (info !== '' && !inDocument));
     if (closes) fence = undefined;
-    if (opens) fence = { ticks: ticks.length, info: (info.split(/\s+/)[0] ?? '').toLowerCase() };
+    if (opens) fence = { ticks, info: (info.split(/\s+/)[0] ?? '').toLowerCase() };
     freshFence = opens;
-    growing = false;
+    // A fence that opens right under an open template literal is part of that string (a prompt
+    // template with a fenced example); one that CLOSES ends whatever was above it.
+    if (closes) quotedAbove = false;
   };
 
   /**
-   * Whether a doctype at `at` may be a document's start: not quoted — and, inside a fence
-   * labelled as ANOTHER language (```js, ```xml), only as the first thing in it. Such a fence
-   * holds that language's code, where a doctype is a string in the code (an export template
-   * explained after the app); a document that is what the fence starts with is the app under
-   * a wrong label.
+   * Whether a reply that ENDS on the opening of a document — a doctype with nothing after it,
+   * a partial one, a lone `<` — was cut there. On a line of its own it is a document starting.
+   * In the middle of a sentence it is what a mention looks like too ("start the file with
+   * <!doctype html>"), so it counts only when a complete unit came before it: the reply may
+   * have been starting its revision, and the earlier unit must not be answered instead.
    */
-  const mayStartDocument = (text: string, at: number, fresh: boolean): boolean => {
-    if (isQuoted(text, at)) return false;
-    if (fence === undefined || fence.info === '' || fence.info === 'html') return true;
-    return fresh && text.slice(0, at).trim() === '';
-  };
+  const endsOnOpening = (line: Line, at: number): boolean => at === line.lead || edits.length > 0 || documents.length > 0;
 
   /**
-   * Whether a reply that ENDS on the opening of a document at `at` — a doctype with nothing
-   * after it, a partial one, a lone `<` — was cut there. On a line of its own it is a document
-   * starting. In the middle of a sentence it is what a mention looks like too ("start the file
-   * with <!doctype html>"), so it counts only when a complete unit came before it: the reply
-   * may have been starting its revision, and the earlier unit must not be answered instead.
+   * What a doctype at column `at` is: the START of a document, the place the reply ENDED, or
+   * text. It starts a document when
+   * - it is not quoted (`isQuoted`: a string in someone's code, a `code span`, a bracket);
+   * - `<html` follows its declaration (comments aside) — followed by prose, or by any other
+   *   tag ("I kept <!doctype html>⏎<details>…"), it is a mention;
+   * - it begins its line — or, in the middle of a sentence, its line goes on as the document
+   *   and nothing else (`inSentence`).
    */
-  const endsOnOpening = (text: string, at: number): boolean => text.slice(0, at).trim() === '' || edits.length > 0 || documents.length > 0;
+  const doctypeAt = (line: Line, at: number): 'start' | 'ended' | 'text' => {
+    if (matchAt(DOCTYPE, line.text, at) === undefined || isQuoted(line, at)) return 'text';
+    const offset = line.start + at;
+    const ended = endsOnOpening(line, at) ? 'ended' : 'text';
+    DOCTYPE_DECLARATION.lastIndex = offset;
+    const declaration = DOCTYPE_DECLARATION.exec(reply);
+    if (declaration === null) {
+      DOCTYPE_UNFINISHED.lastIndex = offset;
+      return DOCTYPE_UNFINISHED.test(reply) ? ended : 'text';
+    }
+    const end = offset + declaration[0].length;
+    let next = nextText(end);
+    while (next !== -1 && reply.startsWith('<!--', next)) {
+      const close = reply.indexOf('-->', next + 4);
+      next = close === -1 ? -1 : nextText(close + 3);
+    }
+    if (next === -1) return ended;
+    HTML_OPEN.lastIndex = next;
+    if (!HTML_OPEN.test(reply)) {
+      CUT_HTML_OPEN.lastIndex = next;
+      return CUT_HTML_OPEN.test(reply) ? ended : 'text';
+    }
+    return at === line.lead || !inSentence(line.text, end - line.start) ? 'start' : 'text';
+  };
 
-  /** A ``` right after `</html>` on its line closes the fence there (models often do). */
-  const afterHtmlClose = (text: string, at: number): number => {
-    if (!FENCE_TAIL.test(text.slice(at))) return at;
+  /** The declaration is read as the tag it is, up to its `>` — on this line or a later one. */
+  const beginDocument = (line: Line, at: number): number => {
+    state = { in: 'document', line: line.number, start: line.start + at, html: { at: 'tag', raw: undefined, value: false, slash: false } };
+    return at + 2;
+  };
+
+  /** A `</html>` that ends at column `at`: the document's end, unless it is not its last one. */
+  const closeDocument = (document: Extract<ScanState, { in: 'document' }>, line: Line, at: number): number => {
+    const { text } = line;
+    // In quotes — `…</html>';` — this was a string in someone's code, never a document. (One
+    // or two backticks that end the REPLY are a closing fence cut short, not a quote.)
+    const ticks = runOf(text, at);
+    if (text[at] === "'" || text[at] === '"' || (ticks > 0 && ticks < 3 && line.start + at + ticks < reply.length)) {
+      state = { in: 'prose' };
+      return at;
+    }
+    // A ``` right after it on its line closes the fence there (models often do).
+    FENCE_TAIL.lastIndex = at;
+    const closesFence = FENCE_TAIL.test(text);
+    // AC7 — a document runs through its LAST `</html>`: one that another element's tag follows
+    // (`<pre><html></html></pre>`) is not it, and the document goes on.
+    const next = closesFence ? -1 : nextText(line.start + at);
+    ELEMENT_TAG.lastIndex = next;
+    if (next !== -1 && ELEMENT_TAG.test(reply)) return at;
+    documents.push({ start: document.start, end: line.start + at });
+    state = { in: 'prose' };
+    if (!closesFence) return at;
     fence = undefined;
-    growing = false;
+    freshFence = false;
     return text.length;
   };
 
   /** Prose from `at`: the next thing that may be structure. Answers where to read on. */
-  const scanProse = (text: string, at: number, lineStart: number, line: number, terminated: boolean): number => {
-    const lt = text.indexOf('<', at);
-    if (lt === -1) return text.length;
-    // The last document's later `</html>` (AC7: a document runs through its LAST one): markup
-    // leads up to it and it ends its line — `</pre></body></html>`, never one in a sentence.
-    const close = growing ? matchAt(HTML_CLOSE, text, lt) : undefined;
-    if (close !== undefined && closesDocument(text, lt, lt + close.length)) {
-      documents[documents.length - 1]!.end = lineStart + lt + close.length;
-      return afterHtmlClose(text, lt + close.length);
-    }
-    // A doctype is a document's start when markup follows its declaration and it is not quoted
-    // (`'<!doctype…'`, "(<!doctype html> …)", a `code span`). Followed by prose it is a mention;
-    // followed by nothing, the reply ended on it (`endsOnOpening`).
-    if (matchAt(DOCTYPE, text, lt) !== undefined && mayStartDocument(text, lt, freshFence)) {
-      const declaration = matchAt(DOCTYPE_DECLARATION, text, lt);
-      const next = declaration === undefined ? (terminated ? 'text' : 'end') : after(lineStart + lt + declaration.length);
-      if (next === 'end' && endsOnOpening(text, lt)) fail('unclosed-document', line);
-      if (next === 'markup' && declaration !== undefined) {
-        state = { in: 'document', line, start: lineStart + lt, html: { at: 'markup' } };
-        growing = false;
-        return lt + declaration.length;
-      }
-    }
-    return lt + 1;
+  const scanProse = (line: Line, at: number): number => {
+    const lt = line.text.indexOf('<', at);
+    if (lt === -1) return line.text.length;
+    const doctype = doctypeAt(line, lt);
+    if (doctype === 'ended') fail('unclosed-document', line.number);
+    return doctype === 'start' ? beginDocument(line, lt) : lt + 1;
   };
 
   /** A document's HTML from `at`. Answers where to read on; closes the document at its `</html>`. */
-  const scanDocument = (document: Extract<ScanState, { in: 'document' }>, text: string, at: number, lineStart: number, terminated: boolean): number => {
+  const scanDocument = (document: Extract<ScanState, { in: 'document' }>, line: Line, at: number): number => {
+    const { text } = line;
     const html = document.html;
     switch (html.at) {
       case 'markup': {
@@ -620,12 +701,9 @@ export function scanReply(reply: string): ReplyScan {
           return lt + 4;
         }
         const close = matchAt(HTML_CLOSE, text, lt);
-        if (close !== undefined) {
-          documents.push({ start: document.start, end: lineStart + lt + close.length });
-          state = { in: 'prose' };
-          growing = true;
-          return afterHtmlClose(text, lt + close.length);
-        }
+        if (close !== undefined) return closeDocument(document, line, lt + close.length);
+        // Another document starts while this one is open: this one was abandoned.
+        if (doctypeAt(line, lt) === 'start') return beginDocument(line, lt);
         const tag = matchAt(TAG, text, lt);
         if (tag === undefined) return lt + 1;
         const name = tag.slice(1).toLowerCase();
@@ -672,7 +750,7 @@ export function scanReply(reply: string): ReplyScan {
         closer.lastIndex = at;
         const end = closer.exec(text);
         // `</script` as the reply's very last characters is not yet an end tag.
-        if (end === null || (end.index + end[0].length === text.length && !terminated)) return text.length;
+        if (end === null || (end.index + end[0].length === text.length && !line.terminated)) return text.length;
         document.html = { at: 'tag', raw: undefined, value: false, slash: false };
         return end.index + end[0].length;
       }
@@ -680,30 +758,24 @@ export function scanReply(reply: string): ReplyScan {
   };
 
   /** The line's text, whatever the state: prose and documents hand over to each other mid-line. */
-  const scanText = (text: string, lineStart: number, line: number, terminated: boolean): void => {
-    let at = 0;
-    // A doctype that begins a line while a document is still open begins a NEW document — the
-    // one above it was abandoned. In markup that is plain. Inside a script (or any other text)
-    // nothing is markup, with one exception: a doctype right under a line that opened a fence.
-    // A fence does not open in the middle of a script; the draft was cut short, its fence
-    // closed, and this is the revision.
-    if (state.in === 'document' && (state.html.at === 'markup' || freshFence)) {
-      const declaration = DOCTYPE_LINE.exec(text);
-      if (declaration !== null && after(lineStart + declaration[0].length) === 'markup') {
-        state = { in: 'document', line, start: lineStart + declaration[0].length - declaration[0].trimStart().length, html: { at: 'markup' } };
-        at = declaration[0].length;
-      }
-    }
-    while (at < text.length && fault === undefined) {
-      at = state.in === 'document' ? scanDocument(state, text, at, lineStart, terminated) : scanProse(text, at, lineStart, line, terminated);
+  const scanText = (line: Line): void => {
+    let at = line.lead;
+    // Inside a script (or any other text of an open document) nothing is markup — with one
+    // exception: a doctype right under a line that OPENED a fence. A fence does not open in the
+    // middle of a script: the draft above was cut short, its fence closed, and this is the
+    // revision. (In markup a new document needs no fence to be seen: `scanDocument`.)
+    if (state.in === 'document' && state.html.at !== 'markup' && freshFence && doctypeAt(line, at) === 'start') at = beginDocument(line, at);
+    while (at < line.text.length && fault === undefined) {
+      at = state.in === 'document' ? scanDocument(state, line, at) : scanProse(line, at);
     }
   };
 
   const tail = reply.trimEnd();
   /** Where the reply's last line with text starts. */
   const tailStart = tail === '' ? -1 : tail.lastIndexOf('\n') + 1;
+  let tailLine: Line | undefined;
 
-  let line = 0;
+  let number = 0;
   for (let start = 0; fault === undefined; ) {
     const newline = reply.indexOf('\n', start);
     const terminated = newline !== -1;
@@ -712,41 +784,49 @@ export function scanReply(reply: string): ReplyScan {
     const text = reply.slice(start, end);
     const kind = lineKind(text);
     const isTail = start === tailStart;
-    if (isTail) tailFresh = freshFence;
-    line += 1;
+    const blank = kind === 'text' && text.trim() === '';
+    number += 1;
 
     // A marker run with no word: where a marker may come — in prose, in a block — it is one that
     // lost its word (or, as the reply's last line, was cut before it). In a document it is text.
     const garbled = kind === 'garbled' || (kind === 'run' && state.in !== 'document');
     const garbledAs: ReplyFaultReason = kind === 'run' && isTail ? 'cut-marker' : 'malformed-marker';
+    /** The line leaves `freshFence` as it is: it opens the fence, or is blank or a comment under it. */
+    let keepsFresh = false;
 
     if (state.in === 'search') {
       if (kind === 'divider') state = { in: 'replace', line: state.line, search: state.search, replace: [] };
-      else if (kind === 'search') fail('nested-marker', line);
-      else if (kind === 'replace') fail('missing-divider', line);
-      else if (garbled) fail(garbledAs, line);
+      else if (kind === 'search') fail('nested-marker', number);
+      else if (kind === 'replace') fail('missing-divider', number);
+      else if (garbled) fail(garbledAs, number);
       else state.search.push(text);
     } else if (state.in === 'replace') {
       if (kind === 'replace') {
         edits.push({ oldString: state.search.join('\n'), newString: state.replace.join('\n') });
         state = { in: 'prose' };
-      } else if (kind === 'search') fail('nested-marker', line);
-      else if (garbled) fail(garbledAs, line);
+      } else if (kind === 'search') fail('nested-marker', number);
+      else if (garbled) fail(garbledAs, number);
       else state.replace.push(text);
     } else if (kind === 'search') {
       // In prose — or in a document that never closed: the document is dropped (a snippet
       // quoted before the edit), and the block is not read as part of it.
-      state = { in: 'search', line, search: [] };
-      growing = false;
+      state = { in: 'search', line: number, search: [] };
     } else if (kind === 'replace' || garbled) {
-      fail(kind === 'replace' ? 'stray-marker' : garbledAs, line);
+      fail(kind === 'replace' ? 'stray-marker' : garbledAs, number);
     } else {
-      if (kind === 'fence') readFence(text, state.in === 'document');
-      else if (state.in === 'prose' && kind === 'divider') strayDivider ??= line;
-      else if (state.in === 'prose' && isTail && CUT_SEARCH_LINE.test(text)) fail('cut-marker', line);
-      scanText(text, start, line, terminated);
+      const glued = kind === 'text' ? GLUED_FENCE.exec(text) : null;
+      const opener = glued ?? (kind === 'fence' ? FENCE_LINE.exec(text) : null);
+      if (opener !== null) readFence(opener[1]!.length, opener[2]!, state.in === 'document');
+      else if (state.in === 'prose' && kind === 'divider') strayDivider ??= number;
+      else if (state.in === 'prose' && isTail && CUT_SEARCH_LINE.test(text)) fail('cut-marker', number);
+      const lead = glued !== null ? glued[0].length : text.length - text.trimStart().length;
+      const line: Line = { text, number, start, terminated, lead, quotedAbove };
+      if (isTail) tailLine = line;
+      scanText(line);
+      keepsFresh = opener !== null || blank || ONE_LINE_COMMENT.test(text);
     }
-    if (kind !== 'fence' && text.trim() !== '') freshFence = false;
+    if (!keepsFresh) freshFence = false;
+    if (kind !== 'fence' && !blank) quotedAbove = endsInOpenTemplate(text);
 
     if (!terminated) break;
     start = newline + 1;
@@ -756,13 +836,10 @@ export function scanReply(reply: string): ReplyScan {
   if (state.in === 'search' || state.in === 'replace') fail('unclosed-block', state.line);
   else if (state.in === 'document') fail('unclosed-document', state.line);
   else {
-    const lt = reply.lastIndexOf('<');
-    if (lt !== -1 && CUT_DOCTYPE.test(reply.slice(lt))) {
-      const lineStart = reply.lastIndexOf('\n', lt) + 1;
-      const lineEnd = reply.indexOf('\n', lt);
-      const text = reply.slice(lineStart, lineEnd === -1 ? reply.length : lineEnd);
-      const at = lt - lineStart;
-      if (mayStartDocument(text, at, tailFresh) && endsOnOpening(text, at)) fail('unclosed-document', lineOf(reply, lt));
+    const lt = tail.lastIndexOf('<');
+    if (tailLine !== undefined && lt >= tailLine.start && CUT_DOCTYPE.test(tail.slice(lt))) {
+      const at = lt - tailLine.start;
+      if (!isQuoted(tailLine, at) && endsOnOpening(tailLine, at)) fail('unclosed-document', tailLine.number);
     }
     if (edits.length > 0 && strayDivider !== undefined) fail('stray-marker', strayDivider);
   }
@@ -772,44 +849,87 @@ export function scanReply(reply: string): ReplyScan {
   return { edits, documents: documents.map((span) => reply.slice(span.start, span.end)), ...openFence };
 }
 
+/**
+ * Whether a doctype in the middle of a sentence is part of the sentence, going by what its
+ * line holds from `from` on — after the declaration. A document that starts there ("Sure!
+ * <!doctype html>⏎<html>…", "Here it is: <!doctype html><html><head>…") leaves nothing on
+ * the line but itself. A sentence shows: the root tag set apart by a space ("the <!DOCTYPE
+ * html> <html> and <body> tags"), prose right after it ("<!doctype html><html> — I
+ * cannot…"), or the whole page opened and closed before the sentence goes on
+ * ("…<body>Hello</body></html> and nothing more.").
+ */
+function inSentence(text: string, from: number): boolean {
+  if (firstTextAt(text, from) === '') return false;
+  if (matchAt(HTML_OPEN, text, from) === undefined) return true;
+  const rootEnd = text.indexOf('>', from);
+  const afterRoot = rootEnd === -1 ? '' : firstTextAt(text, rootEnd + 1);
+  if (afterRoot !== '' && afterRoot !== '<') return true;
+  UNQUOTED_HTML_CLOSE.lastIndex = from;
+  const close = UNQUOTED_HTML_CLOSE.exec(text);
+  const afterClose = close === null ? '' : firstTextAt(text, close.index + close[0].length);
+  return afterClose !== '' && afterClose !== '<' && afterClose !== '`';
+}
+
+/** The first character of `text` at or after `from` that is not a space or a tab; `''` at its end. */
+function firstTextAt(text: string, from: number): string {
+  let at = from;
+  while (text[at] === ' ' || text[at] === '\t') at += 1;
+  return text[at] ?? '';
+}
+
 /** `pattern` (sticky) at exactly `at`: the matched text, or `undefined`. */
 function matchAt(pattern: RegExp, text: string, at: number): string | undefined {
   pattern.lastIndex = at;
   return pattern.exec(text)?.[0];
 }
 
-/** `at` is quoted rather than sent: right after a quote or an opening bracket, or inside a `code span`. */
-function isQuoted(text: string, at: number): boolean {
-  return (at > 0 && '\'"`([{'.includes(text[at - 1]!)) || inCodeSpan(text, at);
-}
-
 /**
- * A `</html>` at [`at`, `end`) that closes markup rather than being talked about: a tag or
- * nothing before it on its line, and after it nothing but the fence that closes there.
+ * Text at column `at` that is QUOTED rather than sent — a string in someone's code, never a
+ * document: right after a quote or an opening bracket, inside a `code span`, or at the start
+ * of a line under one that ends inside an open `template literal`.
  */
-function closesDocument(text: string, at: number, end: number): boolean {
-  const before = text.slice(0, at).trimEnd();
-  return (before === '' || before.endsWith('>')) && /^[ \t]*(?:`{3,}[ \t]*)?$/.test(text.slice(end));
+function isQuoted(line: Line, at: number): boolean {
+  if (at > line.lead && QUOTES_BEFORE.includes(line.text[at - 1]!)) return true;
+  if (at === line.lead && line.quotedAbove) return true;
+  line.spans ??= codeSpans(line.text, line.lead);
+  // The spans are in order: find the last one that starts before `at`.
+  let low = 0;
+  let high = line.spans.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (line.spans[middle]!.start < at) low = middle + 1;
+    else high = middle;
+  }
+  return low > 0 && at < line.spans[low - 1]!.end;
 }
 
-/** Whether `at` sits inside a `code span` of its line: a backtick run closed by one as long. */
-function inCodeSpan(text: string, at: number): boolean {
-  let open = text.indexOf('`');
-  while (open !== -1 && open < at) {
+/** The `code spans` of a line from column `from`: each a backtick run closed by one as long. */
+function codeSpans(text: string, from: number): Span[] {
+  const spans: Span[] = [];
+  let open = text.indexOf('`', from);
+  while (open !== -1) {
     const run = runOf(text, open);
     let close = text.indexOf('`', open + run);
     while (close !== -1 && runOf(text, close) !== run) close = text.indexOf('`', close + runOf(text, close));
-    if (close === -1) return false;
-    if (at < close) return true;
-    open = text.indexOf('`', close + run);
+    if (close !== -1) spans.push({ start: open, end: close + run });
+    open = text.indexOf('`', close === -1 ? open + run : close + run);
   }
-  return false;
+  return spans;
 }
 
 function runOf(text: string, at: number): number {
   let length = 0;
   while (text[at + length] === '`') length += 1;
   return length;
+}
+
+/** The line ends with ONE backtick that opens a template literal: its backticks do not pair up. */
+function endsInOpenTemplate(text: string): boolean {
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith('`') || trimmed.endsWith('``')) return false;
+  let count = 0;
+  for (let at = trimmed.indexOf('`'); at !== -1; at = trimmed.indexOf('`', at + 1)) count += 1;
+  return count % 2 === 1;
 }
 
 const FAULT_WORDS: Record<ReplyFaultReason, (line: number) => string> = {

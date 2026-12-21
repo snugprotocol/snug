@@ -360,6 +360,10 @@ describe('a mention of the doctype is not a document (verify slice 2 second pass
     '(<!doctype html> stays first.)',
     'It runs from <!doctype html> to </html>, as before.',
     'Use `<!doctype html><html>` to start a page.',
+    'The <!DOCTYPE html> <html> and <body> tags are unchanged.',
+    'A minimal page is <!doctype html><html><body>Hello</body></html> and nothing more.',
+    'HTML files begin with <!DOCTYPE html><html> — I cannot change that.',
+    'The page now closes properly with </body></html>',
   ];
 
   it('a complete UNFENCED document followed by prose that mentions <!doctype html> is still found', () => {
@@ -376,7 +380,7 @@ describe('a mention of the doctype is not a document (verify slice 2 second pass
   });
 
   it('a prose-only reply that mentions <!doctype html> is "no change found", not "cut off"', () => {
-    for (const mention of [...MENTIONS, 'A page needs <!doctype html>, then <html>.', 'Your file should start with <!doctype html> and end with </html>.']) {
+    for (const mention of [...MENTIONS, 'A page needs <!doctype html>, then <html>.', 'Your file should start with <!doctype html> and end with </html>.', '<!doctype html is the first line; I left it alone.']) {
       expect(extractAppChange(mention, CURRENT), mention).toMatchObject({ kind: 'miss', reason: 'none' });
       expect(extractAppHtml(mention), mention).toBeUndefined();
     }
@@ -401,9 +405,14 @@ describe('a mention of the doctype is not a document (verify slice 2 second pass
   });
 
   it('the closing tag in trailing prose is not the document’s end', () => {
-    for (const tail of ['Remember: the file must end with </html> and nothing else.', 'I closed it with `</html>`.']) {
-      expect(extractAppChange(`${next}\n${tail}`, CURRENT), tail).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    for (const tail of ['Remember: the file must end with </html> and nothing else.', 'I closed it with `</html>`.', 'Or, simpler:\n\n<html><body><p>hi</p></body>\n</html>']) {
+      expect(extractAppChange(`${next}\n\n${tail}`, CURRENT), tail).toEqual({ kind: 'document', html: next, title: 'Counter' });
     }
+  });
+
+  it('a mention does not refuse the edit blocks before it either', () => {
+    const reply = `${block('color: red', 'color: blue')}\n\nThe <!DOCTYPE html> <html> and <body> tags are unchanged.`;
+    expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'edits', html: next, count: 1 });
   });
 });
 
@@ -447,6 +456,13 @@ describe('a later revision that is cut off means the reply is cut off (verify sl
     }
   });
 
+  it('an abandoned draft is dropped however the revision begins: mid-line, or under a comment in its fence', () => {
+    const draft = '```html\n<!doctype html>\n<html><body>\n<p>draft\n```';
+    expect(extractAppChange(`${draft}\nBetter: ${revision}`, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
+    const cutInScript = '```html\n<!doctype html>\n<html><body>\n<script>\n  let a = 1;\n```';
+    expect(extractAppChange(`${cutInScript}\nAgain:\n\`\`\`html\n<!-- v2 -->\n${revision}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
+  });
+
   it('a draft ABANDONED before its </html> is dropped when a complete revision follows — even one cut off inside its script', () => {
     const scripted = (title: string): string => CURRENT.replace('Counter', title).replace('</body>', '<script>\n  let n = 0;\n  render(n);\n</script>\n</body>');
     const abandoned = scripted('Draft');
@@ -457,12 +473,13 @@ describe('a later revision that is cut off means the reply is cut off (verify sl
   });
 });
 
-describe('a fence labelled as another language holds that language’s code', () => {
+describe('a document in quotes is a string in someone’s code, not the app', () => {
   const next = CURRENT.replace('red', 'blue');
   const SNIPPETS = [
     "```js\nconst page = '<!doctype html><html><body>' + rows + '</body></html>';\n```",
     '```js\nconst page = `\n<!doctype html>\n<html><body>${rows}</body></html>`;\n```',
-    '```javascript\n// writes\n<!doctype html>\n<html><body></body></html>\n```',
+    '```\nreturn html`\n\n  <!doctype html>\n  <html><body>${rows}</body></html>\n`;\n```',
+    "const page = ['<!doctype html>', '<html><body></body></html>'].join('');",
   ];
 
   it('a document string in a snippet explained AFTER the app never replaces the app', () => {
@@ -480,16 +497,69 @@ describe('a fence labelled as another language holds that language’s code', ()
     }
   });
 
-  it('a reply wrapped in a ```markdown fence still holds its ```html block', () => {
+  it('prose that ends in `inline code` just above the document does not quote it', () => {
+    for (const intro of ['Here is the new `index.html`', 'Updated `render()` and the `count` label:', 'Saved as "index.html"']) {
+      expect(extractAppChange(`${intro}\n${next}\n`, CURRENT), intro).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    }
+  });
+});
+
+describe('a document that starts in the middle of a sentence', () => {
+  const next = CURRENT.replace('red', 'blue');
+  const oneLine = '<!doctype html><html><head><title>Hi</title></head><body>hi</body></html>';
+
+  it('is found when the rest of its line is the document: the doctype alone, or the markup going on', () => {
+    expect(extractAppChange(`Sure! ${next}`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(`Sure! ${oneLine}`, CURRENT)).toEqual({ kind: 'document', html: oneLine, title: 'Hi' });
+    expect(extractAppChange(`Here it is: ${next.replace('html>\n', 'html>')}\nDone.`, CURRENT)).toMatchObject({ kind: 'document', title: 'Counter' });
+    const attribute = next.replace('<!doctype html>\n<html>', '<!doctype html><html data-note="\nx">');
+    expect(extractAppChange(`Here it is: ${attribute}\n`, CURRENT)).toEqual({ kind: 'document', html: attribute, title: 'Counter' });
+  });
+
+  it('cut inside that first line after a complete document, the reply is cut-off — the earlier one is not answered', () => {
+    for (const cut of [16, 22, 30, 60]) {
+      const reply = `\`\`\`html\n${next}\n\`\`\`\nHere it is: ${oneLine.slice(0, cut)}`;
+      expect(extractAppChange(reply, CURRENT), oneLine.slice(0, cut)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    }
+  });
+});
+
+describe('fences are wrapping: whatever they are labelled, however they are glued', () => {
+  const next = CURRENT.replace('red', 'blue');
+
+  it('a reply wrapped in a ```markdown fence still holds its ```html block — or its bare document', () => {
     const reply = `\`\`\`markdown\n# Counter\n\n\`\`\`html\n${next}\n\`\`\`\n\nEnjoy.\n\`\`\``;
     expect(extractAppChange(reply, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
     expect(extractAppChange(reply.slice(0, reply.indexOf('</body>')), CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange(`\`\`\`markdown\nHere is your app:\n\n${next}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
   });
 
-  it('a document that is what such a fence STARTS with is the app under a wrong label', () => {
-    for (const label of ['xml', 'htm', 'html5', 'text', 'js']) {
+  it('a fence under another label, with or without a line before the document', () => {
+    for (const label of ['xml', 'htm', 'html5', 'text', 'js', 'html:index.html']) {
       expect(extractAppChange(`\`\`\`${label}\n${next}\n\`\`\``, CURRENT), label).toEqual({ kind: 'document', html: next, title: 'Counter' });
+      expect(extractAppChange(`\`\`\`${label}\n<!-- index.html -->\n${next}\n\`\`\``, CURRENT), label).toEqual({ kind: 'document', html: next, title: 'Counter' });
       expect(extractAppChange(`\`\`\`${label}\n\n${next.slice(0, 60)}`, CURRENT), label).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    }
+  });
+
+  it('an earlier fence that was never properly closed does not hide the document after it', () => {
+    expect(extractAppChange(`Step 1:\n\`\`\`js\nx = 1;\`\`\`\nStep 2:\n${next}`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+  });
+
+  it('a fence glued to the document: no line break after the label, the whole document on one line', () => {
+    expect(extractAppChange(`\`\`\`html${next}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    const tiny = '<!doctype html><html><head><title>Hi</title></head><body>hi</body></html>';
+    expect(extractAppChange(`\`\`\`html${tiny}\`\`\``, CURRENT)).toEqual({ kind: 'document', html: tiny, title: 'Hi' });
+    expect(extractAppChange(`\`\`\`${tiny}\`\`\``, CURRENT)).toEqual({ kind: 'document', html: tiny, title: 'Hi' });
+  });
+
+  it('a doctype written over two lines (the XHTML ones are) starts a document like any other', () => {
+    const legacy = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"\n  "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">\n<html><head><title>Old</title></head><body>x</body>\n</html>`;
+    expect(extractAppChange(`\`\`\`html\n${legacy}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: legacy, title: 'Old' });
+    // …and as a revision it is the reply's last word: the draft before it is not answered.
+    expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\`\nBetter:\n\`\`\`html\n${legacy}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: legacy, title: 'Old' });
+    for (const cut of [40, 70, 130, 160]) {
+      expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\`\nBetter:\n\`\`\`html\n${legacy.slice(0, cut)}`, CURRENT), legacy.slice(0, cut)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
     }
   });
 });
@@ -521,6 +591,12 @@ describe('text inside a document is not structure', () => {
     expect(extractAppChange(`Here:\n${page}\nEnjoy.`, CURRENT)).toEqual({ kind: 'document', html: page, title: 'Editor' });
   });
 
+  it('a script whose template literals hold a fenced snippet and then a fenced inner document is still ONE document', () => {
+    const scripted = CURRENT.replace('</body>', '<script>\n  const a = `\n```js\nx\n```\n`;\n  const b = `\n```html\n<!doctype html>\n<html><body>hi</body></html>\n```\n`;\n</script>\n</body>');
+    expect(extractAppChange(`\`\`\`html\n${scripted}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: scripted, title: 'Counter' });
+    expect(extractAppChange(`Here:\n${scripted}\n`, CURRENT)).toEqual({ kind: 'document', html: scripted, title: 'Counter' });
+  });
+
   it('cut right after any of them, the reply is cut-off — never a shorter "document"', () => {
     for (const end of ['ends with </html>', '<!-- </html>', '<html><body></body></html>', 'srcdoc="<!doctype html><html></html>', '<html></html>\n```']) {
       const cut = page.slice(0, page.indexOf(end) + end.length);
@@ -538,6 +614,19 @@ describe('text inside a document is not structure', () => {
     }
   });
 
+  it('cut after an inner </html>, a reply is cut-off from the next character on — the inner one is not the end while a tag follows it', () => {
+    const sample = CURRENT.replace('<body>', '<body>\n<pre><html><body></body></html></pre>\n<script>let count = 0;</script>');
+    const reply = `\`\`\`html\n${sample}\n\`\`\``;
+    const inner = reply.indexOf('</html>') + '</html>'.length;
+    for (let cut = inner + 1; cut < reply.lastIndexOf('</html>') + '</html>'.length; cut += 1) {
+      expect(extractAppChange(reply.slice(0, cut), CURRENT), reply.slice(cut - 20, cut)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(reply.slice(0, cut)), reply.slice(cut - 20, cut)).toBeUndefined();
+    }
+    // Cut EXACTLY at the inner one, the text is a whole document ending in </html>: the one
+    // cut inside a document that no reader of text can tell from a finished reply.
+    expect(extractAppChange(reply.slice(0, inner), CURRENT)).toMatchObject({ kind: 'document' });
+  });
+
   it('a row of angle brackets is text in a document — only a line with a marker’s word is refused there', () => {
     const art = CURRENT.replace('<body>', '<body>\n<pre>\n>>>>>>>\n<<<<<<<\n=======\n</pre>');
     expect(extractAppChange(`\`\`\`html\n${art}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: art, title: 'Counter' });
@@ -548,6 +637,23 @@ describe('text inside a document is not structure', () => {
       const next = CURRENT.replace('</body>', `${tag}</body>`);
       expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\``, CURRENT), tag).toEqual({ kind: 'document', html: next, title: 'Counter' });
     }
+  });
+
+  it('lines built to make a scanner crawl are read in linear time', () => {
+    const page = '<!doctype html>\n<html></html>';
+    const replies = [
+      `Here:\n\`\`\`${' '.repeat(40_000)}\`x\nmore text\n`,
+      `see <!doctype html${' '.repeat(300_000)}\nok`,
+      `\`\`\`html${' '.repeat(300_000)}${page}\n\`\`\``,
+      '<!doctype html '.repeat(20_000),
+      '<!doctype html><html></html>'.repeat(10_000),
+      `${'`a` <!doctype html> '.repeat(15_000)}\n`,
+      `> ${'> '.repeat(100_000)}x`,
+    ];
+    const started = performance.now();
+    for (const reply of replies) extractAppChange(reply, CURRENT);
+    // Milliseconds each; the first three took 15 to 56 SECONDS before their patterns were fixed.
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   it('a document keeps the reply’s own bytes — CRLF line endings included', () => {
