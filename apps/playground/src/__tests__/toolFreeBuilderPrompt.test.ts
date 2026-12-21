@@ -109,6 +109,8 @@ describe('AC4 — the tool-free arms carry knowledge the brain can actually use'
     const system = fake.calls[0]!.system;
     expect(system).toContain('### Current app code');
     expect(system).toContain('reply with the ENTIRE updated file as one complete HTML document');
+    // TASK-20261221-proven-updates AC7: the same sentence offers the tool-free edit blocks.
+    expect(system).toContain('or with edit blocks against the code above');
     for (const phrase of CONTEXT_TOOL_PHRASES) expect(system, phrase).not.toContain(phrase);
     // The tooled wording is what the same block says for a brain that has the tools.
     const tooled = await g.appContext.buildAppTurnContext(db, appId, 'thread-1');

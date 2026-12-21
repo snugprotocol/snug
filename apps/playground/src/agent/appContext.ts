@@ -5,13 +5,17 @@
 // block to the system prompt and sends history as real turns; subscription mode
 // prepends the block to the wire message (the hub server stays unchanged).
 //
-// Every section is byte-capped with an explicit truncation marker (review F-list:
-// context bloat is bounded, never silent).
+// Every read-only section is byte-capped with an explicit truncation marker (review F-list:
+// context bloat is bounded, never silent). The app's html is NOT read-only — the model
+// rewrites it — so it is never cut: it rides whole or the turn is refused by name (AC8).
 
 import type { UserDb } from '@snugprotocol/db';
 
 export const CONTEXT_CAPS = {
-  /** Current app HTML — the biggest section, capped hardest. */
+  /**
+   * Current app HTML — the biggest section, and the one that is NEVER cut: over this many
+   * characters the context carries a named refusal instead (TASK-20261221-proven-updates AC8).
+   */
   html: 140_000,
   /** Registered schema DDL. */
   schema: 10_000,
@@ -28,11 +32,45 @@ export interface TurnHistoryMessage {
   content: string;
 }
 
+/**
+ * Why an edit turn on this app cannot be sent (TASK-20261221-proven-updates AC8): the app's
+ * html is over the context's html cap, and a CUT file beside "write the ENTIRE updated file"
+ * is how a model invents the missing tail and lands it as the next version (lessons/data-loss
+ * 2026-09-06). The html rides whole or the turn is refused by name before any model call.
+ */
+export interface AppHtmlTooLarge {
+  code: typeof APP_HTML_TOO_LARGE_CODE;
+  /** The app's html length, in characters (the unit the cap counts). */
+  htmlChars: number;
+  maxChars: number;
+  /** One plain sentence for the chat. */
+  message: string;
+}
+
+export const APP_HTML_TOO_LARGE_CODE = 'APP_HTML_TOO_LARGE';
+
 export interface AppTurnContext {
   /** Markdown block describing the attached app; absent when there is nothing to attach. */
   contextBlock?: string;
   /** Persisted prior turns (newest retained within the cap), chronological order. */
   history: TurnHistoryMessage[];
+  /**
+   * Present when the turn must not be sent (AC8). OPTIONAL so every existing reader still
+   * compiles; the caller that sends the turn checks it first. The block then carries no code
+   * section and no rewrite instruction.
+   */
+  refusal?: AppHtmlTooLarge;
+}
+
+const formatCount = (n: number): string => n.toLocaleString('en-US');
+
+function htmlTooLarge(htmlChars: number, maxChars: number): AppHtmlTooLarge {
+  return {
+    code: APP_HTML_TOO_LARGE_CODE,
+    htmlChars,
+    maxChars,
+    message: `This app's code is ${formatCount(htmlChars)} characters — more than the ${formatCount(maxChars)} a chat change can send whole, and it is never sent cut — so nothing was asked of the model and the app is unchanged.`,
+  };
 }
 
 function capText(text: string, cap: number): string {
@@ -103,12 +141,17 @@ export async function buildAppTurnContext(
   }
 
   const html = app !== undefined ? db.getAppHtml(appId) : undefined;
+  // AC8: the html is the one section that is never cut. Over the cap, the block carries no
+  // code and no rewrite instruction, and the context names the refusal.
+  if (html !== undefined && html.length > caps.html) {
+    return { contextBlock: parts.join('\n\n'), history, refusal: htmlTooLarge(html.length, caps.html) };
+  }
   if (html !== undefined) {
     parts.push(
       `### Current app code (v${app!.currentVersion})`,
-      '```html\n' + capText(html, caps.html) + '\n```',
+      '```html\n' + html + '\n```',
       options.toolFree === true
-        ? 'When changing the app, reply with the ENTIRE updated file as one complete HTML document — it lands as the next version of THIS app.'
+        ? 'When changing the app, reply with the ENTIRE updated file as one complete HTML document, or with edit blocks against the code above — it lands as the next version of THIS app.'
         : 'When changing the app, write the ENTIRE updated file via the artifact write tool — it lands as the next version of THIS app.',
     );
   }
