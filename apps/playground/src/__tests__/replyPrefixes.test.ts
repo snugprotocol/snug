@@ -107,7 +107,7 @@ function documentUnit(html: string): Unit {
   return { text: html, means: { kind: 'document', html, title: titleOf(html) } };
 }
 
-/** The first `count` of `edits`, as the units of one reply: unit k means "edits 1..k applied". */
+/** `edits` as the units of one reply: unit k means "edits 1..k applied" to CURRENT. */
 function blockUnits(edits: readonly EditOp[]): Unit[] {
   let html = CURRENT;
   return edits.map((edit, index) => {
@@ -120,6 +120,7 @@ function blockUnits(edits: readonly EditOp[]): Unit[] {
 }
 
 const [B1, B2, B3] = blockUnits(EDITS);
+const [B3alone, B1after3] = blockUnits([EDITS[2]!, EDITS[0]!]);
 
 /** Block bodies that look like a whole document: the bodies are text, the edits still win. */
 const DOCUMENT_SHAPED = blockUnits([
@@ -139,6 +140,7 @@ const ROWS: Row[] = [
     name: 'an unfenced document, then prose that names the doctype and the closing tag',
     pieces: [documentUnit(REVISION), '\nI kept the ', { mention: '<!doctype html> ' }, 'line and the `</html>` at the end.\n'],
   },
+  { name: 'a document in an ```html fence inside a reply wrapped in ```markdown', pieces: ['```markdown\n# Counter\n\n```html\n', documentUnit(REVISION), '\n```\n\nEnjoy.\n```'] },
   { name: 'a document full of text that looks like structure, fenced', pieces: ['```html\n', documentUnit(EXPORTER), '\n```\n'] },
   { name: 'a document full of text that looks like structure, unfenced', pieces: ['Here:\n', documentUnit(EXPORTER), '\nEnjoy.'] },
   { name: 'one edit block', pieces: [B1!] },
@@ -146,8 +148,13 @@ const ROWS: Row[] = [
   { name: 'several edit blocks, prose between them', pieces: ['Three changes:\n\n', B1!, '\n\nthen the counter:\n\n', B2!, '\n\n', B3!, '\n\nAll set.'] },
   { name: 'several edit blocks back to back in one fence', pieces: ['```\n', B1!, '\n', B2!, '\n', B3!, '\n```'] },
   { name: 'edit blocks whose bodies look like a document and hold divider lines', pieces: ['Two edits:\n', DOCUMENT_SHAPED[0]!, '\n', DOCUMENT_SHAPED[1]!, '\n'] },
+  {
+    name: 'a snippet of the file quoted in a fence — doctype and all — then the edit blocks',
+    pieces: ['The title sits here:\n```html\n<!doctype html>\n<html><head><title>Counter</title></head>\n```\nSo:\n', B3alone!, '\n\nand\n', B1after3!],
+  },
   { name: 'a fenced draft, then a fenced revision', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n```html\n', documentUnit(REVISION), '\n```\n'] },
   { name: 'a fenced draft, then an UNFENCED revision', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n', documentUnit(REVISION), '\nDone.'] },
+  { name: 'a fenced draft, then a revision that starts mid-line', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter: ', documentUnit(REVISION), '\n'] },
   { name: 'a fenced draft, then a revision in a PLAIN fence', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n```\n', documentUnit(REVISION), '\n```\n'] },
   { name: 'an unfenced draft, then an unfenced revision', pieces: ['First try:\n', documentUnit(DRAFT), '\nBetter:\n', documentUnit(REVISION), '\nDone.'] },
   { name: 'an unfenced draft, then a fenced revision', pieces: [documentUnit(DRAFT), '\n\nRevised:\n\n```html\n', documentUnit(REVISION), '\n```'] },
