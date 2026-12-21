@@ -7,9 +7,13 @@
  * that holds the app's code and an artifact tool can rewrite the app whatever the user
  * actually asked for.
  *
- * FAIL-CLOSED IS THE DESIGN (AC-F2-1). Every failure — an adapter error, an unparseable
- * reply, a low-confidence guess, a thrown exception — resolves to `clarify`. There is no
- * default lane, because the lane a wrong default would pick is the one that writes code.
+ * FAILS TOWARD THE BUILDER, NOT TOWARD A QUESTION (TASK-20261221-proven-updates AC9, amending
+ * ADR-0019's fail-closed rule). A classifier ERROR — the adapter failed, the reply is unusable,
+ * something threw — answers `unrouted`: the caller runs the turn exactly as it runs every turn
+ * that has no classifier (the host brain, webllm, a server turn), with the builder's own set and
+ * its versioned writes. Only GENUINE ambiguity asks: a confident classifier's own clarification,
+ * or a well-formed guess below the confidence floor. An error still never picks a lane — no
+ * routed lane is a default, and `unrouted` is not a lane of the protocol's map.
  *
  * KEPT PURE ON PURPOSE. `routeChatMessage` takes a db and an adapter and returns a
  * decision; it does not touch React state, persist anything, or run the routed turn. That
@@ -44,12 +48,23 @@ export type ChatRoute =
   /** TASK-20261009 (ADR-0074 §4): ONE propose-only tool; the user's act on the consent surface is the only enable. */
   | { lane: 'schedule'; intent: ChatIntent }
   | { lane: 'answer'; intent: ChatIntent }
-  | { lane: 'clarify'; question: string; intent?: ChatIntent };
+  | { lane: 'clarify'; question: string; intent?: ChatIntent }
+  /**
+   * The classifier could not decide (AC9): the turn runs unrouted — the caller's path for a turn
+   * with no classifier at all. A route of THIS router, never a `ChatLane` of the protocol.
+   */
+  | { lane: 'unrouted'; cause: UnroutedCause };
 
-/** A route that runs a turn — everything but the router's own `clarify` posture, which settles before any tool is chosen. */
-export type RoutedLane = Exclude<ChatRoute, { lane: 'clarify' }>;
+/** Why a turn went unrouted — the classifier's failure, named for the inspector and the tests. */
+export type UnroutedCause = 'provider_error' | 'unparseable' | 'exception';
 
-/** The clarifying reply used whenever classification fails outright. */
+/**
+ * A route that runs a lane's turn — everything but the router's own two postures: `clarify`
+ * settles before any tool is chosen, and `unrouted` is answered by the caller's no-route path.
+ */
+export type RoutedLane = Exclude<ChatRoute, { lane: 'clarify' } | { lane: 'unrouted' }>;
+
+/** The clarifying reply used when a well-formed classification is below the confidence floor. */
 export const DEFAULT_CLARIFY_QUESTION =
   'I can work with this app’s data (answer questions about it, or add and correct entries) or change the app itself. Which would you like?';
 
@@ -72,7 +87,7 @@ export interface RouteChatMessageInput {
 /**
  * Classify one app-chat message and decide its lane.
  *
- * Never throws: an exception anywhere in classification is a `clarify`, so a routing bug
+ * Never throws: an exception anywhere in classification is `unrouted`, so a routing bug
  * can never escalate into the outer turn-failure path (fold F-M4c).
  */
 /**
@@ -124,10 +139,12 @@ export async function routeChatMessage(input: RouteChatMessageInput): Promise<Ch
       ...(signal !== undefined ? { signal } : {}),
       ...(onLlmEvent !== undefined ? { onEvent: onLlmEvent } : {}),
     });
-    if (!result.ok) return { lane: 'clarify', question: DEFAULT_CLARIFY_QUESTION };
+    // An error is not ambiguity (AC9): the turn runs unrouted rather than ask a canned question.
+    // A user's stop collapses into this same `ok:false`; the caller checks its abort first.
+    if (!result.ok) return { lane: 'unrouted', cause: 'provider_error' };
 
     const classification = parseChatIntent(extractJson(result.text));
-    if (classification === undefined) return { lane: 'clarify', question: DEFAULT_CLARIFY_QUESTION };
+    if (classification === undefined) return { lane: 'unrouted', cause: 'unparseable' };
 
     // An explicit clarification from a confident classifier is still a clarification:
     // the model saw a genuine ambiguity and asking is the correct outcome.
@@ -157,7 +174,7 @@ export async function routeChatMessage(input: RouteChatMessageInput): Promise<Ch
         return { lane, intent: classification.intent };
     }
   } catch {
-    return { lane: 'clarify', question: DEFAULT_CLARIFY_QUESTION };
+    return { lane: 'unrouted', cause: 'exception' };
   }
 }
 

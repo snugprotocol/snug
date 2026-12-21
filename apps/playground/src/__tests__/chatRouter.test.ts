@@ -1,16 +1,18 @@
 /**
  * TASK-20260811-lean-runtime-data-chat, P3 — the app-chat router (ADR-0019 D6, AC-F2-1).
  *
- * THE ONE RULE EVERYTHING ELSE SERVES: a classification that cannot be trusted routes to
- * `clarify`, never to a lane. The lane a wrong default would reach is `feature`, which
- * writes code on model authority — so "fail closed" here is not a nicety, it is what stops
- * a garbled reply from rewriting someone's app.
+ * THE RULE, AS AMENDED BY TASK-20261221-proven-updates (AC9): the router fails toward the
+ * BUILDER, never toward a canned question. A classifier ERROR — the provider failed, the reply
+ * is unusable, the call threw — is `unrouted`: the turn takes the hook's unrouted path, the one
+ * every brain without a classifier already takes (full builder set, versioned writes). Only a
+ * GENUINE ambiguity clarifies: a confident classifier that asked, or a well-formed guess below
+ * the confidence floor. An error is never a lane either — it never resolves to `feature`.
  */
 
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentAdapter, AgentTurnEvent } from '@snugprotocol/adapters';
 
-import { MIN_ROUTING_CONFIDENCE, routeChatMessage, type ChatRoute } from '../agent/chatRouter.js';
+import { DEFAULT_CLARIFY_QUESTION, MIN_ROUTING_CONFIDENCE, routeChatMessage, type ChatRoute, type RoutedLane } from '../agent/chatRouter.js';
 import { SCHEDULE_PROPOSE_TOOL_NAME } from '../agent/tools.js';
 import { laneToolsFor } from '../agent/useBuilderChat.js';
 import { installTestUserDb } from './userdbTestHelper.js';
@@ -92,7 +94,7 @@ describe('lane dispatch', () => {
     const app = db.installApp({ displayName: 'Pocket Ledger', html: HTML });
     const decision = await route('{"intent":"schedule","confidence":0.93}');
     expect(decision.lane).toBe('schedule');
-    const tools = await laneToolsFor(decision as Exclude<ChatRoute, { lane: 'clarify' }>, {
+    const tools = await laneToolsFor(decision as RoutedLane, {
       db,
       contextTarget: app.appId,
       threadId: `app:${app.appId}`,
@@ -156,7 +158,13 @@ describe('lane dispatch', () => {
   });
 });
 
-describe('AC-F2-1 — fail closed, never to a rebuild', () => {
+describe('AC9 (TASK-20261221-proven-updates) — a classifier ERROR is unrouted, never a canned question', () => {
+  /**
+   * DELIBERATE CHANGE: this block pinned `clarify` for every error below (AC-F2-1's
+   * "fail closed to a clarifying question"). ADR-0019 is amended by TASK-20261221-proven-updates:
+   * an error is not ambiguity, so it routes as unrouted — the builder path every host-brain,
+   * webllm and server turn already takes — and only genuine ambiguity asks.
+   */
   const unusable = [
     'not json at all',
     '{"intent":"rebuild","confidence":1}',
@@ -166,13 +174,13 @@ describe('AC-F2-1 — fail closed, never to a rebuild', () => {
   ];
 
   for (const reply of unusable) {
-    it(`clarifies on an unusable reply: ${JSON.stringify(reply).slice(0, 40)}`, async () => {
+    it(`an unusable reply is unrouted (cause: unparseable): ${JSON.stringify(reply).slice(0, 40)}`, async () => {
       const routed = await route(reply);
-      expect(routed.lane).toBe('clarify');
+      expect(routed).toEqual({ lane: 'unrouted', cause: 'unparseable' });
     });
   }
 
-  it('clarifies when the adapter itself fails', async () => {
+  it('a failed adapter call is unrouted (cause: provider_error)', async () => {
     const db = await installTestUserDb();
     const app = db.installApp({ displayName: 'X', html: HTML });
     const adapter: AgentAdapter = {
@@ -185,12 +193,13 @@ describe('AC-F2-1 — fail closed, never to a rebuild', () => {
       threadId: `app:${app.appId}`,
       adapter,
     });
-    expect(routed.lane).toBe('clarify');
+    expect(routed).toEqual({ lane: 'unrouted', cause: 'provider_error' });
   });
 
-  it('F-M4c: a THROWN error routes to clarify, never out to the caller', async () => {
+  it('F-M4c: a THROWING adapter is unrouted, never out to the caller', async () => {
     // The hook's outer catch renders TURN_FAILED. A routing bug must not look like the
-    // model failing — and must not leave the user with a dead turn.
+    // model failing — and must not leave the user with a dead turn. `runAgentTurn` turns an
+    // adapter throw into its own `ok:false` result, so the cause reads as the provider's.
     const db = await installTestUserDb();
     const app = db.installApp({ displayName: 'X', html: HTML });
     const adapter: AgentAdapter = {
@@ -200,23 +209,41 @@ describe('AC-F2-1 — fail closed, never to a rebuild', () => {
     };
     await expect(
       routeChatMessage({ db, appId: app.appId, message: 'hi', threadId: `app:${app.appId}`, adapter }),
-    ).resolves.toMatchObject({ lane: 'clarify' });
+    ).resolves.toEqual({ lane: 'unrouted', cause: 'provider_error' });
   });
 
-  it('NEVER resolves an unusable reply to the feature lane', async () => {
+  it('a throw BEFORE the classifier call (assembling its facts) is unrouted too', async () => {
+    const db = await installTestUserDb();
+    const app = db.installApp({ displayName: 'X', html: HTML });
+    const { adapter, calls } = replyWith('{"intent":"data_read","confidence":0.9}');
+    const broken = Object.assign(Object.create(db) as typeof db, {
+      listAppDocs: () => {
+        throw new Error('db closed');
+      },
+    });
+    await expect(
+      routeChatMessage({ db: broken, appId: app.appId, message: 'hi', threadId: `app:${app.appId}`, adapter }),
+    ).resolves.toEqual({ lane: 'unrouted', cause: 'exception' });
+    expect(calls, 'the classifier was never asked').toHaveLength(0);
+  });
+
+  it('NEVER resolves an unusable reply to a lane — least of all the feature lane', async () => {
     for (const reply of unusable) {
-      expect((await route(reply)).lane, reply).not.toBe('feature');
+      const lane = (await route(reply)).lane;
+      expect(lane, reply).not.toBe('feature');
+      expect(lane, reply).not.toBe('clarify');
+      expect(lane, reply).toBe('unrouted');
     }
   });
 
-  it('clarifies below the confidence floor even when the shape is valid', async () => {
+  it('GENUINE ambiguity still asks: below the confidence floor, a valid shape clarifies', async () => {
     const routed = await route(`{"intent":"app_change","confidence":${MIN_ROUTING_CONFIDENCE - 0.01}}`);
     expect(routed.lane).toBe('clarify');
     // The guess is still reported, so the UI can say what it suspected.
-    expect(routed).toMatchObject({ intent: 'app_change' });
+    expect(routed).toMatchObject({ intent: 'app_change', question: DEFAULT_CLARIFY_QUESTION });
   });
 
-  it('honors an explicit clarification from a confident classifier', async () => {
+  it('GENUINE ambiguity still asks: an explicit clarification from a confident classifier', async () => {
     const routed = await route(
       '{"intent":"data_write","confidence":0.9,"clarification":"Delete the rows, or remove the feature?"}',
     );
@@ -225,6 +252,11 @@ describe('AC-F2-1 — fail closed, never to a rebuild', () => {
       question: 'Delete the rows, or remove the feature?',
       intent: 'data_write',
     });
+  });
+
+  it('at the floor exactly, a valid shape routes (the floor is inclusive)', async () => {
+    const routed = await route(`{"intent":"app_change","confidence":${MIN_ROUTING_CONFIDENCE}}`);
+    expect(routed).toEqual({ lane: 'feature', intent: 'app_change' });
   });
 });
 
