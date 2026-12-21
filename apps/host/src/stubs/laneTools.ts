@@ -32,6 +32,8 @@ export interface LaneToolDeps {
   shared?: unknown;
   accessCaller?: unknown;
   onAccessWriteProposal?: (card: never) => boolean;
+  /** The hand-over of a change request to the feature lane (TASK-20261221-proven-updates AC9) — mirrored; never called here. */
+  onAppChangeRequest?: (change: string) => boolean;
 }
 
 export function laneToolsFor(route: RoutedLane | undefined, _deps: LaneToolDeps): Promise<AgentTool[] | undefined> {

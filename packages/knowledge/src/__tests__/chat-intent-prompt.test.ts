@@ -209,6 +209,57 @@ describe('shared data — what other apps let this app read routes to the data l
   });
 });
 
+/**
+ * TASK-20261221-proven-updates (AC9) — routing fails toward the builder. The prompt used to tell the
+ * classifier to prefer the DATA lane whenever a message sat between data and \`app_change\`, so "add a
+ * chart of my entries" could land on a lane with no tool that changes the app, and the user's change
+ * ended in prose. A change to what the app does or shows is \`app_change\`; a genuine data-or-app
+ * ambiguity asks; nothing defaults to a data lane.
+ */
+describe('a change to the app is app_change — never steered to the data lane (AC9)', () => {
+  const flat = rendered.system.replace(/\s+/g, ' ');
+
+  it('NEGATIVE: no rule prefers the data lane over app_change', () => {
+    // Sentence-scoped: the provider rule's "prefer the data lanes … over a provider lane" is about
+    // data-vs-provider and stays; no sentence that names app_change may prefer a data lane.
+    const steering = flat.split(/(?<=\.)\s/).filter((sentence) => sentence.includes('`app_change`') && /prefer[^.]*data lane/i.test(sentence));
+    expect(steering).toEqual([]);
+  });
+
+  it('teaches by rule: what the app DOES or SHOWS is app_change, even when the message mentions its data', () => {
+    expect(flat).toMatch(/change[^.]*what the app (does|shows)[^.]*`app_change`[^.]*even when[^.]*data/i);
+  });
+
+  /**
+   * Verify finding (slice 3): the rule quoted "sort the entries newest first" as an app change, and
+   * that message is also a question the data can answer once (the \`data_read\` rule above it: "a
+   * question you could answer by querying the data"). Each message the rule quotes names something
+   * LASTING about the app — where it shows a thing, or what it always does — so none of them is
+   * also a one-off read of the rows.
+   */
+  it('NEGATIVE: the rule quotes no message that also reads as a one-off question about the rows', () => {
+    const rule = flat.split(/(?<=\.)\s/).find((sentence) => /change[^.]*what the app (does|shows)/i.test(sentence));
+    expect(rule, 'the app_change rule sentence').toBeDefined();
+    const quoted = [...(rule as string).matchAll(/"([^"]+)"/g)].map((match) => match[1] as string);
+    expect(quoted.length).toBeGreaterThanOrEqual(2);
+    for (const message of quoted) {
+      expect(message, 'names a lasting change to the app, not an ask to see the rows once').toMatch(/\b(always|each|every|by default)\b/i);
+    }
+    expect(flat).not.toContain('"sort the entries newest first"');
+  });
+
+  it('teaches by example: a message about showing the data differently is app_change', () => {
+    const example = /"show[^"]*(entries|data|each|total)[^"]*"[\s\S]{0,40}?```json\r?\n(\{[^\n]*\})\r?\n```/i.exec(rendered.system);
+    expect(example, 'an app_change example whose message is about showing the data').not.toBeNull();
+    expect(parseChatIntent(example![2] as string)?.intent).toBe('app_change');
+  });
+
+  it('a genuine data-or-app ambiguity asks a clarification — it is never defaulted to a data lane', () => {
+    expect(flat).toMatch(/cannot tell[^.]*(data|entries)[^.]*app[^.]*clarification/i);
+    expect(flat).toMatch(/do not default to a data lane/i);
+  });
+});
+
 describe('golden', () => {
   it('locks both slots', () => {
     expect({ system: rendered.system, sampleUser: withContext.user }).toMatchSnapshot();
