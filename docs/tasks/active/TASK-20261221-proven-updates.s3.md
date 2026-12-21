@@ -39,3 +39,18 @@
 - **Deviations**:
   - Not run: the full playground suite, `pnpm --filter host test` (no stub touched).
   - Existing unrouted tests now silence the expected `console.warn`.
+
+### 2026-12-21 — verify slice 3, second pass (opus/high)
+- **Verdict**: PASS
+- Blocking finding, fixed: `artifactSink.ts` has no diff over the slice (`git diff 3e5b54e..e609e79`); the guard sits at `useBuilderChat.ts:565-622`, wrapping every direct agent's sink (`:692-702`).
+- Per-hook stamp, fixed: the stamp is per turn, seated on the session (`:946-947`, read `:695`), set after the busy check (`:884`). The new test (`demoOverwriteGuard.test.tsx:244`) fails on the old code: thread B's send reset the hook's ref and its local turn stamped `demo:false`, so A's write saved v2.
+- `cause`, fixed in part; the dispute holds. The finding was not blocking, and the inspector test (`chatRouterLifecycle.test.tsx:346`) pins the failed call as the first round trip. `:361` is named "a ROUTED turn" yet sends only a clarification.
+- Ambiguous example, fixed: the test `chat-intent-prompt.test.ts:233` fails on the old quote. Its `always|each|every` regex is a word check only. The `data_read` rule is unchanged. `content.ts` decodes byte-equal to both prompts, and the snapshot matches without `-u`.
+- AC9/AC10 hold:
+  - Errors are `unrouted` (`chatRouter.ts:148,151,181`); low confidence and explicit clarifications still ask.
+  - The abort check (`useBuilderChat.ts:1044`) comes before the mapping (`:1058`). `route.intent` (`:1149`) and `laneToolsFor` are reached only by routed lanes.
+  - `request_app_change` is on data, provider and answer only, and is not wired: it answers "not handed over … not changed".
+  - A first demo build and the `?demoauth=`/`?demoreq=`/`?demoslow=` seams are unchanged, as are the stubs' runtime names.
+- Scope: nothing under protocol, runner, `tools`, `edits`, `appContext`, `builder`, `artifactSink`, `RunView` or the task file changed. `requestAppChangeTool.ts`, `request-app-change.md`, `layers.ts` and the host smoke test are needed for the tool and are disclosed.
+- Tests: rewritten, none deleted, and named as deliberate.
+- Run at e609e79: the five playground files 115/115; knowledge `chat-intent-prompt` and `request-app-change-prompt` 34/34. tsc and full suites not run.
