@@ -72,13 +72,13 @@ import { useLocalUrl, useMode, useModel, useProvider } from '../state/mode.js';
 import { currentBrain, resolveTurnMode, useBrain } from '../state/webllm.js';
 import { getUserDb } from '../state/userdb.js';
 import { initialLlmInspectorState, llmInspectorReduce, type LlmInspectorState } from '../run/llmInspector.js';
-import { patchSession, peekThreadSession, stopThread, useThreadSession } from './threadSessions.js';
+import { patchSession, peekThreadSession, stopThread, useThreadSession, type ThreadSession } from './threadSessions.js';
 import { buildAppTurnContext } from './appContext.js';
 import { buildIntentTurnContext } from './intentContext.js';
 import { classifierApplies, routeChatMessage, type ChatRoute, type RoutedLane } from './chatRouter.js';
 import { HOST_CONTEXT_CAPS } from './promptBudget.js';
 import type { PendingWriteProposal } from './dataTools.js';
-import { createAppTargetSink, DEMO_OVERWRITE_REFUSAL, refuseDemoOverwrite } from './artifactSink.js';
+import { createAppTargetSink, type ArtifactSink } from './artifactSink.js';
 import { needsSynthesizedContract } from './runtimeContractSynthesis.js';
 import { finalizeConnectionDeclaration } from './connectionPipeline.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
@@ -562,6 +562,65 @@ function metaToArtifact(meta: unknown): ArtifactEvent | undefined {
   };
 }
 
+/**
+ * The demo brain's refusal, by name (TASK-20261221-proven-updates AC10): the tool result its
+ * script receives, and the reply the chat shows in place of the script's sign-off.
+ */
+export const DEMO_OVERWRITE_REFUSAL =
+  'the demo brain only builds new apps — it never changes one that already exists, so this app was not changed. connect a brain to change it.';
+
+export interface DemoOverwriteGuard {
+  /** Whether the turn now writing runs on the demo brain — the builder's own per-send stamp. */
+  isDemoTurn: () => boolean;
+  /** Told once per refused write, so the turn's reply can say what happened. */
+  onRefused?: () => void;
+  /** Injectable for tests; defaults to the page user DB (the inner sink's own default). */
+  getDb?: () => Promise<UserDb>;
+}
+
+/**
+ * THE DEMO BRAIN NEVER OVERWRITES AN APP (AC10). Its script writes the same tiny oracle whatever
+ * was asked, so beside an app that already exists a write is never the change the user wanted:
+ * a demo turn's write to an EXISTING target is refused — thrown, which the tool loop hands back
+ * to the script as data — and nothing is saved. A first build (no app under the target yet) and
+ * every non-demo turn pass straight through, so the wrapper changes nothing else.
+ *
+ * It lives HERE, where the demo agent is built, and wraps the sink from outside: the sink's own
+ * module is untouched by it.
+ */
+export function refuseDemoOverwrite(sink: ArtifactSink, guard: DemoOverwriteGuard): ArtifactSink {
+  const getDb = guard.getDb ?? getUserDb;
+  return {
+    ensureTargetId: () => sink.ensureTargetId(),
+    async write(html, title) {
+      if (guard.isDemoTurn()) {
+        const targetId = await sink.ensureTargetId();
+        const db = await getDb();
+        if (db.getApp(targetId) !== undefined) {
+          guard.onRefused?.();
+          throw new Error(DEMO_OVERWRITE_REFUSAL);
+        }
+      }
+      return sink.write(html, title);
+    },
+  };
+}
+
+/** What the demo guard knows about ONE turn: the brain it runs on, and whether a write of its was refused. */
+interface DemoTurnStamp {
+  demo: boolean;
+  refused: boolean;
+}
+
+/**
+ * The stamp of each thread session's CURRENT turn (AC10). Keyed on the session, never held on the
+ * hook: a turn belongs to its thread session (ADR-0062) and outlives the view, while one mounted
+ * hook serves whichever thread is on screen — so a stamp on the hook was cleared by a send in
+ * ANOTHER thread while a demo turn here was between its stamp and its write. A session runs one
+ * turn at a time (`busy`), so its entry is that turn's; weak, so a dropped session takes it along.
+ */
+const demoTurnStamps = new WeakMap<ThreadSession, DemoTurnStamp>();
+
 export function useBuilderChat(threadId: string, options: UseBuilderChatOptions = {}): BuilderChat {
   const { pinnedAppId, onLlmEvent: onLlmEventOption, onTurnStart: onTurnStartOption } = options;
   const mode = useMode();
@@ -625,19 +684,21 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
    * THE DEMO BRAIN NEVER OVERWRITES AN APP (TASK-20261221-proven-updates AC10). The sink every
    * direct agent below is built with refuses a demo turn's write to an app that already exists.
    * "A demo turn" is the brain the turn ACTUALLY runs on — the builder's own per-send `onBrain`
-   * stamp, set at the send below and reset at each send — so the keyless fall-through to the demo
-   * script is guarded exactly like the demo arm. A first demo build (no app yet) is unchanged.
+   * stamp, set at the send below — so the keyless fall-through to the demo script is guarded
+   * exactly like the demo arm. The stamp read is THIS thread session's (`demoTurnStamps`): a send
+   * in another thread starts another session's stamp and leaves this one alone. A first demo
+   * build (no app yet) is unchanged.
    */
-  const demoTurn = useRef<{ demo: boolean; refused: boolean }>({ demo: false, refused: false });
   const directSink = useMemo(
     () =>
       refuseDemoOverwrite(sink, {
-        isDemoTurn: () => demoTurn.current.demo,
+        isDemoTurn: () => demoTurnStamps.get(session)?.demo === true,
         onRefused: () => {
-          demoTurn.current.refused = true;
+          const stamp = demoTurnStamps.get(session);
+          if (stamp !== undefined) stamp.refused = true;
         },
       }),
-    [sink],
+    [sink, session],
   );
   const hubArtifacts = useMemo(() => createServerArtifactFetch(), []);
 
@@ -880,8 +941,10 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       const turn: { userDbId?: number; artifact?: ArtifactEvent; installedV1: boolean; brainKind?: AdapterKind; fetched?: ChatFetchFact[] } = {
         installedV1: false,
       };
-      // AC10: nothing is known about this turn's brain until the builder stamps it.
-      demoTurn.current = { demo: false, refused: false };
+      // AC10: nothing is known about this turn's brain until the builder stamps it. The stamp is
+      // this turn's own object, seated as its session's — the guard reads it through the session.
+      const demoStamp: DemoTurnStamp = { demo: false, refused: false };
+      demoTurnStamps.set(session, demoStamp);
       /** Subscription-mode artifact fetch+write runs detached — awaited before the turn finalizes. */
       let artifactWork: Promise<void> = Promise.resolve();
 
@@ -992,7 +1055,13 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
          * the builder's own set, the full app context — never a canned question. Only genuine
          * ambiguity (`clarify`, below) asks.
          */
-        if (route?.lane === 'unrouted') route = undefined;
+        if (route?.lane === 'unrouted') {
+          // Said once, by name. The failed classifier call itself is already the LLM inspector's
+          // first round trip of this turn (its events rode `onLlmEvent` above); this line is where
+          // the router's own word for it shows — and the only trace of `exception`, which has none.
+          console.warn(`chat: the message could not be routed (${route.cause}) — the turn runs as a build, unrouted`);
+          route = undefined;
+        }
 
         if (route?.lane === 'clarify') {
           db.upsertThread(threadId, {
@@ -1229,7 +1298,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             // the turn so finalize persists it as row provenance below.
             onBrain: (kind) => {
               turn.brainKind = kind;
-              demoTurn.current.demo = kind === 'demo';
+              demoStamp.demo = kind === 'demo';
               patchMessage(agentId, { brainKind: kind });
             },
             // TASK-20261009 P1: the builder's set carries `schedule_propose` too — the same
@@ -1249,7 +1318,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
            * AC10: a demo turn whose write was refused says so — the script's own sign-off would
            * claim a change that was never saved.
            */
-          const demoRefused = demoTurn.current.refused;
+          const demoRefused = demoStamp.refused;
           // A done event with empty/missing text must not wipe the streamed deltas.
           const finalText = demoRefused ? DEMO_OVERWRITE_REFUSAL : result.text !== '' ? result.text : session.streamAccum;
           // D9: validate BEFORE any UI effect. A malformed claimed directive is

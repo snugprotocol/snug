@@ -12,14 +12,20 @@
 //      brain the TURN actually ran on (the builder's own `onBrain` stamp), so the keyless
 //      fall-through to the demo brain is guarded too; the reply is the refusal, never the
 //      script's "done — I built you…".
+//   3. THE STAMP IS THE THREAD SESSION'S, NOT THE HOOK'S — turns belong to thread sessions
+//      (ADR-0062) and one mounted hook serves whichever thread is on screen, so a send in another
+//      thread must not clear the stamp of a demo turn still in flight.
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createAppTargetSink, DEMO_OVERWRITE_REFUSAL, refuseDemoOverwrite } from '../agent/artifactSink.js';
-import { useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
+import { createAppTargetSink } from '../agent/artifactSink.js';
+import { peekThreadSession } from '../agent/threadSessions.js';
+// The guard lives WHERE THE DEMO AGENT IS BUILT (the plan's seat for AC10) — the hook's module,
+// never the sink's: `artifactSink.ts` is the proven-commit slice's file.
+import { DEMO_OVERWRITE_REFUSAL, refuseDemoOverwrite, useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
 import { byokKeyPresenceStore, endpointsNeedConfirmStore, modeStore, providerStore } from '../state/mode.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
@@ -43,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.history.replaceState({}, '', '/');
   if (root !== undefined) act(() => root?.unmount());
   container?.remove();
   root = undefined;
@@ -129,6 +136,31 @@ describe('the hook: a demo turn never overwrites an app (AC10)', () => {
     };
   }
 
+  /** One mounted hook whose thread can change WITHOUT a remount — what RunView's rail and BuilderView do. */
+  function renderSwitchable(initial: { threadId: string; pinnedAppId?: string }): { chat: () => BuilderChat; show: (next: { threadId: string; pinnedAppId?: string }) => void } {
+    const holder: { current: BuilderChat | null } = { current: null };
+    let setShown: ((next: { threadId: string; pinnedAppId?: string }) => void) | undefined;
+    function Harness(): ReactElement {
+      const [shown, set] = useState(initial);
+      setShown = set;
+      holder.current = useBuilderChat(shown.threadId, shown.pinnedAppId !== undefined ? { pinnedAppId: shown.pinnedAppId } : {});
+      return <span />;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(<Harness />);
+    });
+    return {
+      chat: () => {
+        if (holder.current === null) throw new Error('hook not rendered');
+        return holder.current;
+      },
+      show: (next) => act(() => setShown?.(next)),
+    };
+  }
+
   async function settleUntil(condition: () => boolean, label: string): Promise<void> {
     for (let i = 0; i < 400 && !condition(); i += 1) {
       await act(async () => {
@@ -200,5 +232,59 @@ describe('the hook: a demo turn never overwrites an app (AC10)', () => {
     expect(db.getAppHtml(app.appId)).toBe(HTML);
     expect(chat().messages.at(-1)?.displayText).toBe(DEMO_OVERWRITE_REFUSAL);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Verify finding (slice 3): the stamp was ONE ref per hook, reset at every send — while turns
+   * are per thread session and neither view remounts on a thread switch. A send in thread B, in
+   * the gap between a demo turn's stamp in thread A and its write, cleared A's stamp, and A's
+   * write went through the guard. The gap is held open here by the demo brain's own pacing seam
+   * (`?demoslow=`): the paced round trip's timer is kept back until thread B has sent.
+   */
+  it('a send in ANOTHER thread does not clear a demo turn’s stamp: the write still refuses, on the right reply', async () => {
+    const HOLD_MS = 4321;
+    const held: Array<() => void> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (ms !== HOLD_MS) return realSetTimeout(handler, ms, ...args);
+      held.push(() => handler(...args));
+      return realSetTimeout(() => undefined, 0);
+    }) as typeof setTimeout);
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network in tests'));
+
+    const db = await installTestUserDb();
+    const app = db.installApp({ displayName: 'Ledger', html: HTML });
+    const threadA = `app:${app.appId}`;
+    const threadB = 'thr-demo-other-thread';
+    const { chat, show } = renderSwitchable({ threadId: threadA, pinnedAppId: app.appId });
+
+    // Thread A: a demo turn beside an app that exists — stamped, then parked before its write.
+    window.history.replaceState({}, '', `/?demoslow=${HOLD_MS}`);
+    act(() => chat().send('add a chart'));
+    await settleUntil(() => held.length > 0, 'thread A’s demo turn reached its paced round trip');
+    expect(chat().messages.at(-1)?.brainKind).toBe('demo');
+    window.history.replaceState({}, '', '/');
+
+    // The same mounted hook now serves thread B, on a brain that is NOT the demo, and sends.
+    act(() => modeStore.set('local'));
+    show({ threadId: threadB });
+    act(() => chat().send('hello from the other thread'));
+    await settleUntil(() => !chat().busy && chat().messages.some((m) => m.role === 'agent' && m.brainKind === 'local'), 'thread B’s turn settled');
+
+    // Thread A's turn resumes: its write is still a DEMO write to an app that exists.
+    const sessionA = peekThreadSession(threadA);
+    expect(sessionA).toBeDefined();
+    await settleUntil(() => {
+      for (const release of held.splice(0)) release();
+      return sessionA!.store.get().busy === false;
+    }, 'thread A’s turn settled');
+
+    expect(db.getAppHtml(app.appId), 'the app the user owns is untouched').toBe(HTML);
+    expect(db.listAppVersions(app.appId)).toHaveLength(1);
+    expect(sessionA!.store.get().messages.at(-1)?.displayText).toBe(DEMO_OVERWRITE_REFUSAL);
+    expect(db.listChatMessages(threadA).filter((m) => m.role === 'assistant').at(-1)?.content).toBe(DEMO_OVERWRITE_REFUSAL);
+    // …and the refusal is thread A's alone.
+    expect(chat().messages.some((m) => m.displayText === DEMO_OVERWRITE_REFUSAL)).toBe(false);
+    expect(db.listChatMessages(threadB).some((m) => m.content === DEMO_OVERWRITE_REFUSAL)).toBe(false);
   });
 });

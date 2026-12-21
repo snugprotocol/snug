@@ -55,7 +55,11 @@ export type ChatRoute =
    */
   | { lane: 'unrouted'; cause: UnroutedCause };
 
-/** Why a turn went unrouted — the classifier's failure, named for the inspector and the tests. */
+/**
+ * Why a turn went unrouted — the router's name for the classifier's failure. The caller says it
+ * once on its console line (`useBuilderChat`); the failed call itself — its error, or the reply
+ * that would not parse — is what the LLM inspector already shows, as the turn's first round trip.
+ */
 export type UnroutedCause = 'provider_error' | 'unparseable' | 'exception';
 
 /**

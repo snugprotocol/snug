@@ -22,10 +22,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DEMO_OVERWRITE_REFUSAL } from '../agent/artifactSink.js';
 import { DEFAULT_CLARIFY_QUESTION } from '../agent/chatRouter.js';
 import { stopThread } from '../agent/threadSessions.js';
-import { useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
+import { DEMO_OVERWRITE_REFUSAL, useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
 import { modeStore } from '../state/mode.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
@@ -319,6 +318,7 @@ describe('F-M4c / AC9 — a classifier error runs the turn unrouted, not TURN_FA
 
   for (const behavior of ['throw', 'garbage'] as const) {
     it(`a ${behavior === 'throw' ? 'thrown' : 'unparseable'} classification runs the builder turn`, async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       classifierBehavior = behavior;
       const { chat } = renderChat();
 
@@ -337,5 +337,46 @@ describe('F-M4c / AC9 — a classifier error runs the turn unrouted, not TURN_FA
       expect(persisted.map((message) => message.role)).toEqual(['user', 'assistant']);
       expect(persisted[1]?.content).not.toBe(DEFAULT_CLARIFY_QUESTION);
     });
+
+    /**
+     * Verify finding (slice 3): the router names WHY a turn went unrouted, and the hook dropped
+     * the name. The failed classifier call is already the LLM inspector's first round trip (its
+     * events ride `onLlmEvent`), with the builder's after it; the cause itself is said once, on
+     * the console line the hook writes — the place `exception`, which has no round trip, shows.
+     */
+    it(`a ${behavior === 'throw' ? 'thrown' : 'unparseable'} classification is not quiet: the cause is named, and the failed call stays in the inspector`, async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      classifierBehavior = behavior;
+      const { chat } = renderChat();
+
+      act(() => chat().send('how much did I spend?'));
+      await settleUntil(() => !chat().busy && db.listChatMessages(THREAD).some((m) => m.role === 'assistant'), 'turn settled');
+
+      const cause = behavior === 'throw' ? 'provider_error' : 'unparseable';
+      const named = warn.mock.calls.filter((call) => typeof call[0] === 'string' && /could not be routed/.test(call[0]));
+      expect(named, 'one line per unrouted turn').toHaveLength(1);
+      expect(named[0]?.[0]).toContain(`(${cause})`);
+
+      const [classifierTrip, ...builderTrips] = chat().llmInspector.entries;
+      expect(classifierTrip?.system).toMatch(/Classify the user's message/);
+      if (behavior === 'throw') {
+        expect(classifierTrip?.isError).toBe(true);
+        expect(classifierTrip?.message).toMatch(/classifier exploded/);
+      } else {
+        expect(classifierTrip?.text).toBe('not json at all');
+      }
+      expect(builderTrips.length, 'the builder turn’s round trips follow it').toBeGreaterThan(0);
+    });
   }
+
+  it('a ROUTED turn and a clarification write no such line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    classifierBehavior = 'clarify';
+    const { chat } = renderChat();
+
+    act(() => chat().send('drop the gym habit'));
+    await settleUntil(() => !chat().busy && db.listChatMessages(THREAD).some((m) => m.role === 'assistant'), 'turn settled');
+
+    expect(warn.mock.calls.filter((call) => typeof call[0] === 'string' && /could not be routed/.test(call[0]))).toEqual([]);
+  });
 });
