@@ -123,6 +123,16 @@ describe('anthropicAdapter streaming assembly', () => {
       text: 'Looking it up.',
       toolCalls: [{ id: 'toolu_1', name: 'snug_app_builder', input: { query: 'template' } }],
       stopReason: 'tool_use',
+      // TASK-20261221-claude-key-models S2: a tool_use reply also carries its own blocks, in
+      // stream order, for the loop to send back unchanged (here: no thinking, so the same
+      // text + tool_use the loop always sent).
+      providerContent: {
+        provider: 'anthropic',
+        blocks: [
+          { type: 'text', text: 'Looking it up.' },
+          { type: 'tool_use', id: 'toolu_1', name: 'snug_app_builder', input: { query: 'template' } },
+        ],
+      },
     });
   });
 

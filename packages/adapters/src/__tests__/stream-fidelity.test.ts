@@ -15,9 +15,12 @@
  * has ACQUIRED the delivery bug this task chased — treat as a P0.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { anthropicAdapter } from '../anthropic.js';
+import type { AdapterResult } from '../types.js';
 import { fakeFetch, sseResponse } from './helpers.js';
 
 // The wire bytes as captured, including Anthropic's interior whitespace padding and the
@@ -102,4 +105,60 @@ describe('owner repro stream — our layer is byte-faithful and loss-free', () =
     expect(result!.text).toBe(DELIVERED_TEXT);
     expect(result!.stopReason).toBe('end');
   });
+});
+
+/**
+ * TASK-20261221-claude-key-models S2 — the thinking tool-loop and refusal streams under every
+ * chunk split. The thinking blocks are replayed to the API byte-for-byte (F5: an edited block is
+ * a 400), so a split that altered one by a byte would break every tooled turn. The streams are
+ * TRANSCRIBED from the docs (fixtures/anthropic/PROVENANCE.md); this runs on whatever is there.
+ */
+describe('thinking and refusal streams — byte-faithful under every chunk split', () => {
+  const FIXTURES = join(__dirname, 'fixtures', 'anthropic');
+  const LEG1 = readFileSync(join(FIXTURES, 'thinking-tool-leg1.sse'), 'utf8');
+  const REFUSAL = readFileSync(join(FIXTURES, 'refusal.sse'), 'utf8');
+
+  async function complete(chunks: string[]): Promise<AdapterResult> {
+    const { fetchImpl } = fakeFetch(() => sseResponse(chunks));
+    return anthropicAdapter({ apiKey: 'k', fetch: fetchImpl }).complete({ system: 'S', ...turn });
+  }
+
+  it('EVERY two-chunk split of the thinking tool_use leg yields the identical blocks and tool call', async () => {
+    const whole = await complete([LEG1]);
+    expect(whole.ok).toBe(true);
+    if (!whole.ok) return;
+    expect(whole.providerContent?.blocks.map((b) => b['type'])).toEqual(['thinking', 'redacted_thinking', 'text', 'tool_use']);
+    const expected = JSON.stringify(whole);
+    // Split on UTF-16 positions of the decoded text, re-encoded per chunk — boundaries fall
+    // mid-"data:", mid-escape, mid-signature and between \n\n.
+    for (let split = 1; split < LEG1.length; split++) {
+      const result = await complete([LEG1.slice(0, split), LEG1.slice(split)]);
+      expect(JSON.stringify(result), `split at ${split} altered the result`).toBe(expected);
+    }
+  }, 60_000);
+
+  it('the thinking leg delivered one byte per chunk (multibyte characters split) is identical', async () => {
+    const bytes = new TextEncoder().encode(LEG1);
+    const { fetchImpl } = fakeFetch(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+    );
+    const result = await anthropicAdapter({ apiKey: 'k', fetch: fetchImpl }).complete({ system: 'S', ...turn });
+    expect(JSON.stringify(result)).toBe(JSON.stringify(await complete([LEG1])));
+  });
+
+  it('EVERY two-chunk split of the refusal stream is MODEL_REFUSED with the identical partial text', async () => {
+    for (let split = 1; split < REFUSAL.length; split++) {
+      const result = await complete([REFUSAL.slice(0, split), REFUSAL.slice(split)]);
+      expect(result, `split at ${split}`).toMatchObject({ ok: false, code: 'MODEL_REFUSED', partialText: 'I can start on th' });
+    }
+  }, 30_000);
 });

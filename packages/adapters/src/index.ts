@@ -10,6 +10,7 @@ export type {
   AdapterResult,
   AgentAdapter,
   FetchLike,
+  ProviderContent,
   TokenUsage,
   ToolCall,
   ToolDef,
