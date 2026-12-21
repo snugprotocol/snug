@@ -148,3 +148,23 @@ export const header = (call: FetchCall | undefined, name: string): string | unde
 
 /** Macrotask turn: lets the user-db write-throughs and every chained promise land. */
 export const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * For a suite whose subject is NOT the model list but whose sends reach the key option: an attended
+ * key turn asks Anthropic for the account's models (the list's fourth trigger), and with no platform
+ * fetch that request would leave the test process for the real `api.anthropic.com`. This answers
+ * exactly that request "unavailable" — the turn then goes on without a list, as it does offline —
+ * and passes every other request through untouched. Returns the undo.
+ */
+export function answerModelListUnavailable(): () => void {
+  const real = globalThis.fetch;
+  const guarded = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (/^https:\/\/api\.anthropic\.com\/v1\/models(\?|$)/.test(url)) return Promise.resolve(new Response('{}', { status: 503 }));
+    return real(input, init);
+  }) as typeof fetch;
+  globalThis.fetch = guarded;
+  return () => {
+    if (globalThis.fetch === guarded) globalThis.fetch = real;
+  };
+}
