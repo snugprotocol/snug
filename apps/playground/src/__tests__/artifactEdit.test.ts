@@ -163,6 +163,38 @@ describe('unique-match-or-fail', () => {
   });
 });
 
+describe('the tolerant ladder through the tool (TASK-20261221-proven-updates AC7)', () => {
+  it('an oldString the model re-indented still lands — and only because exactly one place matches', async () => {
+    const { db, appId, tool } = await pinned();
+
+    const result = await tool.run({
+      edits: [{ oldString: '<button id="inc" style="color: red">increment</button>\n<button id="dec"', newString: '<button id="inc" style="color: blue">increment</button>\n<button id="dec"' }],
+    });
+
+    expect(String(result)).not.toMatch(/^Error:/);
+    expect(String(result)).toMatch(/indentation/);
+    expect(db.getAppHtml(appId)).toBe(HTML.replace('color: red', 'color: blue'));
+    expect(db.getApp(appId)?.currentVersion).toBe(2);
+  });
+
+  it('"$&" in newString lands literally — the splice is by index, never String.replace', async () => {
+    const { db, appId, tool } = await pinned();
+    await tool.run({ edits: [{ oldString: 'increment', newString: 'add $& $$1' }] });
+    expect(db.getAppHtml(appId)).toContain('>add $& $$1</button>');
+  });
+
+  it('a miss quotes the nearest lines of the file, with their line number, so the model can repair in the same turn', async () => {
+    const { db, appId, tool } = await pinned();
+
+    const result = String(await tool.run({ edits: [{ oldString: '<button id="inc" style="colour: red">', newString: 'x' }] }));
+
+    expect(result).toMatch(/^Error: edit 1 did not match/);
+    expect(result).toContain('line 5');
+    expect(result).toContain('<button id="inc" style="color: red">increment</button>');
+    expect(db.getApp(appId)?.currentVersion).toBe(1);
+  });
+});
+
 describe('validation and edges', () => {
   it('rejects a malformed edits argument without throwing', async () => {
     const { tool } = await pinned();

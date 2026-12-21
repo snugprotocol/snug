@@ -2,7 +2,7 @@
 layer: tool
 destination: registered as the description of the host's artifact-edit tool whenever the app-builder capability is enabled; the LLM reads this in every request's tool list
 blast-radius: whether small changes cost a full rewrite of the app file — and whether an edit lands where the model meant it; the unique-match rule is what makes a targeted edit safe to offer at all
-source: written for TASK-20260811 (ADR-0019 D10)
+source: written for TASK-20260811 (ADR-0019 D10); the whitespace ladder and the quoted nearest lines added by TASK-20261221-proven-updates (AC7)
 -->
 
 ## Tool: artifact edit
@@ -24,7 +24,10 @@ Rules that decide whether an edit is accepted:
 - Edits apply in order, so a later `oldString` must be unique in the text as it stands
   after the earlier ones have been applied.
 - Copy `oldString` verbatim from the file you were shown, including indentation. It is
-  matched literally, not as a pattern.
+  matched literally, not as a pattern. If it matches nowhere exactly, the host tries again
+  ignoring line endings and trailing spaces, then ignoring indentation — and applies the
+  edit only if exactly one place matches; it never picks between two.
+- A failed edit's error quotes the nearest lines of the file; copy from those.
 
 An empty `newString` deletes the matched text.
 

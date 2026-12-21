@@ -26,6 +26,7 @@ import { allows } from '../platform/platform.js';
 import { getUserDb } from '../state/userdb.js';
 import { buildAccessProposeTool, type OnAccessProposal } from './accessProposeTool.js';
 import type { ArtifactSink, ArtifactWriteResult } from './artifactSink.js';
+import { applyEdits, describeEditFailure, type MatchLevel } from './edits.js';
 import { buildScheduleProposeTool, type OnScheduleProposal } from './scheduleProposeTool.js';
 
 export const ARTIFACT_WRITE_TOOL_NAME = 'artifact_write';
@@ -62,6 +63,17 @@ export interface ByokToolHooks {
 export interface BuildByokToolsOptions {
   /** Injectable for tests; defaults to the page user DB. */
   getDb?: () => Promise<UserDb>;
+}
+
+const TOLERANT_WORDS: Record<Exclude<MatchLevel, 'exact'>, string> = {
+  'line-endings': 'ignoring line endings and trailing spaces',
+  indentation: 'ignoring indentation',
+};
+
+/** Which edits only matched on a tolerant rung — so the model copies more exactly next time. */
+function tolerantNote(levels: readonly MatchLevel[]): string {
+  const notes = levels.flatMap((level, index) => (level === 'exact' ? [] : [`edit ${index + 1} matched ${TOLERANT_WORDS[level]}`]));
+  return notes.length === 0 ? '' : ` (${notes.join('; ')})`;
 }
 
 export function buildByokTools(
@@ -153,31 +165,17 @@ export function buildByokTools(
           return 'Error: this app has no file to edit yet — write the whole file first.';
         }
 
-        /**
-         * UNIQUE-MATCH-OR-FAIL, applied to a WORKING COPY.
-         *
-         * Uniqueness is re-checked against the text as it stands after each earlier edit,
-         * because applying edits in sequence can CREATE an ambiguity that did not exist in
-         * the original. Nothing is persisted until every edit has succeeded — a
-         * half-applied batch would be worse than a refused one.
-         */
-        let next = current;
-        for (const [index, edit] of edits.entries()) {
-          const occurrences = next.split(edit.oldString).length - 1;
-          if (occurrences === 0) {
-            return `Error: edit ${index + 1} did not match — "${edit.oldString.slice(0, 60)}" is not in the file. Nothing was changed.`;
-          }
-          if (occurrences > 1) {
-            return `Error: edit ${index + 1} is ambiguous — "${edit.oldString.slice(0, 60)}" appears ${occurrences} times. Include more surrounding text so it matches exactly once. Nothing was changed.`;
-          }
-          next = next.replace(edit.oldString, edit.newString);
-        }
+        // UNIQUE-MATCH-OR-FAIL on a working copy, through the ONE edit engine the tool-free
+        // path shares (edits.ts, TASK-20261221-proven-updates AC7): the whitespace ladder,
+        // atomicity, the index splice, and a miss that quotes the nearest lines.
+        const applied = applyEdits(current, edits);
+        if (!applied.ok) return describeEditFailure(applied, edits, 'tool');
 
         // The SAME sink path artifact_write uses, so the result is a version like any
         // other: same pinning, same reload, same contract copy-forward.
-        const artifact = await sink.write(next);
+        const artifact = await sink.write(applied.html);
         hooks.onArtifact(artifact);
-        return `Applied ${edits.length} edit(s) — "${artifact.displayName}" is now version ${artifact.version}.`;
+        return `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} — "${artifact.displayName}" is now version ${artifact.version}.`;
       },
     },
     {
