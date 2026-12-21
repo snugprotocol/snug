@@ -136,6 +136,71 @@ describe('applyEdits — the indentation level', () => {
   });
 });
 
+describe('applyEdits — a tolerant level never lands inside a token (verify slice 2, finding 2)', () => {
+  // The tolerant levels strip whitespace at LINE EDGES. Where the oldString itself has that
+  // whitespace at its own first or last edge, the edge it names is a line edge — the match
+  // must sit at the file line's first (last) non-blank character, or it is no match at all.
+  it('indentation: an indented oldString does not match the tail of a longer line (color ≠ background-color)', () => {
+    const text = '    background-color: red;\n    margin: 0;\n';
+    const result = applyEdits(text, [{ oldString: '  color: red;\n  margin: 0;', newString: '  color: blue;\n  margin: 0;' }]);
+    expect(result).toMatchObject({ ok: false, index: 0, reason: 'no-match', matches: 0 });
+    if (result.ok) return;
+    expect(result.nearest?.line).toBe(1);
+    expect(result.nearest?.text).toContain('background-color: red;');
+  });
+
+  it('indentation: a one-line oldString with more indentation than the file does not match inside an identifier', () => {
+    const result = applyEdits('  const subtotal = 1;\n', [{ oldString: '    total = 1;', newString: '    total = 2;' }]);
+    expect(result).toMatchObject({ ok: false, reason: 'no-match' });
+  });
+
+  it('indentation: an oldString with its indentation dropped is whole lines too — its first line must start the file line', () => {
+    // A model that drops indentation drops it on the first line as well: "total = 1;" is its
+    // copy of a whole line, and the file has no such line. Reading it as "the tail of
+    // `const subtotal = 1;`" would be the guess AC7 forbids.
+    const text = '    const subtotal = 1;\n    render();\n';
+    const result = applyEdits(text, [{ oldString: 'total = 1;\nrender();', newString: 'total = 2;\nrender();' }]);
+    expect(result).toMatchObject({ ok: false, reason: 'no-match' });
+  });
+
+  it('line endings: an oldString ending in a space does not match where the file line goes on (1 ≠ 10)', () => {
+    expect(applyEdits('const total = 10;\n', [{ oldString: 'const total = 1 ', newString: 'const total = 2 ' }])).toMatchObject({
+      ok: false,
+      reason: 'no-match',
+    });
+    expect(applyEdits('foo\tbar\n', [{ oldString: 'foo ', newString: 'baz ' }])).toMatchObject({ ok: false, reason: 'no-match' });
+  });
+
+  it('a stripped edge that IS the line edge still lands (the forgiveness is kept)', () => {
+    const indented = ok(
+      applyEdits('    color: red;\n    margin: 0;\n', [{ oldString: '\tcolor: red;\n\tmargin: 0;', newString: '\tcolor: blue;\n\tmargin: 0;' }]),
+    );
+    expect(indented.levels).toEqual(['indentation']);
+    expect(indented.html).toBe('    color: blue;\n    margin: 0;\n');
+
+    const trailing = ok(applyEdits('const total = 1;\t\nnext();\n', [{ oldString: 'const total = 1;  ', newString: 'const total = 2;' }]));
+    expect(trailing.levels).toEqual(['line-endings']);
+    expect(trailing.html).toBe('const total = 2;\t\nnext();\n');
+  });
+
+  it('the replacement is re-indented to the file even when the oldString opens with a blank line', () => {
+    const { html, levels } = ok(applyEdits('x\n\n    a\n    b\n', [{ oldString: '\na\nb', newString: '\nq\nb' }]));
+    expect(levels).toEqual(['indentation']);
+    expect(html).toBe('x\n\n    q\n    b\n');
+  });
+
+  it('an end the oldString has no whitespace at is as free as at the exact level (it may stop mid-line)', () => {
+    const crlf = APP.split('\n').join('\r\n');
+    const lineEndings = ok(applyEdits(crlf, [{ oldString: 'count += 1;\n        render()', newString: 'count += 2;\n        draw()' }]));
+    expect(lineEndings.levels).toEqual(['line-endings']);
+    expect(lineEndings.html).toContain('count += 2;\n        draw();\r\n');
+
+    const indentation = ok(applyEdits(APP, [{ oldString: 'function inc() {\n  count += 1', newString: 'function inc() {\n  count += 2' }]));
+    expect(indentation.levels).toEqual(['indentation']);
+    expect(indentation.html).toBe(APP.replace('count += 1', 'count += 2'));
+  });
+});
+
 describe('applyEdits — a miss quotes the nearest candidate lines', () => {
   it('quotes the region whose lines best match the oldString, with its 1-based line number', () => {
     const result = applyEdits(APP, [{ oldString: 'function inc() {\n  count += 5;\n  render();\n}', newString: 'x' }]);
@@ -209,5 +274,29 @@ describe('parseEditBlocks — the tool-free grammar', () => {
 
   it('a divider line inside the REPLACE part is content, not a marker', () => {
     expect(parseEditBlocks(block('x', 'a\n=======\nb')).edits).toEqual([{ oldString: 'x', newString: 'a\n=======\nb' }]);
+  });
+
+  it('a block that lost its REPLACE line is never closed by the NEXT block’s marker (verify slice 2, finding 1)', () => {
+    const { search, divider, replace } = EDIT_BLOCK_MARKERS;
+    const reply = [search, 'const a = 1;', divider, 'const a = 2;', search, 'const b = 1;', divider, 'const b = 2;', replace].join('\n');
+    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true });
+  });
+
+  it('a block with no divider is not completed by a later block’s divider either', () => {
+    const { search, divider, replace } = EDIT_BLOCK_MARKERS;
+    const reply = [search, 'const a = 1;', replace, search, 'const b = 1;', divider, 'const b = 2;', replace].join('\n');
+    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true });
+  });
+
+  it('a reply cut inside the next block’s opening marker is incomplete (verify slice 2, finding 5)', () => {
+    for (const cut of ['<<<<<<< SEAR', '<<<<<<< ', '<<<<<<<', '<<<', '<<<<<<< SEAR\n', '<']) {
+      expect(parseEditBlocks(`${block('one', 'uno')}\n\n${cut}`), JSON.stringify(cut)).toEqual({ edits: [], incomplete: true });
+    }
+  });
+
+  it('prose after the last block does not read as a cut marker', () => {
+    for (const end of ['Done.', 'a < b', '<<<<<<< SEARCHING for more', '<p>']) {
+      expect(parseEditBlocks(`${block('one', 'uno')}\n${end}`), end).toEqual({ edits: [{ oldString: 'one', newString: 'uno' }], incomplete: false });
+    }
   });
 });

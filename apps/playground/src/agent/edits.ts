@@ -13,7 +13,9 @@
 //   endings and trailing whitespace ignored, then indentation ignored too — the first level
 //   with ANY match decides: exactly one place applies, two or more refuse as ambiguous (a
 //   coarser level only sees more places, never fewer). Small models re-indent what they copy;
-//   that should not cost the user a turn.
+//   that should not cost the user a turn. What a tolerant level forgives is whitespace AT A
+//   LINE'S EDGE, so the edges of the match must be line edges wherever that forgiveness was
+//   used (see `locate`) — `color: red` re-indented is not the tail of `background-color: red`.
 //
 //   SPLICE BY INDEX. `String.replace` expands `$&`, `$'` and `$$` in the replacement — app code
 //   is full of `$` — so the replacement is spliced in by position.
@@ -97,20 +99,45 @@ type Located =
   | { kind: 'ambiguous'; level: MatchLevel; spans: Span[] }
   | { kind: 'none' };
 
+/**
+ * Where `needle` sits in `text`, at the first rung that finds it anywhere.
+ *
+ * A tolerant rung compares the two with each line's edge whitespace removed, which leaves the
+ * needle's own first and last edge unguarded: stripped of its indentation, `  color: red;` is
+ * a plain substring of `background-color: red;`. So a candidate counts only when the match
+ * edge is the file line's edge wherever the rung's forgiveness reached the needle's edge:
+ *
+ * - END, both tolerant rungs: a needle whose last line ends in whitespace says the line ends
+ *   there — the match must end at the file line's last non-blank character (`total = 1 ` is
+ *   not the start of `total = 10;`). A needle that ends on a character makes no such claim and
+ *   may stop mid-line, exactly as at the exact rung.
+ * - START, the indentation rung: ALWAYS the file line's first non-blank character. The rung's
+ *   premise is "the same lines, indented differently", and a model that drops indentation
+ *   drops it on the first line too — whether a needle starting `total = 1;` meant a whole line
+ *   or the tail of `subtotal = 1;` cannot be told, and choosing would be a guess. (It is also
+ *   what lets `reindent` shift the replacement: the match always starts a line.)
+ *
+ * A candidate that fails this is not a place at all: with none left the edit is a miss that
+ * quotes the nearest lines, and the model repairs it in the same turn.
+ */
 function locate(text: string, needle: string): Located {
   const exact = occurrences(text, needle).map((start) => ({ start, end: start + needle.length }));
   const decided = decide('exact', exact);
   if (decided !== undefined) return decided;
+  const endsLine = isBlank(needle[needle.length - 1]!, true);
   for (const level of ['line-endings', 'indentation'] as const) {
-    const stripIndent = level === 'indentation';
-    const normalNeedle = normalize(needle, stripIndent).text;
+    const startsLine = level === 'indentation';
+    const normalNeedle = normalize(needle, startsLine).text;
     // A needle that is only whitespace has no tolerant reading: it would match everywhere.
     if (normalNeedle.trim() === '') return { kind: 'none' };
-    const haystack = normalize(text, stripIndent);
-    const spans = occurrences(haystack.text, normalNeedle).map((start) => ({
-      start: haystack.map[start]!,
-      end: haystack.map[start + normalNeedle.length - 1]! + 1,
-    }));
+    const haystack = normalize(text, startsLine);
+    const spans: Span[] = [];
+    for (const start of occurrences(haystack.text, normalNeedle)) {
+      const end = start + normalNeedle.length;
+      if (startsLine && start > 0 && haystack.text[start - 1] !== '\n') continue;
+      if (endsLine && end < haystack.text.length && haystack.text[end] !== '\n') continue;
+      spans.push({ start: haystack.map[start]!, end: haystack.map[end - 1]! + 1 });
+    }
     const found = decide(level, spans);
     if (found !== undefined) return found;
   }
@@ -163,15 +190,19 @@ function isBlank(char: string, orReturn: boolean): boolean {
 }
 
 /**
- * The indentation rung matched lines whose indentation differs from the model's copy. When the
- * match starts a line, widen it to the line's start and shift the replacement's indentation by
- * the same difference, so the new lines sit where the old ones did.
+ * The indentation rung matched lines whose indentation differs from the model's copy. Its
+ * match always starts a line (`locate`), so widen it to the line's start and shift the
+ * replacement's indentation by the same difference: the new lines sit where the old ones did.
+ * Both indentations are read from the first line that has text — a copy may open with a
+ * blank line, which has no indentation to compare.
  */
 function reindent(text: string, span: Span, edit: EditOp): { span: Span; text: string } {
   const lineStart = text.lastIndexOf('\n', span.start - 1) + 1;
-  const fileIndent = text.slice(lineStart, span.start);
-  if (fileIndent.trim() !== '') return { span, text: edit.newString }; // a mid-line match: nothing to shift
-  const modelIndent = /^[ \t]*/.exec(edit.oldString)![0];
+  const blankLines = /^(?:[ \t\r]*\n)*/.exec(edit.oldString)![0];
+  let fileLine = lineStart;
+  for (let skip = blankLines.split('\n').length - 1; skip > 0; skip -= 1) fileLine = text.indexOf('\n', fileLine) + 1;
+  const fileIndent = /^[ \t]*/.exec(text.slice(fileLine, span.end))![0];
+  const modelIndent = /^[ \t]*/.exec(edit.oldString.slice(blankLines.length))![0];
   const shifted = edit.newString
     .split('\n')
     .map((line) => {
@@ -300,11 +331,18 @@ const SEARCH_LINE = /^[ \t]*<{5,9}[ \t]*SEARCH[ \t]*$/;
 const DIVIDER_LINE = /^[ \t]*={5,9}[ \t]*$/;
 const REPLACE_LINE = /^[ \t]*>{5,9}[ \t]*REPLACE[ \t]*$/;
 
+/** `<`, `<<<<<<<`, `<<<<<<< SEAR` — a SEARCH marker the reply ended in the middle of. */
+const CUT_SEARCH_LINE = /^[ \t]*(?:<{1,9}|<{5,9}[ \t]*(?:S(?:E(?:A(?:RC?)?)?)?)?)$/;
+
 export interface ParsedEditBlocks {
   edits: EditOp[];
   /**
-   * A block opened and never closed — the reply was cut off. `edits` is then EMPTY: the
-   * complete blocks before the cut are not a change the model finished asking for.
+   * A block was opened and not closed: the reply was cut off (inside a block, or inside the
+   * marker that opens the next one), or a block lost its divider or its REPLACE line. `edits`
+   * is then EMPTY — the complete blocks around it are not a change the model finished asking
+   * for, and a block is never completed with another block's markers.
+   *
+   * A cut BETWEEN two blocks leaves no trace in the text; only the turn's stop reason shows it.
    */
   incomplete: boolean;
 }
@@ -319,16 +357,38 @@ export function parseEditBlocks(reply: string): ParsedEditBlocks {
       at += 1;
       continue;
     }
-    const divider = findLine(lines, DIVIDER_LINE, at + 1);
-    const end = divider === -1 ? -1 : findLine(lines, REPLACE_LINE, divider + 1);
-    if (end === -1) return { edits: [], incomplete: true };
-    edits.push({ oldString: lines.slice(at + 1, divider).join('\n'), newString: lines.slice(divider + 1, end).join('\n') });
-    at = end + 1;
+    const block = readBlock(lines, at);
+    if (block === undefined) return { edits: [], incomplete: true };
+    edits.push(block.edit);
+    at = block.next;
   }
+  let last = lines.length - 1;
+  while (last >= 0 && lines[last]!.trim() === '') last -= 1;
+  if (last >= 0 && CUT_SEARCH_LINE.test(lines[last]!)) return { edits: [], incomplete: true };
   return { edits, incomplete: false };
 }
 
-function findLine(lines: readonly string[], pattern: RegExp, from: number): number {
-  for (let at = from; at < lines.length; at += 1) if (pattern.test(lines[at]!)) return at;
-  return -1;
+/**
+ * The block whose SEARCH marker is line `open`: SEARCH part, divider, REPLACE part, REPLACE
+ * marker — in that order, with no other block's marker in between. A SEARCH marker inside an
+ * open block, or a REPLACE marker before the divider, means this block lost a line of its
+ * own; reading on to the next block's markers would put them in the app. A divider line in
+ * the REPLACE part is content (`=======` is ordinary text).
+ */
+function readBlock(lines: readonly string[], open: number): { edit: EditOp; next: number } | undefined {
+  let divider = -1;
+  for (let at = open + 1; at < lines.length; at += 1) {
+    const line = lines[at]!;
+    if (SEARCH_LINE.test(line)) return undefined;
+    if (divider === -1) {
+      if (REPLACE_LINE.test(line)) return undefined;
+      if (DIVIDER_LINE.test(line)) divider = at;
+    } else if (REPLACE_LINE.test(line)) {
+      return {
+        edit: { oldString: lines.slice(open + 1, divider).join('\n'), newString: lines.slice(divider + 1, at).join('\n') },
+        next: at + 1,
+      };
+    }
+  }
+  return undefined;
 }

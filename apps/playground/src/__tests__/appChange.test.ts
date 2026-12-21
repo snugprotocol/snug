@@ -70,6 +70,108 @@ describe('the extractor takes a document through its LAST </html> (AC7)', () => 
   });
 });
 
+describe('a reply holding several documents installs the LAST one, never a merge (verify slice 2, finding 4)', () => {
+  const draft = CURRENT.replace('Counter', 'Draft');
+  const revision = CURRENT.replace('red', 'blue');
+
+  it('two unfenced documents', () => {
+    expect(extractAppHtml(`First try:\n${draft}\nBetter:\n${revision}\nDone.`)).toEqual({ html: revision, title: 'Counter' });
+  });
+
+  it('two fenced documents whose closing fences sit on the </html> line', () => {
+    expect(extractAppHtml(`\`\`\`html\n${draft}\`\`\`\nrevised:\n\`\`\`html\n${revision}\`\`\`\n`)).toEqual({ html: revision, title: 'Counter' });
+  });
+
+  it('a draft in a well-formed fence, then a revision whose fence closes on the </html> line', () => {
+    expect(extractAppHtml(`\`\`\`html\n${draft}\n\`\`\`\nrevised:\n\`\`\`html\n${revision}\`\`\``)?.html).toBe(revision);
+  });
+
+  it('two documents inside one fence', () => {
+    expect(extractAppHtml(`\`\`\`html\n${draft}\n${revision}\n\`\`\``)?.html).toBe(revision);
+  });
+
+  it('a document whose script holds a whole inner document as a string is ONE document, not two', () => {
+    const exporter = [
+      '<!doctype html>',
+      '<html><head><title>Exporter</title></head><body>',
+      '<script>',
+      "  const page = '<!doctype html><html><body>' + rows + '</body></html>';",
+      '  save(page);',
+      '</script>',
+      '</body>',
+      '</html>',
+    ].join('\n');
+    expect(extractAppHtml(`\`\`\`html\n${exporter}\n\`\`\``)).toEqual({ html: exporter, title: 'Exporter' });
+    expect(extractAppHtml(`Here:\n${exporter}\nEnjoy.`)).toEqual({ html: exporter, title: 'Exporter' });
+  });
+});
+
+describe('a truncated document is never answered as a document (verify slice 2, finding 3)', () => {
+  const EXPORTER = [
+    '<!doctype html>',
+    '<html><head><title>Exporter</title></head><body>',
+    '<script>',
+    "  function page(x) { return '<html><body>'+x+'</body></html>'; }",
+    '  download(page(rows));',
+    '</script>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+  const INNER_CLOSE = "'</body></html>";
+  /** The exporter cut exactly after the `</html>` inside its script string, and a few bytes later. */
+  const cuts = [
+    EXPORTER.slice(0, EXPORTER.indexOf(INNER_CLOSE) + INNER_CLOSE.length),
+    EXPORTER.slice(0, EXPORTER.indexOf('download(page') + 8),
+  ];
+
+  it('a reply cut off inside an open ```html fence, after a "</html>" in the script, is cut-off', () => {
+    for (const cut of cuts) {
+      expect(extractAppChange(`Here is the app:\n\`\`\`html\n${cut}`, CURRENT), cut.slice(-20)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(`\`\`\`html\n${cut}`), cut.slice(-20)).toBeUndefined();
+    }
+  });
+
+  it('the same cut with no fence at all is cut-off too', () => {
+    for (const cut of cuts) {
+      expect(extractAppChange(`Here is the app:\n${cut}`, CURRENT), cut.slice(-20)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(cut), cut.slice(-20)).toBeUndefined();
+    }
+  });
+
+  it('a complete fenced draft followed by a cut-off fenced revision is cut-off — the draft is not what the model meant', () => {
+    const revision = CURRENT.replace('red', 'blue');
+    const reply = `\`\`\`html\n${CURRENT.replace('Counter', 'Draft')}\n\`\`\`\nActually, better:\n\`\`\`html\n${revision.slice(0, revision.indexOf('</body>'))}`;
+    expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(reply)).toBeUndefined();
+  });
+
+  it('a complete unfenced draft followed by a cut-off unfenced revision is cut-off', () => {
+    const revision = CURRENT.replace('red', 'blue');
+    const reply = `${CURRENT.replace('Counter', 'Draft')}\nActually, better:\n${revision.slice(0, revision.indexOf('</body>'))}`;
+    expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a complete document followed by an unfinished SNIPPET fence is still a document — nothing of the app was cut', () => {
+    const next = EXPORTER.replace('Exporter', 'Exporter 2');
+    const tailNote = 'The export button is this part:\n```html\n<button onclick="download(page(rows))">Exp';
+    expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\`\n${tailNote}`, EXPORTER)).toMatchObject({ kind: 'document', html: next });
+    expect(extractAppChange(`${next}\n${tailNote}`, EXPORTER)).toMatchObject({ kind: 'document', html: next });
+    // …while an unfinished snippet fence with no document anywhere is a cut-off reply, as before.
+    expect(extractAppChange(tailNote, EXPORTER)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a fence closed on the </html> line is still a document', () => {
+    const next = EXPORTER.replace('Exporter', 'Exporter 2');
+    expect(extractAppChange(`\`\`\`html\n${next}\`\`\`\nEnjoy.`, EXPORTER)).toEqual({ kind: 'document', html: next, title: 'Exporter 2' });
+  });
+
+  it('a complete document in a fence that never closes is still a document (a small model forgot the fence, nothing was lost)', () => {
+    const next = EXPORTER.replace('Exporter', 'Exporter 2');
+    expect(extractAppChange(`\`\`\`html\n${next}`, EXPORTER)).toEqual({ kind: 'document', html: next, title: 'Exporter 2' });
+    expect(extractAppChange(`\`\`\`html\n${next}\n\nEnjoy your app!`, EXPORTER)).toEqual({ kind: 'document', html: next, title: 'Exporter 2' });
+  });
+});
+
 describe('extractAppChange (AC7)', () => {
   it('a whole document is still accepted, with its title', () => {
     const next = CURRENT.replace('red', 'blue');
@@ -121,6 +223,18 @@ describe('extractAppChange (AC7)', () => {
 
   it('a reply cut off mid-block is a named miss, and the complete blocks before it are NOT applied', () => {
     const reply = `${block('color: red', 'color: blue')}\n${EDIT_BLOCK_MARKERS.search}\nadd\n${EDIT_BLOCK_MARKERS.divider}\nplu`;
+    expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a block that lost its closing marker refuses the reply — the next block’s markers never ride into the app (verify slice 2, finding 1)', () => {
+    const { search, divider, replace } = EDIT_BLOCK_MARKERS;
+    const current = 'const a = 1;\nconst b = 1;';
+    const reply = [search, 'const a = 1;', divider, 'const a = 2;', search, 'const b = 1;', divider, 'const b = 2;', replace].join('\n');
+    expect(extractAppChange(reply, current)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a reply cut inside the next block’s opening marker is cut-off, and the complete blocks before it are NOT applied (finding 5)', () => {
+    const reply = `${block('color: red', 'color: blue')}\n\n${EDIT_BLOCK_MARKERS.search.slice(0, 12)}`;
     expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
   });
 
