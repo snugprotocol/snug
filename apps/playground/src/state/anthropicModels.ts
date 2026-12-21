@@ -1,0 +1,402 @@
+// anthropicModels.ts — the account's Claude models for the key the file holds
+// (TASK-20261221-claude-key-models, plan §5–§6; AC1, AC2, AC5, AC7, AC8). The Claude half of what
+// `chatgptPlan.ts` works out for the ChatGPT plan: which models the account offers, which one a key
+// turn runs on, which thinking levels that model has, and which level a send carries — ONE derivation
+// each, read by the adapter arm, the send paths and every picker.
+//
+// MEMORY ONLY, AND NEVER THE KEY (C1). The list lives in this page and nowhere else: not the user file,
+// not a browser store, not an export. It is keyed by a GENERATION counter — the key's identity on this
+// page — bumped by every saved Anthropic key and every file swap (`anthropicKeyChanged`, called from
+// `state/mode.ts`). The key itself is read from the file at fetch time, handed to
+// `listAnthropicModels`, and dropped with that call's frame: this module holds no key, no hash of one
+// and no text a provider sent — a failure is the adapter's CODE and its fixed sentence, looked up here
+// by code, so even an adapter that came to forward provider prose could not put it in this store.
+//
+// WHEN ANTHROPIC IS ASKED. Three triggers, and no other: a saved key (debounced — Settings saves per
+// keystroke), Settings opening (`refreshAnthropicModels`) and the first render of a picker that shows
+// the list (`ensureAnthropicModels`, once per generation). A boot asks nothing; a SEND asks nothing —
+// it waits, bounded, for a list already on its way (`anthropicModelsReadyBounded`) so a first send on
+// a fresh page carries the stored level and the model's ceiling instead of dropping them silently.
+// THE GATE LIVES HERE, not in the hooks (a picker calls its hooks before it knows it renders nothing):
+// no request unless the mode is `byok`, the brain is the file's own (no demo, WebLLM or host brain),
+// an Anthropic key is present and this platform shows the brain settings at all.
+//
+// FAILURE NEVER REROUTES (AC5, ADR-0071). A list that could not be fetched is named, and the choices
+// fall back to this generation's last list (kept, stale) or else the reviewed catalogue, marked not
+// from the account. The model a turn runs on is still the one the user chose: nothing here can move a
+// turn to another model, vendor or mode, and a model the account no longer lists still routes.
+//
+// No `console.*` on this path: a thrown transport error can quote the key it was handed.
+
+import { useEffect } from 'react';
+
+import {
+  ANTHROPIC_DEFAULT_MODEL,
+  ANTHROPIC_ERROR_CODES,
+  ANTHROPIC_ERROR_SENTENCES,
+  POPULAR_MODELS,
+  listAnthropicModels,
+  popularModelsFor,
+  type AnthropicAdapterOptions,
+  type AnthropicErrorCode,
+  type AnthropicModel,
+  type AnthropicModelsResult,
+  type FetchLike,
+  type PopularModel,
+} from '@snugprotocol/adapters';
+
+import { allows, getPlatform } from '../platform/platform.js';
+// NOTE: `mode.ts` imports `anthropicKeyChanged` from THIS module, so this is a cycle (and a longer one
+// runs through `webllm.ts`). It is safe for the reason `mode.ts` records beside `hasChatgptSeat`:
+// nothing here touches the other side at module-evaluation time — the stores below are read only
+// inside functions — and what `mode.ts` calls is a hoisted function declaration.
+import { anthropicEffortStore, byokKeyPresenceStore, getByokKey, modeStore, providerModelsStore } from './mode.js';
+import { createStore, useStore } from './store.js';
+import { currentBrain } from './webllm.js';
+
+/** Why the last fetch failed: the adapter's named code and its one fixed sentence — never provider text. */
+export interface AnthropicModelsFailure {
+  code: AnthropicErrorCode;
+  message: string;
+  retryable: boolean;
+}
+
+export interface AnthropicModelsState {
+  /** The key's identity on this page: a counter, bumped by every saved key and every file swap. */
+  generation: number;
+  /** `idle`: nothing asked for this key yet. `loading`: a fetch is out. `ready` / `failed`: how the last one ended. */
+  status: 'idle' | 'loading' | 'ready' | 'failed';
+  /**
+   * The account's models for THIS generation, in the API's order — never empty. Kept through a
+   * refresh and after one that failed (the list is then stale, and `failure` says why).
+   */
+  models?: readonly AnthropicModel[];
+  failure?: AnthropicModelsFailure;
+}
+
+export const anthropicModelsStore = createStore<AnthropicModelsState>({ generation: 0, status: 'idle' });
+
+/** Settings writes the key per keystroke: a half-typed key is not worth a request. */
+export const ANTHROPIC_MODELS_DEBOUNCE_MS = 500;
+
+/** How long a send waits for a list already on its way before it goes without one (the plan keeper's bound). */
+export const ANTHROPIC_MODELS_READY_BOUND_MS = 3_000;
+
+/**
+ * What an API key can be made of: visible ASCII, nothing else. A key holding a line break, a space or
+ * a character outside it is one no transport can carry as a key (a real `fetch` throws on the header
+ * before any request) — it is refused HERE and named as a key to check, never sent and never reported
+ * as "Anthropic is unavailable".
+ */
+const KEY_SHAPE = /^[\x21-\x7E]+$/;
+
+/** The catalogue as models: ids and reviewed labels, and nothing known about what they admit. */
+const CATALOGUE: readonly AnthropicModel[] = POPULAR_MODELS.anthropic.map(({ id, label }) => ({ id, name: label, levels: [], adaptive: false }));
+
+interface Deferred {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** The fetch that is out for the current generation, if any. Its promise never rejects. */
+let inFlight: { controller: AbortController; promise: Promise<void> } | undefined;
+/** A saved key waiting out the debounce; `settled` resolves when its fetch ends or it is superseded. */
+let debounced: { timer: ReturnType<typeof setTimeout>; settled: Deferred } | undefined;
+/** This generation's one unasked-for attempt was made (`ensureAnthropicModels` is once per generation). */
+let attempted = false;
+
+// ---------------------------------------------------------------------------------------------
+// The gate and the fetch
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Whether this page may ask Anthropic for the list at all (see the header). Every trigger passes
+ * through here, so the host kit, the ChatGPT plan, the hub and a local model never list models.
+ */
+function mayList(): boolean {
+  return modeStore.get() === 'byok' && byokKeyPresenceStore.get().anthropic && allows('brainSettings') && currentBrain().kind === 'settings';
+}
+
+const failureOf = (code: AnthropicErrorCode, retryable: boolean): AnthropicModelsFailure => ({
+  code,
+  message: ANTHROPIC_ERROR_SENTENCES[code],
+  retryable,
+});
+
+/**
+ * A failed result as this store keeps it: one of the three list codes, with the sentence looked up
+ * HERE by code — the result's own `message` is never read, so no text from outside can enter the store.
+ */
+function namedFailure(result: Extract<AnthropicModelsResult, { ok: false }>): AnthropicModelsFailure {
+  if (result.code === ANTHROPIC_ERROR_CODES.KEY_REJECTED) return failureOf(ANTHROPIC_ERROR_CODES.KEY_REJECTED, false);
+  if (result.code === ANTHROPIC_ERROR_CODES.KEY_NOT_PERMITTED) return failureOf(ANTHROPIC_ERROR_CODES.KEY_NOT_PERMITTED, false);
+  return failureOf(ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE, result.retryable);
+}
+
+type ListOutcome = { kind: 'no-key' } | { kind: 'models'; models: readonly AnthropicModel[] } | { kind: 'failed'; failure: AnthropicModelsFailure };
+
+/**
+ * One fetch. THE KEY LIVES IN THIS FRAME ONLY: read from the file now, trimmed, shape-checked, handed
+ * to the adapter's list call over the platform's fetch (the desktop's native transport, the browser's
+ * own) and gone when this returns. Never throws.
+ */
+async function listOnce(signal: AbortSignal): Promise<ListOutcome> {
+  try {
+    const key = (await getByokKey('anthropic'))?.trim();
+    if (key === undefined || key === '') return { kind: 'no-key' };
+    if (!KEY_SHAPE.test(key)) return { kind: 'failed', failure: failureOf(ANTHROPIC_ERROR_CODES.KEY_REJECTED, false) };
+    const platformFetch = getPlatform().fetchImpl;
+    const fetchImpl: FetchLike = platformFetch ?? ((input, init) => globalThis.fetch(input, init));
+    const result = await listAnthropicModels({ apiKey: key, fetch: fetchImpl, signal });
+    if (!result.ok) return { kind: 'failed', failure: namedFailure(result) };
+    // An account lists at least one model. A page with none Snug would store (every id malformed) is
+    // a list that could not be read — never "your account has no models".
+    if (result.models.length === 0) return { kind: 'failed', failure: failureOf(ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE, false) };
+    return { kind: 'models', models: result.models };
+  } catch {
+    // The user file could not be read, or the adapter threw against its contract: the thrown text is dropped.
+    return { kind: 'failed', failure: failureOf(ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE, false) };
+  }
+}
+
+async function fetchInto(generation: number, signal: AbortSignal): Promise<void> {
+  const outcome = await listOnce(signal);
+  // Superseded while it was out (a newer key, a file swap): the answer belongs to another key.
+  if (signal.aborted || anthropicModelsStore.get().generation !== generation) return;
+  const kept = anthropicModelsStore.get().models;
+  if (outcome.kind === 'models') anthropicModelsStore.set({ generation, status: 'ready', models: outcome.models });
+  else if (outcome.kind === 'no-key') anthropicModelsStore.set({ generation, status: 'idle' });
+  else anthropicModelsStore.set({ generation, status: 'failed', ...(kept !== undefined ? { models: kept } : {}), failure: outcome.failure });
+}
+
+/** Ask now — or join the fetch already out. Resolves when it ended; never rejects; nothing happens behind a closed gate. */
+function list(): Promise<void> {
+  if (inFlight !== undefined) return inFlight.promise;
+  if (!mayList()) return Promise.resolve();
+  attempted = true;
+  // A saved key still waiting out its debounce is answered by this fetch instead of a second one.
+  const waiting = debounced;
+  if (waiting !== undefined) {
+    clearTimeout(waiting.timer);
+    debounced = undefined;
+  }
+  const { generation, models } = anthropicModelsStore.get();
+  const controller = new AbortController();
+  const promise = fetchInto(generation, controller.signal).then(() => {
+    if (inFlight?.controller === controller) inFlight = undefined;
+    waiting?.settled.resolve();
+  });
+  inFlight = { controller, promise };
+  anthropicModelsStore.set({ generation, status: 'loading', ...(models !== undefined ? { models } : {}) });
+  return promise;
+}
+
+/** Stop everything that belongs to the generation that just ended; whoever waited on it is released. */
+function supersede(): void {
+  if (debounced !== undefined) {
+    clearTimeout(debounced.timer);
+    debounced.settled.resolve();
+    debounced = undefined;
+  }
+  if (inFlight !== undefined) {
+    inFlight.controller.abort();
+    inFlight = undefined;
+  }
+  attempted = false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The triggers
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The Anthropic key this page works with may have changed: `'saved'` — the user saved (or cleared)
+ * one; `'file'` — the file was swapped under the page (boot, import, a sync pull). Either way the list
+ * fetched with the old key is dropped AT ONCE and a fetch still out is aborted. Only a saved key asks
+ * for the new list, after the debounce; a file swap asks nothing (no boot egress).
+ *
+ * A FUNCTION DECLARATION on purpose — `state/mode.ts` calls it across an import cycle.
+ */
+export function anthropicKeyChanged(cause: 'saved' | 'file'): void {
+  supersede();
+  anthropicModelsStore.set({ generation: anthropicModelsStore.get().generation + 1, status: 'idle' });
+  if (cause !== 'saved' || !mayList()) return;
+  const settled = deferred();
+  const timer = setTimeout(() => {
+    if (debounced?.settled !== settled) return;
+    debounced = undefined;
+    void list().then(settled.resolve);
+  }, ANTHROPIC_MODELS_DEBOUNCE_MS);
+  debounced = { timer, settled };
+}
+
+/**
+ * The first render of a picker that shows the list: fetch it, ONCE per generation. Later renders, a
+ * list already there and a list that failed all ask nothing (a failed list is retried by a refresh or
+ * a new key, never by a render loop). Safe to call from any surface in any mode — see `mayList`.
+ */
+export function ensureAnthropicModels(): Promise<void> {
+  if (inFlight !== undefined) return inFlight.promise;
+  if (debounced !== undefined) return debounced.settled.promise;
+  if (attempted || anthropicModelsStore.get().status !== 'idle') return Promise.resolve();
+  return list();
+}
+
+/** Settings opened: ask again, whatever is held (AC1). A fetch already out is joined, not doubled. */
+export function refreshAnthropicModels(): Promise<void> {
+  return list();
+}
+
+const realWait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * What a send awaits before it reads the model's levels and ceiling: a list already on its way (a
+ * fetch out, or a saved key's debounce and the fetch behind it), or `ANTHROPIC_MODELS_READY_BOUND_MS`
+ * — whichever comes first. With nothing on its way it resolves at once: a send never asks Anthropic
+ * for the list, and a list that failed or never answers never holds a turn. `wait` is injectable for
+ * the suites.
+ */
+export function anthropicModelsReadyBounded(wait: (ms: number) => Promise<void> = realWait): Promise<void> {
+  const pending = debounced?.settled.promise ?? inFlight?.promise;
+  if (pending === undefined) return Promise.resolve();
+  return Promise.race([pending, wait(ANTHROPIC_MODELS_READY_BOUND_MS)]);
+}
+
+/**
+ * Store-reactive read for a picker, asking for the list on its first render and again whenever the
+ * key, the mode or the key's presence changes (each can open the gate; `ensureAnthropicModels` decides).
+ */
+export function useAnthropicModels(): AnthropicModelsState {
+  const state = useStore(anthropicModelsStore);
+  const mode = useStore(modeStore);
+  const hasKey = useStore(byokKeyPresenceStore).anthropic;
+  useEffect(() => {
+    void ensureAnthropicModels();
+  }, [state.generation, mode, hasKey]);
+  return state;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The model choice — ONE derivation for the adapter arm, the send paths and every surface
+// ---------------------------------------------------------------------------------------------
+
+/** With nothing stored: the catalogue's default when the account lists it or no list exists, else the list's first (AC8). */
+function defaultModelOf(account: readonly AnthropicModel[] | undefined): string {
+  if (account === undefined || account.some((model) => model.id === ANTHROPIC_DEFAULT_MODEL)) return ANTHROPIC_DEFAULT_MODEL;
+  return account[0]?.id ?? ANTHROPIC_DEFAULT_MODEL;
+}
+
+/**
+ * The model a key turn runs on: the caller's (a per-app pin, resolved per send) → the
+ * `providerModel:anthropic` row → the default above. An id the account does not (or no longer) list
+ * is returned as given — the user chose it, and nothing here substitutes another (AC5).
+ */
+export function resolveAnthropicModel(explicit?: string): string {
+  return explicit ?? providerModelsStore.get().anthropic ?? defaultModelOf(anthropicModelsStore.get().models);
+}
+
+/**
+ * What the account's list says about one model — its levels, whether it admits adaptive thinking, and
+ * its `maxTokens` / `maxInputTokens` ceilings — or `undefined` when this page has no list for the key
+ * or the list does not have the id. Callers that budget a context read the ceilings from here.
+ */
+export function anthropicModelInfo(id: string | undefined): AnthropicModel | undefined {
+  if (id === undefined) return undefined;
+  return anthropicModelsStore.get().models?.find((model) => model.id === id);
+}
+
+/**
+ * The thinking level a key turn carries (plan §6; AC2, AC7). An UNATTENDED turn (a scheduled step,
+ * with or without tools) carries none, ever: nothing is sent and the model's own default applies —
+ * nobody is watching the spend. An interactive turn carries the stored `providerEffort:anthropic`
+ * row, read PER SEND, but only when the resolved model LISTS that level; with no list nothing is
+ * known to be admitted, so nothing is sent. `undefined` means no level is sent.
+ */
+export function anthropicEffortFor(model: string | undefined, unattended: boolean): string | undefined {
+  if (unattended) return undefined;
+  const stored = anthropicEffortStore.get();
+  if (stored === undefined) return undefined;
+  return anthropicModelInfo(resolveAnthropicModel(model))?.levels.includes(stored) === true ? stored : undefined;
+}
+
+/**
+ * What the adapter arm hands the Messages adapter beside the key and the fetch: the resolved model,
+ * the account's facts about THAT model (the same id — the adapter drops facts about another), and the
+ * level the caller read for this send. Typed to these three fields: a base URL can never ride here,
+ * so a key turn always goes to the adapter's own pinned `api.anthropic.com`.
+ */
+export function anthropicTurnOptions(model: string | undefined, effort: string | undefined): Pick<AnthropicAdapterOptions, 'model' | 'modelInfo' | 'effort'> {
+  const resolved = resolveAnthropicModel(model);
+  const modelInfo = anthropicModelInfo(resolved);
+  return {
+    model: resolved,
+    ...(modelInfo !== undefined ? { modelInfo } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  };
+}
+
+/** What every surface that offers a Claude model on the key renders from — see `anthropicModelView`. */
+export interface AnthropicModelView {
+  /** The models offered: the account's (API order) when this page has them, else the catalogue. */
+  models: readonly AnthropicModel[];
+  /** Whether `models` is the account's own list. `false` → the catalogue: say "not from your account". */
+  fromAccount: boolean;
+  /** The account's list, but the latest refresh failed — `failure` says why. */
+  stale: boolean;
+  /** The default: the stored `providerModel:anthropic` row, else `resolveAnthropicModel`'s fallback. */
+  defaultId: string;
+  /** The default's display name — the id itself when the offered models do not have it (never hidden). */
+  defaultName: string;
+  /** The model a think would run on — the pin when given, else the default — when the offered models have it. */
+  resolved: AnthropicModel | undefined;
+  /** That model's id when the offered models do NOT have it — said, never silently "default"; it still routes. */
+  unlisted: string | undefined;
+  /** The resolved model's levels — empty means no level control (and always empty off the catalogue). */
+  levels: readonly string[];
+  /** Why the last fetch failed, while that stands — the code to switch on and the sentence to show. */
+  failure: AnthropicModelsFailure | undefined;
+}
+
+/** Pure over the store's state, so a surface re-renders from `useAnthropicModels()` — the `chatgptModelView` shape. */
+export function anthropicModelView(state: AnthropicModelsState, stored: string | undefined, pin?: string): AnthropicModelView {
+  const account = state.models;
+  const models = account ?? CATALOGUE;
+  const defaultId = stored ?? defaultModelOf(account);
+  const chosen = pin ?? defaultId;
+  const resolved = models.find((model) => model.id === chosen);
+  return {
+    models,
+    fromAccount: account !== undefined,
+    stale: account !== undefined && state.status === 'failed',
+    defaultId,
+    defaultName: models.find((model) => model.id === defaultId)?.name ?? defaultId,
+    resolved,
+    unlisted: resolved === undefined ? chosen : undefined,
+    levels: resolved?.levels ?? [],
+    failure: state.failure,
+  };
+}
+
+/**
+ * The model menu for one keyed provider: the account's list for Anthropic when this page has it
+ * (`display_name` as the label — text from a network response: render it as text, never as markup),
+ * else the reviewed catalogue; always the catalogue for OpenAI; nothing for the demo brain.
+ */
+export function byokModelOptions(provider: string, state: AnthropicModelsState = anthropicModelsStore.get()): readonly PopularModel[] {
+  if (provider === 'anthropic' && state.models !== undefined) return state.models.map(({ id, name }) => ({ id, label: name }));
+  return popularModelsFor(provider);
+}
+
+/** Test seam: drop the list, the fetch in flight and the debounce; the generation starts over. */
+export function resetAnthropicModelsForTests(): void {
+  supersede();
+  anthropicModelsStore.set({ generation: 0, status: 'idle' });
+}

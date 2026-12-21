@@ -20,6 +20,10 @@ import { LOCAL_DEFAULT_BASE_URL, isModelId } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 
 import { allows, getPlatform } from '../platform/platform.js';
+// NOTE: a cycle like `appModel.ts`'s below (anthropicModels.ts reads this module's stores), safe for
+// the same reason — `anthropicKeyChanged` is a hoisted function declaration, called only from inside
+// the two functions here that change which key the file holds, never at module-evaluation time.
+import { anthropicKeyChanged } from './anthropicModels.js';
 // NOTE: appModel.ts imports `modelStore` from THIS module, so this is a cycle. It is
 // safe because neither side touches the other at module-evaluation time — the imports
 // are only dereferenced inside functions (`hydrateAppModels` here,
@@ -55,10 +59,18 @@ const SETTING_PROVIDER_CHOICE = 'providerChoice';
  */
 const providerModelSettingKey = (provider: KeyedProvider | 'chatgpt'): string => `providerModel:${provider}`;
 /**
- * `providerEffort:chatgpt` — the ChatGPT plan's thinking level, in OpenAI's own vocabulary (D6). Only
- * the plan has one today: BYOK and local send no level, the host brain's tier is a platform seat.
+ * `providerEffort:chatgpt` — the ChatGPT plan's thinking level, in OpenAI's own vocabulary (D6). The
+ * Claude key option has its own row (below); an OpenAI key and local send no level, the host brain's
+ * tier is a platform seat.
  */
 const SETTING_CHATGPT_EFFORT = 'providerEffort:chatgpt';
+/**
+ * `providerEffort:anthropic` — the Claude key option's thinking level, in Anthropic's own words
+ * (TASK-20261221-claude-key-models, ADR-0070): its own row beside the plan's, never mapped to or from
+ * it. A person's preference travels with the file; which models offer the level is asked of the
+ * account per page (`state/anthropicModels.ts`).
+ */
+const SETTING_ANTHROPIC_EFFORT = 'providerEffort:anthropic';
 /** Set once the first "You're using your ChatGPT plan" notice has been shown on this file (AC11). */
 const SETTING_CHATGPT_NOTICE_SHOWN = 'chatgptNoticeShown';
 
@@ -110,6 +122,8 @@ export const endpointsNeedConfirmStore = createStore<boolean>(false);
  */
 export const chatgptModelStore = createStore<string | undefined>(undefined);
 export const chatgptEffortStore = createStore<string | undefined>(undefined);
+/** The Claude key option's thinking level for interactive turns. Absent = nothing is sent (the model's own default). */
+export const anthropicEffortStore = createStore<string | undefined>(undefined);
 /**
  * Whether this FILE has shown the one-time "You're using your ChatGPT plan" notice (AC11) —
  * hydrated from the row, so the notice reads it synchronously the moment a sign-in completes and
@@ -150,6 +164,9 @@ export function hasChatgptSeat(): boolean {
 const CHATGPT_EFFORT_SHAPE = /^[a-z][a-z0-9_-]{0,31}$/;
 
 export const isChatgptEffort = (value: unknown): value is string => typeof value === 'string' && CHATGPT_EFFORT_SHAPE.test(value);
+
+/** The same shape for the Claude key option's level row — Anthropic's levels are short lowercase words too (`low` … `xhigh`, `max`). */
+export const isAnthropicEffort = isChatgptEffort;
 
 /**
  * Modes the current platform offers (TASK-20260812 Decision 10): subscription is a capability the
@@ -274,6 +291,12 @@ export function hydrateSettings(db: UserDb): void {
   const chatgptEffort = db.getSetting(SETTING_CHATGPT_EFFORT);
   chatgptEffortStore.set(isChatgptEffort(chatgptEffort) ? chatgptEffort : undefined);
   chatgptNoticeShownStore.set(db.getSetting(SETTING_CHATGPT_NOTICE_SHOWN) === true);
+  const anthropicEffort = db.getSetting(SETTING_ANTHROPIC_EFFORT);
+  anthropicEffortStore.set(isAnthropicEffort(anthropicEffort) ? anthropicEffort : undefined);
+  // Every hydrate is a file swap as far as the Anthropic key goes (boot, import, a pull): the account's
+  // model list this page fetched belongs to the key the OLD file held, so it is dropped here. Nothing
+  // is fetched — a boot makes no request to Anthropic (TASK-20261221-claude-key-models, plan §5).
+  anthropicKeyChanged('file');
   // Per-app model picks ride the same hydration path as the global settings above, so a
   // boot, an import and a first sync pull all restore them (TASK-20260817). They are NOT
   // gated by the F15 `needsEndpointConfirm` flag: that gate exists for executable
@@ -361,6 +384,24 @@ export function setChatgptEffort(effort: string | undefined): void {
   writeSetting(SETTING_CHATGPT_EFFORT, trimmed);
 }
 
+/**
+ * The Claude key option's thinking level for interactive turns; `undefined` or empty clears the row —
+ * nothing is sent and the model's own default applies. A value that is not level-shaped changes
+ * NOTHING (the settings boundary, as `setChatgptEffort`). Whether the chosen model OFFERS the level is
+ * decided per send (`anthropicEffortFor`), not here: the row outlives a model change.
+ */
+export function setAnthropicEffort(effort: string | undefined): void {
+  const trimmed = effort?.trim();
+  if (trimmed === undefined || trimmed === '') {
+    anthropicEffortStore.set(undefined);
+    void getUserDb().then((db) => db.deleteSetting(SETTING_ANTHROPIC_EFFORT));
+    return;
+  }
+  if (!isAnthropicEffort(trimmed)) return;
+  anthropicEffortStore.set(trimmed);
+  writeSetting(SETTING_ANTHROPIC_EFFORT, trimmed);
+}
+
 /** Whether this FILE has shown the one-time plan notice (AC11) — the hydrated row, read synchronously. */
 export function chatgptNoticeShown(): boolean {
   return chatgptNoticeShownStore.get();
@@ -397,6 +438,10 @@ export async function setByokKey(provider: ByokProvider, key: string): Promise<v
     byokKeyPresenceStore.set({ ...byokKeyPresenceStore.get(), [provider]: trimmed !== '' });
     refreshResolvedProvider();
   }
+  // A different Anthropic key is a different account: the list fetched with the old one is dropped and
+  // the new key's is asked for (debounced — Settings saves per keystroke). After the presence update,
+  // which the list's gate reads.
+  if (provider === 'anthropic') anthropicKeyChanged('saved');
 }
 
 export async function getByokKey(provider: ByokProvider): Promise<string | undefined> {
@@ -467,6 +512,10 @@ export function useChatgptModel(): string | undefined {
 
 export function useChatgptEffort(): string | undefined {
   return useStore(chatgptEffortStore);
+}
+
+export function useAnthropicEffort(): string | undefined {
+  return useStore(anthropicEffortStore);
 }
 
 /** Session-local: the divergence remains in the file, so nothing is written. */
