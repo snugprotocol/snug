@@ -54,3 +54,16 @@
   - `… src/__tests__/appChange.test.ts` · exit 0 (32 passed)
   - `… src/__tests__/webllmWiring.test.ts` · exit 0 (14 passed), run one file at a time
   - Probes come from an esbuild bundle of both revisions in the scratchpad and are not committed.
+
+### 2026-12-21 — slice 2 fix 2 (fable/xhigh)
+- **Changed**: `edits.ts` — `scanReply`: ONE line-by-line pass (prose / SEARCH part / REPLACE part / document; the reply's end is a token) answers complete blocks and documents, or a named `fault` (`reason`, `line`) and nothing. Marker lines are structure everywhere; documents are read as HTML reads them; mentions and quoted pages are text. `parseEditBlocks` gains `fault`; `extractAppChange`/`extractAppHtml` are views of the scan. `applyEdits`: tolerant matches write the file's line endings; `reindent` maps lines through the oldString's.
+- **Red**: `pnpm --filter playground exec vitest run src/__tests__/replyPrefixes.test.ts src/__tests__/editEngine.test.ts src/__tests__/appChange.test.ts` · 97 failing at 14182da (40 property rows)
+- **Tests**: `pnpm --filter playground exec vitest run src/__tests__/editEngine.test.ts src/__tests__/appChange.test.ts src/__tests__/replyPrefixes.test.ts src/__tests__/artifactEdit.test.ts src/__tests__/appContextCaps.test.ts src/__tests__/appContextChat.test.tsx src/__tests__/toolFreeBuilderPrompt.test.ts src/__tests__/webllmWiring.test.ts` · tree 1e4b5d5 · exit 0
+- **Tests**: `pnpm --filter playground exec tsc -p tsconfig.test.json` · tree 1e4b5d5 · exit 0
+- **Tests**: `pnpm --filter host exec vitest run src/__tests__/brains.test.ts` · tree 1e4b5d5 · exit 0
+- **Findings**: 1 (lost opener) — fixed; stricter: a stray `=======` refuses a reply holding blocks.
+- **Findings**: 2 (prose doctype after a document) — fixed.
+- **Findings**: 3 (mixed draft/revision) — fixed, any wrapping.
+- **Findings**: 4 (mention answered `cut-off`) — fixed: `none`.
+- **Findings**: note (line endings, `reindent`) — fixed, both.
+- **Deviations**: the property cannot hold where the text IS a finished reply — between two units, or exactly at a page's inner `</html>`; the test pins what such a prefix answers (S6's stop reason covers it). `cut-off` means "not a complete change". Five assertions changed: four gained the fault, one expected LF in a CRLF file. Limits (grammar header): `=======` in a REPLACE part stays text (pinned); a bare document followed at once by a block tag is refused. Kit page ≈ +9.3 KB minified; `check-host-kit` not run.
