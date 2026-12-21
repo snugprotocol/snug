@@ -456,6 +456,19 @@ describe('a later revision that is cut off means the reply is cut off (verify sl
     }
   });
 
+  it('a draft in a fence that never closed, then a revision mid-sentence: cut on its doctype, the draft is not answered', () => {
+    const reply = `\`\`\`html\n${draft}\nBetter: ${revision}`;
+    expect(extractAppChange(reply, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
+    for (const cut of ['Better: <', 'Better: <!doctype html>', 'Better: <!doctype html>\n', 'Better: <!doctype html>\n<ht']) {
+      expect(extractAppChange(reply.slice(0, reply.indexOf('Better: ')) + cut, CURRENT), cut).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    }
+  });
+
+  it('a BARE draft cut off inside its script, then a fenced revision: the revision, never a merge', () => {
+    const cutInScript = '<!doctype html>\n<html><body>\n<script>\n  let a = 1;\n';
+    expect(extractAppChange(`${cutInScript}\nSorry, here is the full file:\n\`\`\`html\n${revision}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
+  });
+
   it('an abandoned draft is dropped however the revision begins: mid-line, or under a comment in its fence', () => {
     const draft = '```html\n<!doctype html>\n<html><body>\n<p>draft\n```';
     expect(extractAppChange(`${draft}\nBetter: ${revision}`, CURRENT)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
@@ -473,30 +486,44 @@ describe('a later revision that is cut off means the reply is cut off (verify sl
   });
 });
 
-describe('a document in quotes is a string in someone’s code, not the app', () => {
+describe('a page inside someone’s code is not the app the reply sends', () => {
   const next = CURRENT.replace('red', 'blue');
-  const SNIPPETS = [
+  /** In quotes: a string, whatever fence it sits in. */
+  const QUOTED = [
     "```js\nconst page = '<!doctype html><html><body>' + rows + '</body></html>';\n```",
     '```js\nconst page = `\n<!doctype html>\n<html><body>${rows}</body></html>`;\n```',
     '```\nreturn html`\n  <!doctype html>\n  <html><body>${rows}</body></html>\n`;\n```',
+    "const page = ['<!doctype html>', '<html><body></body></html>'].join('');",
+  ];
+  /** After other code in a fence labelled as a programming or data language. */
+  const EMBEDDED = [
     '```python\nPAGE = """\n<!doctype html>\n<html><body>{{ rows }}</body></html>\n"""\n```',
     "```bash\ncat > index.html <<'EOF'\n<!doctype html>\n<html><body>hi</body></html>\nEOF\n```",
     '```yaml\npage: |\n  <!doctype html>\n  <html><body>hi</body></html>\n```',
-    "const page = ['<!doctype html>', '<html><body></body></html>'].join('');",
+    '```java\nString page = """\n    <!doctype html>\n    <html><body>hi</body></html>\n    """;\n```',
   ];
 
-  it('a document string in a snippet explained AFTER the app never replaces the app', () => {
-    for (const snippet of SNIPPETS) {
+  it('explained AFTER the app, it never replaces the app', () => {
+    for (const snippet of [...QUOTED, ...EMBEDDED]) {
       const reply = `\`\`\`html\n${next}\n\`\`\`\nThe export button builds its page like this:\n${snippet}\n`;
       expect(extractAppChange(reply, CURRENT), snippet).toEqual({ kind: 'document', html: next, title: 'Counter' });
       expect(extractAppHtml(reply), snippet).toEqual({ html: next, title: 'Counter' });
     }
   });
 
-  it('…and alone it is "no change found" — a snippet, cut short or not, is not an app', () => {
-    for (const snippet of SNIPPETS) {
+  it('a quoted page alone is "no change found", cut short or not', () => {
+    for (const snippet of QUOTED) {
       expect(extractAppChange(`Like this:\n${snippet}`, CURRENT), snippet).toMatchObject({ kind: 'miss', reason: 'none' });
       expect(extractAppChange(`Like this:\n${snippet.slice(0, snippet.indexOf('</body>'))}`, CURRENT), snippet).toMatchObject({ kind: 'miss', reason: 'none' });
+    }
+  });
+
+  it('a page that is the reply’s ONLY document is the app, wherever it sits — a heredoc that writes index.html', () => {
+    const reply = `Run this:\n\`\`\`bash\ncat > index.html <<'EOF'\n${next}\nEOF\n\`\`\``;
+    expect(extractAppChange(reply, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    // …and prose that happens to end like a heredoc or a block scalar hides nothing.
+    for (const intro of ['Shift left with 1 << n', 'The page: |', 'Result:>']) {
+      expect(extractAppChange(`${intro}\n${next}`, CURRENT), intro).toEqual({ kind: 'document', html: next, title: 'Counter' });
     }
   });
 
@@ -606,6 +633,9 @@ describe('text inside a document is not structure', () => {
     const pages = [
       CURRENT.replace('<body>', '<body>\n<p>Every page ends with </html>, remember.</p>'),
       CURRENT.replace('<body>', '<body>\n<p>The closing tag "</html>" ends the page.</p>'),
+      CURRENT.replace('<body>', '<body>\n<ul>\n<li></html> closes the page, always last</li>\n</ul>'),
+      CURRENT.replace('<body>', '<body>\n<pre><html></html></pre>\nTitle\n=======\n<p>x</p>'),
+      CURRENT.replace('</body>\n</html>', 'Thanks for playing!</html>'),
       CURRENT.replace('</body>', "<script>\n  w.document.write('<html><head><script src=\"x.js\"></script></head><body>' + n + '</body></html>');\n</script>\n</body>"),
       CURRENT.replace('</body>', '<pre><html><body></body></html></pre>\n</body>'),
     ];
@@ -631,6 +661,16 @@ describe('text inside a document is not structure', () => {
   it('a page without the optional <html> start tag is a page', () => {
     const next = CURRENT.replace('red', 'blue').replace('<html>', '');
     expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    const bodyOnly = '<!DOCTYPE html>\n<div id="app"><button>add</button></div>\n<script>let n = 0;</script>\n</html>';
+    expect(extractAppChange(`\`\`\`html\n${bodyOnly}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: bodyOnly, title: 'your app' });
+  });
+
+  it('cut in the text that follows an inner </html> on its line, a fenced reply is cut-off — not the page so far', () => {
+    const page = CURRENT.replace('<body>', '<body>\n<ul>\n<li></html> closes the page, always last</li>\n</ul>');
+    const reply = `\`\`\`html\n${page}\n\`\`\``;
+    for (let cut = reply.indexOf('closes') + 1; cut < reply.lastIndexOf('</html>') + 7; cut += 1) {
+      expect(extractAppChange(reply.slice(0, cut), CURRENT), reply.slice(cut - 20, cut)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    }
   });
 
   it('a fenced example in a script’s prompt template, a textarea or a comment never becomes the document — fenced page or bare', () => {

@@ -16,8 +16,9 @@
 // - BETWEEN two units (after block 1 of 2, after a draft and before its revision): the pinned
 //   extractor tests have documents followed by prose, and single blocks. Such a prefix answers
 //   what its complete units mean, and this test pins that it answers NOTHING ELSE;
-// - exactly AT an inner `</html>` that a document's own markup holds (`<pre><html></html>…`):
-//   a document that ends in `</html>` is a document. One character further it is a miss.
+// - exactly AT an inner `</html>` of a document's own (`<pre><html></html>…`, "ends with
+//   </html>"): a document that ends in `</html>` is a document. There a prefix answers that
+//   document or a miss — and one character further, a miss.
 // Only the turn's stop reason can tell such a cut from a finished reply.
 import { describe, expect, it } from 'vitest';
 
@@ -49,8 +50,6 @@ const TALKS_ABOUT = REVISION.replace(
   '<body>',
   '<body>\n<p>Every page ends with </html>, remember.</p>\n<p>The tag "</html>" ends it.</p>\n<script>\n  w.document.write(\'<script src="x.js"></script></body></html>\');\n</script>',
 );
-/** Where the script's string ends its page: `</body></html>` in markup, before the quote that makes it text. */
-const TALKS_ABOUT_WHOLE_AT = TALKS_ABOUT.indexOf("</body></html>'") + '</body></html>'.length;
 /** A page that shows markup in a <pre>, unescaped: its own text holds an inner `</html>`. */
 const SHOWS_MARKUP = REVISION.replace('<body>', '<body>\n<pre><html><body></body></html></pre>');
 
@@ -100,7 +99,7 @@ interface Unit {
   means: AppChange;
   /** The edit this unit asks for (an edit block). */
   edit?: EditOp;
-  /** Lengths at which the unit's text so far is itself a whole document (an inner `</html>`). */
+  /** Lengths at which the unit's text so far ends in an inner `</html>`: there it may be answered as it stands. */
   wholeAt?: number[];
 }
 /**
@@ -121,7 +120,9 @@ interface Row {
 
 const titleOf = (html: string): string => /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? 'your app';
 
-function documentUnit(html: string, wholeAt: number[] = []): Unit {
+function documentUnit(html: string): Unit {
+  const wholeAt: number[] = [];
+  for (let at = html.indexOf('</html>'); at !== -1 && at + 7 < html.length; at = html.indexOf('</html>', at + 1)) wholeAt.push(at + 7);
   return { text: html, means: { kind: 'document', html, title: titleOf(html) }, wholeAt };
 }
 
@@ -178,10 +179,10 @@ const ROWS: Row[] = [
   { name: 'a fenced draft, then a revision under a two-line doctype', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(LEGACY), '\n```\n'] },
   {
     name: 'a fenced draft, then a revision whose markup holds an inner </html>',
-    pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(SHOWS_MARKUP, [SHOWS_MARKUP.indexOf('</html>') + 7]), '\n```\n'],
+    pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(SHOWS_MARKUP), '\n```\n'],
   },
-  { name: 'a fenced draft, then a revision that talks about its closing tag', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(TALKS_ABOUT, [TALKS_ABOUT_WHOLE_AT]), '\n```\n'] },
-  { name: 'an unfenced draft, then an unfenced revision that talks about its closing tag', pieces: [documentUnit(DRAFT), '\nBetter:\n', documentUnit(TALKS_ABOUT, [TALKS_ABOUT_WHOLE_AT]), '\nDone.'] },
+  { name: 'a fenced draft, then a revision that talks about its closing tag', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(TALKS_ABOUT), '\n```\n'] },
+  { name: 'an unfenced draft, then an unfenced revision that talks about its closing tag', pieces: [documentUnit(DRAFT), '\nBetter:\n', documentUnit(TALKS_ABOUT), '\nDone.'] },
   { name: 'a document in a wrapper’s tags', pieces: ['<answer>\n', documentUnit(REVISION), '\n', { mention: '</answer>' }, '\n'] },
   { name: 'a fenced draft, then a revision in a PLAIN fence', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n```\n', documentUnit(REVISION), '\n```\n'] },
   { name: 'an unfenced draft, then an unfenced revision', pieces: ['First try:\n', documentUnit(DRAFT), '\nBetter:\n', documentUnit(REVISION), '\nDone.'] },
@@ -252,9 +253,9 @@ describe('every prefix of a valid reply answers its complete units or a named mi
         /** At least one character of a unit that has not finished is in the prefix. */
         const insideNext = next !== undefined && cut > next.start;
         const where = `cut at ${cut} of ${reply.length}, after ${JSON.stringify(reply.slice(Math.max(0, cut - 30), cut))}`;
-        /** The cut is exactly at an inner `</html>` of the open unit: the text so far is a whole document. */
+        /** The cut is exactly at an inner `</html>` of the open unit: the text so far may be answered as a document. */
         const whole = next?.wholeAt?.includes(cut - next.start) === true ? documentUnit(next.text.slice(0, cut - next.start)).means : undefined;
-        const meant = whole ?? (complete > 0 && !insideNext ? units[complete - 1]!.means : undefined);
+        const meant = complete > 0 && !insideNext ? units[complete - 1]!.means : undefined;
         /** The prefix ends inside, or right after, prose that spells a document's opening. */
         const onMention = mentions.some((mention) => cut > mention.start && cut <= mention.end);
 
@@ -265,12 +266,13 @@ describe('every prefix of a valid reply answers its complete units or a named mi
           if (!onMention) expect(complete, `a finished reply answered a miss (${got.reason}) — ${where}`).toBeLessThan(units.length);
         } else {
           expect(insideNext && whole === undefined, `a change (${got.kind}) while a later unit was open — ${where}`).toBe(false);
-          expect(got, where).toEqual(meant);
+          expect(got, where).toEqual(whole ?? meant);
         }
 
         // The same holds for the two readers the change is built from.
         const html = extractAppHtml(prefix)?.html;
-        if (html !== undefined) expect(html, `extractAppHtml — ${where}`).toBe(meant?.kind === 'document' ? meant.html : null);
+        const document = whole ?? meant;
+        if (html !== undefined) expect(html, `extractAppHtml — ${where}`).toBe(document?.kind === 'document' ? document.html : null);
 
         const parsed = parseEditBlocks(prefix);
         if (parsed.incomplete) {
