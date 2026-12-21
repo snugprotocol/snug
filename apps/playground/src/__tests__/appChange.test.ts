@@ -382,11 +382,22 @@ describe('a mention of the doctype is not a document (verify slice 2 second pass
     }
   });
 
-  it('a doctype is a document’s start when markup follows it — or when the reply ENDS on it: that is a document starting', () => {
-    expect(extractAppChange('Sure:\n<!doctype html>', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-    expect(extractAppChange('Sure:\n<!doctype html>\n<html><head>', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-    expect(extractAppChange('Sure:\n<!doctype ht', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-    expect(extractAppChange('Sure: <!doctype html>\n', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  it('a reply that ENDS on a doctype: on a line of its own it is a document starting — cut off', () => {
+    for (const reply of ['Sure:\n<!doctype html>', 'Sure:\n<!doctype html>\n', 'Sure:\n  <!doctype ht', '```html\n<!doctype html>\n\n']) {
+      expect(extractAppChange(reply, CURRENT), reply).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    }
+  });
+
+  it('…at the end of a sentence it is a mention — "no change found" — unless a complete change came before it', () => {
+    for (const reply of ['Your file should start with <!doctype html>', 'Add this as line one: <!doctype html>\n', 'Compare with a <']) {
+      expect(extractAppChange(reply, CURRENT), reply).toMatchObject({ kind: 'miss', reason: 'none' });
+    }
+    // After a complete document the same ending may be its revision starting: the earlier
+    // document is not answered in its place.
+    for (const ending of ['Better: <!doctype html>', 'Better: <!doctype html>\n', 'Better: <!doct', 'Better: <']) {
+      expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\`\n${ending}`, CURRENT), ending).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(`${next}\n${ending}`), ending).toBeUndefined();
+    }
   });
 
   it('the closing tag in trailing prose is not the document’s end', () => {

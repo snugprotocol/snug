@@ -383,7 +383,8 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //     Their labels say one thing: a fence that names another language (```js) holds that
 //     language's code, and a document only when the document is what it starts with.
 //   - THE END OF THE REPLY is a token too. A reply that ends inside a block or a document —
-//     or on the opening of one (`<`, `<<<<<<< SEAR`, `<!doctype html>`) — was cut there.
+//     or on the opening of one (`<<<<<<< SEAR`, `<!doctype html>`, a `<` on its own line; in
+//     the middle of a sentence, once a complete unit came before it) — was cut there.
 //
 // So "looks like the start of a change but is not a complete one" has ONE outcome: `fault`,
 // with no edits and no documents. A draft followed by a revision that never finishes is a
@@ -563,6 +564,15 @@ export function scanReply(reply: string): ReplyScan {
     return fresh && text.slice(0, at).trim() === '';
   };
 
+  /**
+   * Whether a reply that ENDS on the opening of a document at `at` — a doctype with nothing
+   * after it, a partial one, a lone `<` — was cut there. On a line of its own it is a document
+   * starting. In the middle of a sentence it is what a mention looks like too ("start the file
+   * with <!doctype html>"), so it counts only when a complete unit came before it: the reply
+   * may have been starting its revision, and the earlier unit must not be answered instead.
+   */
+  const endsOnOpening = (text: string, at: number): boolean => text.slice(0, at).trim() === '' || edits.length > 0 || documents.length > 0;
+
   /** A ``` right after `</html>` on its line closes the fence there (models often do). */
   const afterHtmlClose = (text: string, at: number): number => {
     if (!FENCE_TAIL.test(text.slice(at))) return at;
@@ -584,11 +594,11 @@ export function scanReply(reply: string): ReplyScan {
     }
     // A doctype is a document's start when markup follows its declaration and it is not quoted
     // (`'<!doctype…'`, "(<!doctype html> …)", a `code span`). Followed by prose it is a mention;
-    // followed by nothing, the reply ended on a document that was starting.
+    // followed by nothing, the reply ended on it (`endsOnOpening`).
     if (matchAt(DOCTYPE, text, lt) !== undefined && mayStartDocument(text, lt, freshFence)) {
       const declaration = matchAt(DOCTYPE_DECLARATION, text, lt);
       const next = declaration === undefined ? (terminated ? 'text' : 'end') : after(lineStart + lt + declaration.length);
-      if (next === 'end') fail('unclosed-document', line);
+      if (next === 'end' && endsOnOpening(text, lt)) fail('unclosed-document', line);
       if (next === 'markup' && declaration !== undefined) {
         state = { in: 'document', line, start: lineStart + lt, html: { at: 'markup' } };
         growing = false;
@@ -751,7 +761,8 @@ export function scanReply(reply: string): ReplyScan {
       const lineStart = reply.lastIndexOf('\n', lt) + 1;
       const lineEnd = reply.indexOf('\n', lt);
       const text = reply.slice(lineStart, lineEnd === -1 ? reply.length : lineEnd);
-      if (mayStartDocument(text, lt - lineStart, tailFresh)) fail('unclosed-document', lineOf(reply, lt));
+      const at = lt - lineStart;
+      if (mayStartDocument(text, at, tailFresh) && endsOnOpening(text, at)) fail('unclosed-document', lineOf(reply, lt));
     }
     if (edits.length > 0 && strayDivider !== undefined) fail('stray-marker', strayDivider);
   }
