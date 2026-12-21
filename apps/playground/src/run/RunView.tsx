@@ -5,7 +5,7 @@
 //
 // This module is the heavy chunk (runner + sql.js driver) — it loads lazily.
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactElement } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 
@@ -100,6 +100,30 @@ type HtmlState = { phase: 'loading' } | { phase: 'ready'; html: string } | { pha
 type RailTab = 'chat' | 'inspector' | 'docs' | 'versions';
 
 /**
+ * The frame feed plus the one fact no frame can carry: the app frame that owed the replies is GONE.
+ * A think's `inFlight` only falls on the reply the host posts, and a destroyed host posts nothing
+ * (`packages/runner/src/host.ts` `post()`), so a frame remounted mid-think would leave the count
+ * above zero for the rest of the view's life — the pulse stuck on, and every later "swap when the
+ * app is idle" waiting on a reply nobody will send (TASK-20261221-proven-updates AC6). The count is
+ * the LIVE frame's: it ends with it.
+ */
+type FrameFeedAction = Parameters<typeof inspectorReduce>[1] | 'frame-gone';
+
+function frameFeedReduce(state: InspectorState, action: FrameFeedAction): InspectorState {
+  if (action === 'frame-gone') return state.inFlight === 0 ? state : { ...state, inFlight: 0 };
+  return inspectorReduce(state, action);
+}
+
+/**
+ * Lives exactly as long as the app frame it is rendered beside (same key, same branch), whatever
+ * ends that frame — a swap, a revert, a reload, a provider switch, the html being re-read.
+ */
+function FrameLifetime({ onGone }: { onGone: () => void }): null {
+  useEffect(() => onGone, [onGone]);
+  return null;
+}
+
+/**
  * Tab chrome (AC12): a decorative glyph plus the ORIGINAL label as the accessible
  * name. `aria-label` is what a screen reader announces and what tests query by;
  * `title` is only the hover tooltip — a title alone is not an accessible name.
@@ -188,7 +212,8 @@ export default function RunView(): ReactElement {
 
   const [htmlState, setHtmlState] = useState<HtmlState>({ phase: 'loading' });
   const [reveal, dispatchReveal] = useReducer(revealReduce, initialRevealState as RevealState);
-  const [inspector, dispatchFrame] = useReducer(inspectorReduce, initialInspectorState as InspectorState);
+  const [inspector, dispatchFrame] = useReducer(frameFeedReduce, initialInspectorState as InspectorState);
+  const onFrameGone = useCallback((): void => dispatchFrame('frame-gone'), []);
   const [exhausted, setExhausted] = useState(false);
   const [navigatedAway, setNavigatedAway] = useState(false);
   const [frameEpoch, setFrameEpoch] = useState(0);
@@ -715,11 +740,44 @@ export default function RunView(): ReactElement {
       cancelled = true;
     };
   }, [id, libraryRevision, versionChange, mountedHtml]);
-  /** Take what the file holds now: re-read the code and remount the frame on it. */
+  /** The user clicked the offered reload; it is taken when the app is idle (below). */
+  const [reloadArmed, setReloadArmed] = useState(false);
+  /**
+   * Take what the file holds now: re-read the code and remount the frame on it — ONCE. The html on
+   * screen is dropped in the same batch as the epochs, so the new key never mounts the old code
+   * first (a second boot of the version being replaced). And whatever reload was armed is this
+   * one: the frame is about to show what the file holds, so there is nothing left to reload for.
+   */
   const reloadFromFile = useCallback((): void => {
+    setReloadArmed(false);
+    setHtmlState({ phase: 'loading' });
     setContentEpoch((epoch) => epoch + 1);
     setFrameEpoch((epoch) => epoch + 1);
   }, []);
+  /**
+   * THE FILE CAN GAIN THE APP while this view says "not found": a first build written under an id
+   * that had no row (a stale link, or an app deleted elsewhere whose rail chat is still usable),
+   * or a hand-in that installs it. Nothing is on screen to protect, so this is never an offer —
+   * the same signals re-read the file, and what it now holds is mounted. A first build's install
+   * goes through no version fan-out (`agent/artifactSink.ts`), so the rail chat's turn settling is
+   * one more moment to re-read: the file is still what is followed, never the turn's reply.
+   */
+  const appMissing = htmlState.phase === 'missing' && !isUnownedId(id);
+  useEffect(() => {
+    if (!appMissing) return;
+    let cancelled = false;
+    userLibrary()
+      .getHtml(id)
+      .then((html) => {
+        if (!cancelled && html !== undefined) reloadFromFile();
+      })
+      .catch(() => {
+        /* still not there; the next signal reads again */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, appMissing, libraryRevision, versionChange, chat.busy, reloadFromFile]);
   /**
    * The user's own change swaps the moment no THINK is in flight: a frame remounted mid-think
    * drops the reply it was promised (the host's `post()` to a destroyed frame goes nowhere). A chat
@@ -738,13 +796,11 @@ export default function RunView(): ReactElement {
   /**
    * The OFFERED reload lands when the app is IDLE: no think in flight (as above), and no chat turn
    * still editing this app — it is about to write a version of its own. So the click ARMS it and
-   * this takes it the moment nothing is in flight.
+   * this takes it the moment nothing is in flight. (An own swap that lands first spends it.)
    */
-  const [reloadArmed, setReloadArmed] = useState(false);
   const idle = appIdle && !chat.busy;
   useEffect(() => {
     if (!reloadArmed || !idle) return;
-    setReloadArmed(false);
     reloadFromFile();
   }, [reloadArmed, idle, reloadFromFile]);
 
@@ -903,10 +959,7 @@ export default function RunView(): ReactElement {
         <VersionsPanel
           appId={id}
           refreshToken={contentEpoch}
-          onReverted={() => {
-            setContentEpoch((epoch) => epoch + 1);
-            setFrameEpoch((epoch) => epoch + 1);
-          }}
+          onReverted={reloadFromFile}
         />
       ) : (
         <>
@@ -1399,32 +1452,38 @@ export default function RunView(): ReactElement {
               <EmptyState glyph="◌" {...missingAppCopy(htmlState.reason)} action={<Link to="/" className="btn">back to your apps</Link>} />
             </div>
           ) : (
-            <SnugAppFrame
+            // Keyed as ONE unit: the lifetime marker ends exactly when this frame does, and tells
+            // the feed its in-flight thinks went with it (see `frameFeedReduce`).
+            <Fragment
               // provider is part of the identity: a BYOK provider switch must remount
               // the frame so the mount-captured transport can't go stale (Gate-5).
               key={`${id}:${mode}:${provider}:${frameEpoch}:${aiArmed ? 'ai' : 'preview'}`}
-              html={htmlState.html}
-              transport={frameRuntime.transport}
-              budgetKey={`app:${id}`}
-              {...(streaming !== undefined ? { streaming } : {})}
-              {...frameRuntime.frameProps}
-              openUrl={openUrlHandler}
-              theme={theme}
-              title={meta?.displayName ?? 'Snug app'}
-              controlsRef={controlsRef}
-              onAnnounce={onAnnounce}
-              // The live frame's app-events reach two readers: the registry (TASK-20261009 A3 —
-              // a scheduled run delivered to THIS open app reads its `schedule-result` there,
-              // keyed by the host-assigned id and stamped with THIS frame generation, ADR-0077 §6)
-              // and the suggestion consumer (P3).
-              onAppEvent={(event, data) => {
-                publishAppEvent(id, event, data, frameEpoch);
-                onAppEvent(event, data);
-              }}
-              onFrame={onFrame}
-              onBudgetExhausted={() => setExhausted(true)}
-              onNavigatedAway={() => setNavigatedAway(true)}
-            />
+            >
+              <FrameLifetime onGone={onFrameGone} />
+              <SnugAppFrame
+                html={htmlState.html}
+                transport={frameRuntime.transport}
+                budgetKey={`app:${id}`}
+                {...(streaming !== undefined ? { streaming } : {})}
+                {...frameRuntime.frameProps}
+                openUrl={openUrlHandler}
+                theme={theme}
+                title={meta?.displayName ?? 'Snug app'}
+                controlsRef={controlsRef}
+                onAnnounce={onAnnounce}
+                // The live frame's app-events reach two readers: the registry (TASK-20261009 A3 —
+                // a scheduled run delivered to THIS open app reads its `schedule-result` there,
+                // keyed by the host-assigned id and stamped with THIS frame generation, ADR-0077 §6)
+                // and the suggestion consumer (P3).
+                onAppEvent={(event, data) => {
+                  publishAppEvent(id, event, data, frameEpoch);
+                  onAppEvent(event, data);
+                }}
+                onFrame={onFrame}
+                onBudgetExhausted={() => setExhausted(true)}
+                onNavigatedAway={() => setNavigatedAway(true)}
+              />
+            </Fragment>
           )}
           {exhausted && !navigatedAway ? (
             <div className="run-overlay">

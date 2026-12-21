@@ -14,7 +14,7 @@
 //
 // The writes go through the REAL artifact sink (`createAppTargetSink`), the one every chat surface
 // owns, so the hand-off from the writer to the frame is what is tested — not either half alone.
-import { act, useEffect } from 'react';
+import { act, useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -38,12 +38,24 @@ const V1 = '<!doctype html><html><head><title>Pomodoro</title></head><body>timer
 const V2 = '<!doctype html><html><head><title>Pomodoro</title></head><body>timer v2</body></html>';
 const V3 = '<!doctype html><html><head><title>Pomodoro</title></head><body>timer v3</body></html>';
 
-/** The app frame, stood in for: what it was mounted with, how often, and its `onFrame` seam. */
-const frame: { html?: string; mounts: number; onFrame?: (direction: 'inbound' | 'outbound', frame: Frame) => void } = { mounts: 0 };
+/**
+ * The app frame, stood in for: what it was mounted with, how often, and its `onFrame` seam.
+ * `mountedWith` is the html of every mount in order — a frame mounted on the OLD code under a new
+ * key shows up there (and boots the old app once more for nothing).
+ *
+ * Like the real host, a frame that is gone says nothing more: `post()` returns once the host is
+ * destroyed (`packages/runner/src/host.ts`), so the reply a think was waiting for is never observed.
+ */
+const frame: { html?: string; mounts: number; mountedWith: string[]; onFrame?: (direction: 'inbound' | 'outbound', frame: Frame) => void } = {
+  mounts: 0,
+  mountedWith: [],
+};
 
 function FakeAppFrame(props: { html: string; onFrame?: (direction: 'inbound' | 'outbound', frame: Frame) => void }): ReactElement {
   useEffect(() => {
     frame.mounts += 1;
+    frame.mountedWith.push(props.html);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- per MOUNT, like the host itself
   }, []);
   frame.html = props.html;
   if (props.onFrame !== undefined) frame.onFrame = props.onFrame;
@@ -65,15 +77,41 @@ function stillMyTurn(mine: number): void {
   if (mine !== turn) throw new Error('this test was abandoned (it timed out) — it must not touch the next test’s modules or DOM');
 }
 
-/** `chatBusy`: the rail chat reports a turn still running (the turn that is writing the version). */
+/** The rail chat's `busy`, as the test drives it: a turn still running, then settled. */
+const chatTurn: { busy: boolean; listeners: Set<() => void> } = { busy: false, listeners: new Set() };
+const subscribeChatTurn = (listener: () => void): (() => void) => {
+  chatTurn.listeners.add(listener);
+  return () => {
+    chatTurn.listeners.delete(listener);
+  };
+};
+
+async function setChatBusy(busy: boolean): Promise<void> {
+  await act(async () => {
+    chatTurn.busy = busy;
+    for (const listener of [...chatTurn.listeners]) listener();
+  });
+  await settle();
+}
+
+/**
+ * `chatBusy`: the rail chat's `busy` is the test's to drive — it starts at the value given (`true`:
+ * a turn still running, the one that is writing the version) and `setChatBusy` settles it.
+ */
 async function fresh(options: { chatBusy?: boolean } = {}): Promise<Harness> {
   const mine = turn;
   vi.resetModules();
   vi.doMock('@snugprotocol/runner', async (importOriginal) => ({ ...(await importOriginal<typeof import('@snugprotocol/runner')>()), SnugAppFrame: FakeAppFrame }));
-  if (options.chatBusy === true) {
+  chatTurn.busy = options.chatBusy === true;
+  chatTurn.listeners.clear();
+  if (options.chatBusy !== undefined) {
     vi.doMock('../agent/useBuilderChat.js', async (importOriginal) => {
       const original = await importOriginal<typeof import('../agent/useBuilderChat.js')>();
-      return { ...original, useBuilderChat: (...args: Parameters<typeof original.useBuilderChat>) => ({ ...original.useBuilderChat(...args), busy: true }) };
+      const useBuilderChat = (...args: Parameters<typeof original.useBuilderChat>): ReturnType<typeof original.useBuilderChat> => {
+        const busy = useSyncExternalStore(subscribeChatTurn, () => chatTurn.busy);
+        return { ...original.useBuilderChat(...args), busy };
+      };
+      return { ...original, useBuilderChat };
     });
   }
   Object.defineProperty(window, 'matchMedia', {
@@ -84,6 +122,7 @@ async function fresh(options: { chatBusy?: boolean } = {}): Promise<Harness> {
   sessionStorage.clear();
   frame.html = undefined;
   frame.mounts = 0;
+  frame.mountedWith = [];
   frame.onFrame = undefined;
   const helper = await import('./userdbTestHelper.js');
   stillMyTurn(mine);
@@ -142,6 +181,7 @@ async function openApp(harness: Harness, id: string): Promise<void> {
 
 const agentOffer = (): HTMLElement | null => container?.querySelector<HTMLElement>('[data-testid="agent-updated"]') ?? null;
 const readyStrip = (): HTMLElement | null => container?.querySelector<HTMLElement>('[data-testid="own-update-ready"]') ?? null;
+const frameThinking = (): boolean => container?.querySelector('[data-testid="frame-wrap"]')?.classList.contains('thinking') === true;
 const applyNow = (): HTMLButtonElement => {
   const button = container?.querySelector<HTMLButtonElement>('[data-testid="own-update-apply"]');
   if (button == null) throw new Error('no apply-now button');
@@ -165,13 +205,13 @@ async function otherThreadEdit(harness: Harness, appId: string, html: string): P
 }
 
 /** The app asked its brain something and the reply has not come back. */
-async function startThink(): Promise<void> {
-  const message = { v: 1, type: FRAME_TYPES.appMessage, requestId: 'req-1', instanceId: 'i', appId: 'a', action: 'move', payload: {}, state: {} } as unknown as Frame;
+async function startThink(requestId = 'req-1'): Promise<void> {
+  const message = { v: 1, type: FRAME_TYPES.appMessage, requestId, instanceId: 'i', appId: 'a', action: 'move', payload: {}, state: {} } as unknown as Frame;
   await act(async () => frame.onFrame!('inbound', message));
 }
 
-async function finishThink(): Promise<void> {
-  const reply = { v: 1, type: FRAME_TYPES.appResponse, requestId: 'req-1', instanceId: 'i', ok: true, streaming: false, data: {} } as unknown as Frame;
+async function finishThink(requestId = 'req-1'): Promise<void> {
+  const reply = { v: 1, type: FRAME_TYPES.appResponse, requestId, instanceId: 'i', ok: true, streaming: false, data: {} } as unknown as Frame;
   await act(async () => frame.onFrame!('outbound', reply));
   await settle();
 }
@@ -187,7 +227,7 @@ describe('the running frame follows the file, not a thread (AC6)', () => {
     await railChatEdit(harness, app.appId, V2);
 
     expect(frame.html).toBe(V2);
-    expect(frame.mounts, 'the frame remounted on the new code').toBeGreaterThan(mounts);
+    expect(frame.mounts, 'the frame remounted on the new code — once').toBe(mounts + 1);
     expect(agentOffer(), 'the user’s own edit is not "your agent updated this app"').toBeNull();
     expect(readyStrip(), 'nothing waits: the app was idle').toBeNull();
   });
@@ -201,7 +241,7 @@ describe('the running frame follows the file, not a thread (AC6)', () => {
     await otherThreadEdit(harness, app.appId, V2);
 
     expect(frame.html).toBe(V2);
-    expect(frame.mounts).toBeGreaterThan(mounts);
+    expect(frame.mounts).toBe(mounts + 1);
     expect(agentOffer()).toBeNull();
 
     // And again — the view keeps following, it did not take one change and stop.
@@ -242,7 +282,7 @@ describe('the running frame follows the file, not a thread (AC6)', () => {
     await finishThink();
 
     expect(frame.html).toBe(V2);
-    expect(frame.mounts).toBeGreaterThan(mounts);
+    expect(frame.mounts).toBe(mounts + 1);
     expect(readyStrip()).toBeNull();
   });
 
@@ -270,7 +310,7 @@ describe('the running frame follows the file, not a thread (AC6)', () => {
     await railChatEdit(harness, app.appId, V2);
 
     expect(frame.html).toBe(V2);
-    expect(frame.mounts).toBeGreaterThan(mounts);
+    expect(frame.mounts).toBe(mounts + 1);
     expect(readyStrip()).toBeNull();
   });
 
@@ -328,6 +368,166 @@ describe('the running frame follows the file, not a thread (AC6)', () => {
     await settle();
 
     expect(readyStrip()).not.toBeNull();
+    expect(agentOffer()).toBeNull();
+  });
+
+  // ---- verify slice 4, finding 1 (blocking): the think count belongs to the frame that owes the reply ----
+
+  it('a think the OLD frame took with it gates nothing: after "apply now" mid-think, the next own edit swaps on its own', async () => {
+    const harness = await fresh();
+    const app = harness.db.installApp({ displayName: 'Pomodoro', html: V1 });
+    await openApp(harness, app.appId);
+    await startThink();
+    await railChatEdit(harness, app.appId, V2);
+    await act(async () => applyNow().click());
+    await settle();
+    expect(frame.html).toBe(V2);
+    expect(frameThinking(), 'the frame that was thinking is gone, and its reply with it — nothing is thinking now').toBe(false);
+    const mounts = frame.mounts;
+
+    // The old frame's reply never comes (a destroyed host posts nothing). The new frame is idle.
+    await railChatEdit(harness, app.appId, V3);
+
+    expect(readyStrip(), 'no think is in flight on the frame on screen: nothing to wait for').toBeNull();
+    expect(frame.html).toBe(V3);
+    expect(frame.mounts).toBe(mounts + 1);
+  });
+
+  it('a think on the NEW frame still holds the swap, and its reply releases it — the count is the live frame’s, both ways', async () => {
+    const harness = await fresh();
+    const app = harness.db.installApp({ displayName: 'Pomodoro', html: V1 });
+    await openApp(harness, app.appId);
+    await startThink('req-1');
+    await railChatEdit(harness, app.appId, V2);
+    await act(async () => applyNow().click());
+    await settle();
+    expect(frame.html).toBe(V2);
+
+    await startThink('req-2');
+    expect(frameThinking()).toBe(true);
+    await railChatEdit(harness, app.appId, V3);
+    expect(frame.html, 'the new frame is mid-think: its reply is still owed').toBe(V2);
+    expect(readyStrip()?.textContent).toContain('update ready');
+
+    await finishThink('req-2');
+
+    expect(frame.html, 'one think started on this frame and one finished — the abandoned req-1 does not count').toBe(V3);
+    expect(readyStrip()).toBeNull();
+    expect(frameThinking()).toBe(false);
+  });
+
+  // ---- finding 3: one swap, one mount — never the old code under the new key ----
+
+  it('every version mounts the frame exactly once, and only ever on its own code', async () => {
+    const harness = await fresh();
+    const app = harness.db.installApp({ displayName: 'Pomodoro', html: V1 });
+    await openApp(harness, app.appId);
+    expect(frame.mountedWith).toEqual([V1]);
+
+    await railChatEdit(harness, app.appId, V2);
+    expect(frame.mountedWith, 'not V1 again under the new key and then V2').toEqual([V1, V2]);
+
+    await startThink();
+    await otherThreadEdit(harness, app.appId, V3);
+    await act(async () => applyNow().click());
+    await settle();
+    expect(frame.mountedWith).toEqual([V1, V2, V3]);
+  });
+
+  it('a revert from the versions panel is one mount too — the reverted code, never the replaced one again first', async () => {
+    const harness = await fresh();
+    const app = harness.db.installApp({ displayName: 'Pomodoro', html: V1 });
+    await openApp(harness, app.appId);
+    await railChatEdit(harness, app.appId, V2);
+    expect(frame.mountedWith).toEqual([V1, V2]);
+
+    await act(async () => container!.querySelector<HTMLButtonElement>('button[aria-label="versions"]')!.click());
+    await settle();
+    const revert = container!.querySelector<HTMLButtonElement>('button[title="make v1 the current version"]');
+    expect(revert, 'v1 is offered for revert').not.toBeNull();
+    await act(async () => revert!.click());
+    await settle();
+
+    expect(frame.html).toBe(V1);
+    expect(frame.mountedWith).toEqual([V1, V2, V1]);
+  });
+
+  // ---- finding 4: an own swap is the reload the user armed ----
+
+  it('an agent reload armed while the chat turn runs is spent by that turn’s own swap — the frame is not remounted again when the turn ends', async () => {
+    const harness = await fresh({ chatBusy: true });
+    const app = harness.db.installApp({ displayName: 'Pomodoro', html: V1 });
+    await openApp(harness, app.appId);
+    await act(async () => {
+      const meta = harness.db.saveAppVersion(app.appId, V2, 'updated by your agent');
+      harness.fanOut.onAppVersionChanged(harness.db, app.appId, meta.version, 'agent', new Date().toISOString());
+      harness.signals.bumpLibraryRevision();
+    });
+    await settle();
+    const reload = container?.querySelector<HTMLButtonElement>('[data-testid="agent-updated-reload"]');
+    expect(reload, 'the hand-in is offered').not.toBeNull();
+    await act(async () => reload!.click());
+    expect(frame.html, 'armed, not taken: the chat turn is still running').toBe(V1);
+
+    // That turn writes the user's own version on top of the hand-in: it swaps at once.
+    await railChatEdit(harness, app.appId, V3);
+    expect(frame.html).toBe(V3);
+    expect(frame.mountedWith).toEqual([V1, V3]);
+
+    await setChatBusy(false);
+
+    expect(frame.mountedWith, 'the frame already shows what the file holds — a second remount would only drop what the user did since').toEqual([V1, V3]);
+    expect(agentOffer()).toBeNull();
+  });
+
+  // ---- finding 2: the file can GAIN the app while the view says "not found" ----
+
+  it('an app the file did not hold when the view opened is mounted once the fan-out says it changed', async () => {
+    const harness = await fresh();
+    const id = crypto.randomUUID();
+    await openApp(harness, id);
+    expect(frame.mounts, 'no such app: nothing to mount').toBe(0);
+
+    await act(async () => {
+      const installed = harness.db.installApp({ appId: id, displayName: 'Pomodoro', html: V1 });
+      harness.fanOut.onAppVersionChanged(harness.db, installed.appId, 1, 'own', new Date().toISOString());
+    });
+    await settle();
+
+    expect(frame.mountedWith, 'nothing was on screen to protect, so it is not an offer — it is the app').toEqual([V1]);
+    expect(agentOffer()).toBeNull();
+    expect(readyStrip()).toBeNull();
+  });
+
+  it('…and once the host’s library signal says so (an agent hand-in that installs it)', async () => {
+    const harness = await fresh();
+    const id = crypto.randomUUID();
+    await openApp(harness, id);
+    expect(frame.mounts).toBe(0);
+
+    await act(async () => {
+      harness.db.installApp({ appId: id, displayName: 'Pomodoro', html: V1 });
+      harness.signals.bumpLibraryRevision();
+    });
+    await settle();
+
+    expect(frame.mountedWith).toEqual([V1]);
+    expect(agentOffer()).toBeNull();
+  });
+
+  it('a FIRST build from the rail chat under an id with no row reaches the frame when that turn settles', async () => {
+    const harness = await fresh({ chatBusy: false });
+    const id = crypto.randomUUID();
+    await openApp(harness, id);
+    expect(frame.mounts).toBe(0);
+
+    // The rail chat's turn: its pinned sink finds no row and INSTALLS under the id (version 1) —
+    // the sink's install branch calls no fan-out, so the turn settling is the moment to re-read.
+    await setChatBusy(true);
+    await railChatEdit(harness, id, V1);
+    await setChatBusy(false);
+
+    expect(frame.mountedWith).toEqual([V1]);
     expect(agentOffer()).toBeNull();
   });
 
