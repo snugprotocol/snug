@@ -91,7 +91,7 @@
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
 | 1 | Adapters: Models API client, capability parser, request-params function, named failures | — | opus | high | done | aafcf50 |
-| 2 | Adapters: Messages wire sends the level, carries thinking blocks, names a refusal, scrubs the key | 1 | opus | high | open | |
+| 2 | Adapters: Messages wire sends the level, carries thinking blocks, names a refusal, scrubs the key | 1 | opus | high | in-progress | |
 | 3 | Playground state: account list per key generation, level row, one effort read per send, adapter arm | 2 | opus | high | open | |
 | 4 | Playground UI: Settings, chip, app pin and builder selects offer account models and levels | 3 | sonnet | medium | open | |
 | 5 | Docs: ADR-0083, the Max/Team credits line, threat-model row, architecture, code-map, next-steps | 4 | sonnet | medium | open | |
