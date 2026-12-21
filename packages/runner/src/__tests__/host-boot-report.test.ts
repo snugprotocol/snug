@@ -12,6 +12,7 @@
 // `error` event, so every "ignored" row also asserts that no `error` event fired.
 import { FRAME_TYPES, PROTOCOL_VERSION, type Frame } from '@snugprotocol/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_BOOT_REPORTS_PER_CATEGORY, MAX_BOOT_REPORT_TEXT_CHARS, type BootReport } from '../boot-reporter.js';
 import { announceFrame, flush, messageFrame, mountHost, postFromApp, type HostContext, type MountOptions } from './harness.js';
 
 const NONCE = 'nonce-3f9c1b7e5a';
@@ -162,5 +163,229 @@ describe('a live frame (no bootReport option) treats reporter-shaped messages ex
     const flood = Array.from({ length: 500 }, (_, index) => reportMessage({ message: `boom ${index}` }));
     expect(await deliver(ctx, flood)).toEqual(SILENCE);
     expect(ctx.budget.data.get('test-budget') ?? 0).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------ the configured seat
+
+interface Seat {
+  reports: BootReport[];
+  options: MountOptions['options'];
+}
+
+function seat(nonce = NONCE): Seat {
+  const reports: BootReport[] = [];
+  return { reports, options: { bootReport: { nonce, onReport: (report: BootReport) => void reports.push(report) } } };
+}
+
+describe('a rehearsal frame (bootReport configured) hears its own reporter', () => {
+  it('delivers a matching report to onReport — normalized, and nothing else happens', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    expect(await deliver(ctx, [reportMessage({ extra: 'dropped' })])).toEqual(SILENCE);
+    expect(s.reports).toEqual([
+      { kind: 'error', message: 'Uncaught TypeError: x is undefined', line: 233, col: 14, directive: '', blocked: '' },
+    ]);
+  });
+
+  it('delivers every kind, in arrival order', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await deliver(ctx, [
+      reportMessage({ kind: 'csp', message: '', directive: 'script-src-elem', blocked: 'https://evil.example/x.js' }),
+      reportMessage({ kind: 'rejection', message: 'nope' }),
+      reportMessage({ kind: 'load', message: '' }),
+    ]);
+    expect(s.reports.map((r) => r.kind)).toEqual(['csp', 'rejection', 'load']);
+    expect(s.reports[0]).toMatchObject({ directive: 'script-src-elem', blocked: 'https://evil.example/x.js' });
+  });
+
+  it('hears reports before the document loaded and before the app announced (start-up errors come first)', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options, load: false });
+    await deliver(ctx, [reportMessage()]);
+    expect(s.reports).toHaveLength(1);
+  });
+
+  it('a report is consumed BEFORE the frame parser: a matching report that is also a snug frame is never routed', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    const instanceId = await ctx.connect();
+    const outcome = await deliver(ctx, [
+      { ...reportMessage(), ...messageFrame('req-seat-1', instanceId) },
+      { ...reportMessage(), ...announceFrame() },
+      reportMessage({ v: PROTOCOL_VERSION, type: FRAME_TYPES.appMessage, requestId: 'req-seat-2' }),
+    ]);
+    expect(outcome).toEqual(SILENCE);
+    expect(s.reports).toHaveLength(3);
+  });
+
+  it('reports never touch the parse-failure budget', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    await deliver(ctx, [reportMessage(), reportMessage({ kind: 'bogus' }), reportMessage({ nonce: 'someone-else' })]);
+    expect(ctx.budget.data.get('test-budget') ?? 0).toBe(0);
+  });
+});
+
+describe('a rehearsal frame ignores everything that is not its own report', () => {
+  it('wrong SOURCE: the right nonce from any window but the frame is ignored', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    const other = document.createElement('iframe');
+    document.body.appendChild(other);
+    let windowErrors = 0;
+    const onError = (): void => void (windowErrors += 1);
+    errorListeners.push(onError);
+    window.addEventListener('error', onError);
+    const postedBefore = ctx.posted.length;
+    try {
+      for (const source of [window, other.contentWindow, null]) {
+        const event = new MessageEvent('message', { data: reportMessage() });
+        Object.defineProperty(event, 'source', { value: source });
+        window.dispatchEvent(event);
+      }
+      await flush();
+    } finally {
+      other.remove();
+    }
+    expect(s.reports).toEqual([]);
+    expect(ctx.posted.length).toBe(postedBefore);
+    expect(windowErrors).toBe(0);
+  });
+
+  for (const row of LIVE_ROWS) {
+    it(`wrong NONCE falls through to the live path, unchanged: ${row.name}`, async () => {
+      const s = seat('the-configured-nonce');
+      const configured = await mount({ options: s.options });
+      const live = await mount();
+      // The row's message carries NONCE, which is not the configured nonce.
+      const seated = await deliver(configured, [row.message(await configured.connect())]);
+      const bare = await deliver(live, [row.message(await live.connect())]);
+      row.expected(seated);
+      expect(seated).toEqual(bare);
+      expect(s.reports).toEqual([]);
+    });
+  }
+
+  it('a nonce that is missing, not a string, or only a prefix of the configured one is ignored', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    const outcome = await deliver(ctx, [
+      { ...reportMessage(), nonce: undefined },
+      reportMessage({ nonce: 42 }),
+      reportMessage({ nonce: NONCE.slice(0, -1) }),
+      reportMessage({ nonce: `${NONCE} ` }),
+      reportMessage({ nonce: [NONCE] }),
+      reportMessage({ snugBoot: 2 }),
+      reportMessage({ snugBoot: true }),
+      'snugBoot',
+      null,
+      [reportMessage()],
+    ]);
+    expect(outcome).toEqual(SILENCE);
+    expect(s.reports).toEqual([]);
+  });
+
+  it('an EMPTY configured nonce matches nothing — the seat cannot be configured open', async () => {
+    const s = seat('');
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    expect(await deliver(ctx, [reportMessage({ nonce: '' }), reportMessage()])).toEqual(SILENCE);
+    expect(s.reports).toEqual([]);
+  });
+
+  it('a malformed report with the right nonce is dropped in silence — never delivered, never answered', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    const outcome = await deliver(ctx, [
+      reportMessage({ kind: 'announce' }),
+      reportMessage({ kind: 7 }),
+      { snugBoot: 1, nonce: NONCE },
+      reportMessage({ kind: 'bogus', v: PROTOCOL_VERSION, type: FRAME_TYPES.appMessage, requestId: 'req-seat-3' }),
+    ]);
+    expect(outcome).toEqual(SILENCE);
+    expect(s.reports).toEqual([]);
+  });
+
+  it('OVERSIZE: a megabyte of report text is clamped before the embedder sees it', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await deliver(ctx, [
+      reportMessage({ message: 'm'.repeat(1_000_000), directive: 'd'.repeat(100_000), blocked: 'b'.repeat(100_000), line: 1e300, col: -4 }),
+    ]);
+    expect(s.reports).toHaveLength(1);
+    const [report] = s.reports;
+    expect(report!.message).toHaveLength(MAX_BOOT_REPORT_TEXT_CHARS);
+    expect(report!.directive.length).toBeLessThanOrEqual(MAX_BOOT_REPORT_TEXT_CHARS);
+    expect(report!.blocked.length).toBeLessThanOrEqual(MAX_BOOT_REPORT_TEXT_CHARS);
+    expect([report!.line, report!.col]).toEqual([0, 0]);
+    expect(Object.keys(report!).sort()).toEqual(['blocked', 'col', 'directive', 'kind', 'line', 'message']);
+  });
+
+  it('FLOOD: each category is capped, and a flood of one cannot starve `load` or a blocked script', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    await ctx.connect();
+    const flood = [
+      ...Array.from({ length: 2000 }, (_, i) => reportMessage({ message: `boom ${i}` })),
+      ...Array.from({ length: 2000 }, (_, i) => reportMessage({ kind: 'csp', message: '', directive: 'img-src', blocked: `https://img.example/${i}.png` })),
+      ...Array.from({ length: 2000 }, (_, i) => reportMessage({ kind: 'rejection', message: `rejected ${i}` })),
+      reportMessage({ kind: 'csp', message: '', directive: 'script-src-elem', blocked: 'https://evil.example/x.js' }),
+      reportMessage({ kind: 'error', message: 'Script error.', line: 0, col: 0 }),
+      ...Array.from({ length: 2000 }, () => reportMessage({ kind: 'load', message: '' })),
+    ];
+    expect(await deliver(ctx, flood)).toEqual(SILENCE);
+    const count = (predicate: (report: BootReport) => boolean): number => s.reports.filter(predicate).length;
+    expect(count((r) => r.kind === 'error' && r.message !== 'Script error.')).toBe(MAX_BOOT_REPORTS_PER_CATEGORY);
+    expect(count((r) => r.kind === 'error' && r.message === 'Script error.')).toBe(1);
+    expect(count((r) => r.directive === 'img-src')).toBe(MAX_BOOT_REPORTS_PER_CATEGORY);
+    expect(count((r) => r.directive === 'script-src-elem')).toBe(1);
+    expect(count((r) => r.kind === 'rejection')).toBe(MAX_BOOT_REPORTS_PER_CATEGORY);
+    expect(count((r) => r.kind === 'load')).toBe(MAX_BOOT_REPORTS_PER_CATEGORY);
+    expect(s.reports.length).toBeLessThanOrEqual(MAX_BOOT_REPORTS_PER_CATEGORY * 6);
+    // The frame still works after the flood: the seat is not a way to wedge the host.
+    const after = await deliver(ctx, [announceFrame()]);
+    expect(after.observed).toEqual([`inbound:${FRAME_TYPES.announce}`, `outbound:${FRAME_TYPES.hostReady}`]);
+  });
+
+  it('after destroy nothing is delivered', async () => {
+    const s = seat();
+    const ctx = await mount({ options: s.options });
+    ctx.host.destroy();
+    expect(await deliver(ctx, [reportMessage()])).toEqual(SILENCE);
+    expect(s.reports).toEqual([]);
+  });
+
+  it('after a navigation cutoff nothing is delivered (F2 holds for reports too)', async () => {
+    const onNavigatedAway = vi.fn();
+    const s = seat();
+    const ctx = await mount({ options: { ...s.options, onNavigatedAway } });
+    ctx.fireLoad(); // a load nobody assigned
+    expect(onNavigatedAway).toHaveBeenCalledTimes(1);
+    expect(await deliver(ctx, [reportMessage()])).toEqual(SILENCE);
+    expect(s.reports).toEqual([]);
+  });
+
+  it('configuring the seat changes nothing else: capabilities, the ready frame and ordinary traffic are the live frame’s', async () => {
+    const s = seat();
+    const configured = await mount({ options: s.options });
+    const live = await mount();
+    const traffic = (instanceId: string): unknown[] => [
+      messageFrame('req-twin-1', instanceId),
+      { v: PROTOCOL_VERSION, type: FRAME_TYPES.appMessage, requestId: 'req-twin-2' },
+      { type: 'not-snug' },
+      announceFrame(),
+    ];
+    const seated = await deliver(configured, traffic(await configured.connect()));
+    const bare = await deliver(live, traffic(await live.connect()));
+    expect(seated).toEqual(bare);
+    expect(seated.posted.length).toBeGreaterThan(0);
+    expect(s.reports).toEqual([]);
   });
 });

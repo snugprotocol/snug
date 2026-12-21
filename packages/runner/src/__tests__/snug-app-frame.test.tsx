@@ -6,6 +6,8 @@ import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Frame, HostReadyFrame } from '@snugprotocol/protocol';
+import { BOOT_REPORTER_ATTRIBUTE, injectBootReporter, type BootReport } from '../boot-reporter.js';
+import { injectCsp } from '../csp.js';
 import type { RunnerHost } from '../host.js';
 import type { AccessHandler } from '../transport.js';
 import { SnugAppFrame, type SnugAppFrameProps } from '../react/SnugAppFrame.js';
@@ -174,6 +176,64 @@ describe('SnugAppFrame', () => {
     await act(flush);
     const bare = absent.posted.find((f) => (f as { type?: string }).type === FRAME_TYPES.hostReady) as HostReadyFrame | undefined;
     expect(bare?.capabilities.access).toBe(false);
+  });
+
+  it('forwards `bootReport` to the host it creates: a report with the nonce reaches the LATEST onReport; without the prop the same message is plain traffic (TASK-20261221-proven-updates AC1)', async () => {
+    // The explicit-forward pin: SnugAppFrame enumerates host options one by one, so a
+    // dropped `bootReport` would be SILENT — every rehearsal would answer "unverified".
+    const reportMessage = { snugBoot: 1, nonce: 'frame-nonce', kind: 'error', message: 'Uncaught Error: boom', line: 3, col: 1, directive: '', blocked: '' };
+    const first = vi.fn<(report: BootReport) => void>();
+    const latest = vi.fn<(report: BootReport) => void>();
+    const rehearsal = await render({ bootReport: { nonce: 'frame-nonce', onReport: first } });
+    const quiet = { posted: rehearsal.posted.length, observed: rehearsal.observed.length };
+    postFromApp(rehearsal.iframe, reportMessage);
+    await act(flush);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first.mock.calls[0]![0]).toEqual({ kind: 'error', message: 'Uncaught Error: boom', line: 3, col: 1, directive: '', blocked: '' });
+
+    // Callbacks dispatch to the latest props (like onAnnounce); the nonce is mount-captured.
+    const hostBefore = rehearsal.controls.current;
+    await rehearsal.rerender({ bootReport: { nonce: 'a-later-nonce', onReport: latest } });
+    expect(rehearsal.controls.current).toBe(hostBefore);
+    postFromApp(rehearsal.iframe, reportMessage);
+    postFromApp(rehearsal.iframe, { ...reportMessage, nonce: 'a-later-nonce' });
+    await act(flush);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(latest).toHaveBeenCalledTimes(1);
+    // A report is consumed: nothing is posted back and `onFrame` never sees it.
+    expect(rehearsal.posted.length).toBe(quiet.posted);
+    expect(rehearsal.observed.length).toBe(quiet.observed);
+
+    // Twin: a live frame (no prop) gives the same message to nobody.
+    const live = await render();
+    const liveQuiet = { posted: live.posted.length, observed: live.observed.length };
+    postFromApp(live.iframe, reportMessage);
+    await act(flush);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(latest).toHaveBeenCalledTimes(1);
+    expect(live.posted.length).toBe(liveQuiet.posted);
+    expect(live.observed.length).toBe(liveQuiet.observed);
+  });
+
+  it('a rehearsal frame is the live frame: same sandbox literal, srcDoc = injectCsp(html) with the policy meta first and the reporter second (C2)', async () => {
+    const candidate = injectBootReporter(APP_HTML, 'frame-nonce');
+    const rehearsal = await render({ html: candidate, bootReport: { nonce: 'frame-nonce', onReport: () => undefined } });
+    expect(rehearsal.iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(rehearsal.iframe.getAttributeNames().sort()).toEqual(['sandbox', 'srcdoc', 'title']);
+    expect(rehearsal.iframe.srcdoc).toBe(injectCsp(candidate));
+    const doc = new DOMParser().parseFromString(rehearsal.iframe.srcdoc, 'text/html');
+    expect(doc.head.children[0]!.matches('meta[http-equiv="Content-Security-Policy" i]')).toBe(true);
+    expect(doc.head.children[1]!.matches(`script[${BOOT_REPORTER_ATTRIBUTE}]`)).toBe(true);
+    expect(doc.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]')).toHaveLength(1);
+
+    // The frame never injects a reporter on its own — configuring the seat adds no script,
+    // and a live frame's document is exactly what injectCsp makes of the app html.
+    const seatOnly = await render({ bootReport: { nonce: 'frame-nonce', onReport: () => undefined } });
+    const live = await render();
+    expect(seatOnly.iframe.srcdoc).toBe(injectCsp(APP_HTML));
+    expect(live.iframe.srcdoc).toBe(injectCsp(APP_HTML));
+    expect(live.iframe.srcdoc).not.toContain(BOOT_REPORTER_ATTRIBUTE);
+    expect(live.iframe.getAttributeNames().sort()).toEqual(['sandbox', 'srcdoc', 'title']);
   });
 
   it('is StrictMode-safe: double-mounted effects leave exactly ONE live host', async () => {
