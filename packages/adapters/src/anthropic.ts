@@ -122,28 +122,77 @@ function parseToolInput(json: string): Record<string, unknown> {
 const ANTHROPIC_KEY_SHAPE = /sk-ant-[A-Za-z0-9_-]{8,}/g;
 
 /**
+ * The shortest run of the key's own characters read as an echo of it: short enough that the
+ * visible ends of a masked echo are seen (`sk-ant-` alone is seven), long enough that the
+ * provider's ordinary words — `x-api-key` among them — never are.
+ */
+const KEY_FRAGMENT_MIN = 6;
+
+/** `\uXXXX`, `&#NN;` / `&#xHH;` and `%HH` — the spellings an echo can hide a character behind. */
+const ESCAPED_CHARACTER = /\\+u([0-9a-fA-F]{4})|&#x([0-9a-fA-F]{1,6});?|&#([0-9]{1,7});?|%([0-9a-fA-F]{2})/g;
+/** Layers of escaping undone before giving up: an escape of an escape of an escape, and one more. */
+const SPELL_OUT_ROUNDS = 4;
+
+function spellOut(match: string, unicode?: string, hex?: string, decimal?: string, percent?: string): string {
+  const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(unicode ?? hex ?? percent ?? '', 16);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+}
+
+/**
+ * The text as written, then with its escapes spelled out, round after round. For DETECTION
+ * only (scrub on both sides of a step that decodes — lesson 2026-08-20): nothing built here is
+ * ever forwarded, so a wrong decoding can only withhold a message, never write one.
+ */
+function spelledOutViews(text: string): string[] {
+  const views = [text];
+  let last = text;
+  for (let round = 0; round < SPELL_OUT_ROUNDS; round += 1) {
+    const next = last.replace(ESCAPED_CHARACTER, spellOut);
+    if (next === last) break;
+    views.push(next);
+    last = next;
+  }
+  return views;
+}
+
+/**
  * The ONE path every provider-originated string takes before it can reach a failure result
- * (plan §3, AC6): the caller extracts the JSON `error.message` first (lesson L206 — a
- * `\u`-escaped echo survives a scrub over the raw text), then the exact key — as sent and
- * trimmed — is replaced, then any key-shaped token, then `redactThenCap` (the JWT backstop and
- * the cap). Used for HTTP error bodies, the in-stream `error` event and a thrown fetch's text.
+ * (plan §3, AC6) — an HTTP error body's `error.message`, the in-stream `error` event and a
+ * thrown fetch's text. In order, and all of it BEFORE the cap (`redactThenCap`, the one home
+ * of redact-then-cap — its JWT backstop included):
+ * 1. the whole key — as sent and trimmed — is replaced in place;
+ * 2. if any run of `KEY_FRAGMENT_MIN` of the key's characters is still there, as written or
+ *    behind escapes, NOTHING is forwarded: that is a partial, masked or re-encoded echo, and
+ *    how much more of the key the rest of the text holds cannot be known (a mask's last four
+ *    characters match nothing);
+ * 3. a key-shaped token the adapter never saw is replaced.
  */
 function keyScrubber(apiKey: string): (text: string) => string {
-  const secrets = [...new Set([apiKey, apiKey.trim()])].filter((secret) => secret !== '');
-  const redact = (text: string): string =>
-    secrets.reduce((acc, secret) => acc.split(secret).join('***'), text).replace(ANTHROPIC_KEY_SHAPE, '***');
+  const key = apiKey.trim();
+  const secrets = [...new Set([apiKey, key])].filter((secret) => secret !== '');
+  const fragments = new Set<string>();
+  for (let at = 0; at + KEY_FRAGMENT_MIN <= key.length; at += 1) fragments.add(key.slice(at, at + KEY_FRAGMENT_MIN));
+  const holdsPartOfKey = (text: string): boolean => {
+    for (const fragment of fragments) if (text.includes(fragment)) return true;
+    return false;
+  };
+  const redact = (text: string): string => {
+    const whole = secrets.reduce((acc, secret) => acc.split(secret).join('***'), text);
+    if (spelledOutViews(whole).some(holdsPartOfKey)) return '';
+    return whole.replace(ANTHROPIC_KEY_SHAPE, '***');
+  };
   return (text) => redactThenCap(text, redact);
 }
 
 /**
- * The provider's own words from an error body: `error.message` when the body is JSON that has
- * one; nothing from JSON of any other shape (its other fields were never decoded, so an escaped
- * echo there could not be scrubbed); the raw text when the body is not JSON at all.
+ * The provider's own words from an error body: ONLY the decoded string `error.message` of a
+ * JSON object. Every other body — text, HTML, a JSON string or array, several records, bytes
+ * that are not text, nothing at all — forwards nothing, because nothing in it was decoded: an
+ * echo of the key written with escapes or entities would pass any scrub over the raw text
+ * (lesson L206; verify slice 2, finding 1). The status still names the failure.
  */
 function errorBodyText(body: string): string {
-  const record = tryParseJsonRecord(body);
-  if (record === null) return body;
-  const message = asRecord(record.error)?.message;
+  const message = asRecord(tryParseJsonRecord(body)?.error)?.message;
   return typeof message === 'string' ? message : '';
 }
 
@@ -240,9 +289,20 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
       } catch (err) {
         if (isAbortError(err) || signal?.aborted === true) return cancelledResult();
         // A transport's own text can carry the key (an invalid-header error quotes the value).
-        return { ...networkErrorResult(err), ...(err instanceof Error ? { message: scrub(err.message) } : {}) };
+        // Text that held part of it is withheld whole, and the result reads as any other network failure.
+        const failure = networkErrorResult(undefined);
+        return err instanceof Error ? { ...failure, message: scrub(err.message) || failure.message } : failure;
       }
-      if (!response.ok) return httpErrorResult(response.status, scrub(errorBodyText(await safeText(response))));
+      if (!response.ok) {
+        // 401/403 are about the credential itself, and a masked echo of it (`sk-ant-…wxyz`)
+        // is beyond any value scrub — so the body is never read and no provider text is
+        // forwarded at all (the ChatGPT-plan rule, `preStreamError`; the models list does the same).
+        if (response.status === 401 || response.status === 403) {
+          discard(response);
+          return httpErrorResult(response.status);
+        }
+        return httpErrorResult(response.status, scrub(errorBodyText(await safeText(response))));
+      }
 
       let text = '';
       const toolCalls: ToolCall[] = [];
@@ -305,7 +365,7 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
             return {
               ok: false,
               code: ERROR_CODES.HOST_ERROR,
-              message: typeof message === 'string' ? scrub(message) : 'provider stream error',
+              message: (typeof message === 'string' ? scrub(message) : '') || 'provider stream error',
               retryable: true,
               ...(text !== '' ? { partialText: text } : {}),
             };
@@ -363,6 +423,11 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** Free the connection of a response whose body is deliberately not read; never throws. */
+function discard(response: Response): void {
+  response.body?.cancel().catch(() => undefined);
 }
 
 async function safeText(response: Response): Promise<string> {
