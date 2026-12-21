@@ -158,6 +158,64 @@ describe('composeAppRuntime — the seams RunView used to compose inline', () =>
     expect(runtime.transport).toBe(probe);
   });
 
+  // TASK-20261221-claude-key-models, slice 3 fix 1 (ADR-0078 §8 as amended 2026-10-24, "every
+  // unattended path"): the app's own code thinks through this transport, and a turn nobody chose
+  // must say so — or it carries the level a person picked for the turns they wait on.
+  it('the hidden frame’s transport is built UNATTENDED: nobody is watching a turn in a frame nobody sees', () => {
+    composeAppRuntime({ appId: 'app-1', mode: 'chatgpt', provider: 'openai', driver: db.driver, attended: false });
+    expect(transportSpy).toHaveBeenCalledTimes(1);
+    expect(transportSpy).toHaveBeenCalledWith('chatgpt', 'openai', { appId: 'app-1', unattended: true });
+  });
+
+  it('the visible frame sends through its own transport — and, for exactly the window of a run the user did not start, through an UNATTENDED sibling with the same seams', async () => {
+    const onLlmEvent = (): void => {};
+    const onTurnStart = (): void => {};
+    const own = { send: vi.fn<AgentTransport['send']>(async () => ({ ok: true, text: '"own"' })) };
+    const away = { send: vi.fn<AgentTransport['send']>(async () => ({ ok: true, text: '"away"' })) };
+    transportSpy.mockReturnValueOnce(own).mockReturnValueOnce(away);
+    const runtime = composeAppRuntime({ appId: 'app-1', mode: 'byok', provider: 'anthropic', onLlmEvent, onTurnStart, driver: db.driver, attended: true, generation: 3 });
+    // The open app streams: the options must arrive whole inside the window too.
+    const sendOptions = { signal: new AbortController().signal, onDelta: (): void => {} };
+
+    expect(await runtime.transport.send('{"n":1}', sendOptions)).toEqual({ ok: true, text: '"own"' });
+    // A frame that never hosts such a run never builds the sibling.
+    expect(transportSpy).toHaveBeenCalledTimes(1);
+
+    for (const posture of ['schedule', 'refresh'] as const) {
+      expect(beginDelegatedRun({ appId: 'app-1', appName: 'App One', runId: `run-${posture}`, taskId: 't1', title: 'Hourly digest', generation: 3, posture }).ok).toBe(true);
+      try {
+        expect(await runtime.transport.send(`{"during":"${posture}"}`, sendOptions)).toEqual({ ok: true, text: '"away"' });
+        // …and the run still counts its think (ADR-0077 §4) — the count wraps whichever transport sent.
+        expect(delegatedRunFor('app-1')!.calls).toEqual({ ai: 1, net: 0 });
+      } finally {
+        endDelegatedRun('app-1', `run-${posture}`);
+      }
+    }
+    expect(await runtime.transport.send('{"n":2}', sendOptions)).toEqual({ ok: true, text: '"own"' });
+
+    // Built once, on first use, with the SAME seams plus the one flag.
+    expect(transportSpy).toHaveBeenCalledTimes(2);
+    expect(transportSpy).toHaveBeenNthCalledWith(1, 'byok', 'anthropic', { appId: 'app-1', onLlmEvent, onTurnStart });
+    expect(transportSpy).toHaveBeenNthCalledWith(2, 'byok', 'anthropic', { appId: 'app-1', onLlmEvent, onTurnStart, unattended: true });
+    expect(own.send.mock.calls.map(([wire]) => wire)).toEqual(['{"n":1}', '{"n":2}']);
+    expect(away.send.mock.calls.map(([wire]) => wire)).toEqual(['{"during":"schedule"}', '{"during":"refresh"}']);
+    for (const [, options] of [...own.send.mock.calls, ...away.send.mock.calls]) expect(options).toBe(sendOptions);
+  });
+
+  it('a run in flight on ANOTHER app’s frame does not touch this one: its turns stay the user’s own', async () => {
+    const own = { send: vi.fn<AgentTransport['send']>(async () => ({ ok: true, text: '"own"' })) };
+    transportSpy.mockReturnValueOnce(own);
+    const runtime = composeAppRuntime({ appId: 'app-1', mode: 'byok', provider: 'anthropic', driver: db.driver, attended: true, generation: 0 });
+    expect(beginDelegatedRun({ appId: 'app-2', appName: 'App Two', runId: 'run-2', taskId: 't2', title: 'Other', generation: 0 }).ok).toBe(true);
+    try {
+      await runtime.transport.send('{}', { signal: new AbortController().signal });
+    } finally {
+      endDelegatedRun('app-2', 'run-2');
+    }
+    expect(own.send).toHaveBeenCalledTimes(1);
+    expect(transportSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('an owned app binds a value-blind net handler to ITS OWN id (host-assigned), and the frame props carry db + net together', () => {
     const runtime = composeAppRuntime({ appId: 'app-1', mode: 'byok', provider: 'mock', driver: db.driver, attended: true, generation: 0 });
     expect(runtime.frameProps.net).toBeDefined();

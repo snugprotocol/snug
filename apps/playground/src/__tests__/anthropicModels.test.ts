@@ -13,7 +13,9 @@
 //   - FAILURE IS NAMED BY CODE with the adapter's fixed sentence (401 / 403 / anything else), never a
 //     provider word; the fallback order is this generation's last list (kept, stale) → the catalogue,
 //     marked not from the account; an all-invalid page is NOT "your account has no models"; a key the
-//     transport cannot put in a header is never sent and is named, not "unavailable";
+//     transport cannot put in a header is NEVER SENT and says so in the page's own words — its own code
+//     and fixed sentence, which no adapter code shares: Anthropic did not reject what it never saw
+//     (slice 3 fix 1, the verifier's note 9), and it is not "unavailable" either;
 //   - C1: the key is in no store snapshot, no view and no failure — even when the transport throws
 //     text that quotes it;
 //   - `resolveAnthropicModel`: explicit → the `providerModel:anthropic` row → the catalogue's default
@@ -22,7 +24,9 @@
 //   - `anthropicEffortFor`: an unattended step → nothing, always (AC7); a level the resolved model does
 //     not list → nothing; no list → nothing (nothing is known to be admitted);
 //   - `anthropicModelsReadyBounded()` waits for a fetch in flight (and the debounce before it), at most
-//     the bound, and never starts one;
+//     the bound, and never starts one; `anthropicModelsForSend()` is what a key turn awaits: an ATTENDED
+//     send with nothing asked yet for this key asks once, through the gate, and waits the same bound;
+//     an UNATTENDED one starts nothing (slice 3 fix 1, the conductor's decision on note 7);
 //   - the level row is checked at the settings boundary, both ways (set and hydrate).
 //
 // Seams: the platform is set ONCE with a switchable fake fetch behind `fetchImpl` (what the page hands
@@ -37,11 +41,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setPlatform, type PlatformBrain, type SnugPlatform } from '../platform/platform.js';
 import {
+  ANTHROPIC_KEY_UNSENDABLE,
+  ANTHROPIC_KEY_UNSENDABLE_SENTENCE,
   ANTHROPIC_MODELS_DEBOUNCE_MS,
   ANTHROPIC_MODELS_READY_BOUND_MS,
   anthropicEffortFor,
   anthropicModelInfo,
   anthropicModelView,
+  anthropicModelsForSend,
   anthropicModelsReadyBounded,
   anthropicModelsStore,
   anthropicTurnOptions,
@@ -52,6 +59,7 @@ import {
   resolveAnthropicModel,
   type AnthropicModelsState,
 } from '../state/anthropicModels.js';
+import { effortForSend } from '../state/effort.js';
 import {
   anthropicEffortStore,
   byokKeyPresenceStore,
@@ -190,17 +198,51 @@ describe('the list comes from the account, over the platform fetch', () => {
     ['a space inside it', `${FAKE_KEY.slice(0, 20)} ${FAKE_KEY.slice(20)}`],
     ['a character a header cannot carry', `${FAKE_KEY}\u2603`],
     ['a control character', `${FAKE_KEY.slice(0, 30)}\u0007${FAKE_KEY.slice(30)}`],
-  ])('a key with %s is never sent (no transport could carry it as a key), and is named as a key to check — not "unavailable"', async (_name, key) => {
+  ])('a key with %s is never sent (no transport could carry it as a key), and the page says THAT — not "Anthropic didn’t accept it", not "unavailable"', async (_name, key) => {
     seedKey(key);
     await refreshAnthropicModels();
     expect(anthropic.calls).toHaveLength(0);
     expect(state().status).toBe('failed');
+    expect(state().failure).toEqual({ code: ANTHROPIC_KEY_UNSENDABLE, message: ANTHROPIC_KEY_UNSENDABLE_SENTENCE, retryable: false });
+    // Anthropic never saw this key: none of the adapter's codes or sentences is true of it.
+    expect(state().failure?.code).not.toBe(ANTHROPIC_ERROR_CODES.KEY_REJECTED);
+    expect(Object.values(ANTHROPIC_ERROR_SENTENCES)).not.toContain(state().failure?.message);
+    // …and a surface reads it through the same seat as every other failure: the catalogue is offered, not from the account.
+    expect(view().failure).toEqual(state().failure);
+    expect(view().fromAccount).toBe(false);
+    expect(everythingHeld()).not.toContain(FAKE_KEY.slice(0, 20));
+  });
+
+  it('the page’s own failure is NOT an adapter code, and its one fixed sentence says the key was not sent — pinned by value', () => {
+    expect(ANTHROPIC_KEY_UNSENDABLE).toBe('ANTHROPIC_KEY_UNSENDABLE');
+    expect(Object.values(ANTHROPIC_ERROR_CODES) as string[]).not.toContain(ANTHROPIC_KEY_UNSENDABLE);
+    expect(Object.keys(ANTHROPIC_ERROR_SENTENCES)).not.toContain(ANTHROPIC_KEY_UNSENDABLE);
+    expect(ANTHROPIC_KEY_UNSENDABLE_SENTENCE).toBe(
+      "This API key wasn't sent to Anthropic — it has a space, a line break or another character a key can't contain. Paste it again in Settings.",
+    );
+    // It never says what did not happen: Anthropic neither accepted nor rejected anything.
+    expect(ANTHROPIC_KEY_UNSENDABLE_SENTENCE).not.toMatch(/accept|reject|allow|unavailable/i);
+  });
+
+  it('a key Anthropic DID see and refuse stays the adapter’s named result — the two are told apart by code, and a fixed key clears the page’s own', async () => {
+    seedKey(`${FAKE_KEY.slice(0, 20)} ${FAKE_KEY.slice(20)}`);
+    await refreshAnthropicModels();
+    expect(state().failure?.code).toBe(ANTHROPIC_KEY_UNSENDABLE);
+    expect(anthropic.calls).toHaveLength(0);
+    // The same characters without the space: now it IS sent, and Anthropic's answer is the one shown.
+    db.setSecret('byok:anthropic', FAKE_KEY);
+    anthropic.models = () => new Response('{}', { status: 401 });
+    await refreshAnthropicModels();
+    expect(anthropic.modelCalls()).toHaveLength(1);
     expect(state().failure).toEqual({
       code: ANTHROPIC_ERROR_CODES.KEY_REJECTED,
       message: ANTHROPIC_ERROR_SENTENCES[ANTHROPIC_ERROR_CODES.KEY_REJECTED],
       retryable: false,
     });
-    expect(everythingHeld()).not.toContain(FAKE_KEY.slice(0, 20));
+    anthropic.models = () => modelsPage(ACCOUNT_MODELS);
+    await refreshAnthropicModels();
+    expect(state().failure).toBeUndefined();
+    expect(state().status).toBe('ready');
   });
 
   it.each([
@@ -456,6 +498,10 @@ describe('the gate lives in the store: no request to Anthropic unless the key op
     if (byokKeyPresenceStore.get().anthropic) await setByokKey('anthropic', OTHER_FAKE_KEY);
     await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_DEBOUNCE_MS * 2);
     await anthropicModelsReadyBounded();
+    // A SEND is a trigger too (slice 3 fix 1) — and it passes the same gate: an attended key turn's
+    // wait, and the one effort read that takes it, ask nothing here either.
+    await anthropicModelsForSend(false);
+    await effortForSend({ mode: 'byok', provider: 'anthropic' }, undefined, false);
     expect(anthropic.calls).toHaveLength(0);
     expect(state().status).toBe('idle');
     expect(state().models).toBeUndefined();
@@ -768,6 +814,121 @@ describe('anthropicModelsReadyBounded — a send waits for a list in flight, nev
     await refreshAnthropicModels();
     await anthropicModelsReadyBounded(never);
     expect(state().status).toBe('failed');
+  });
+});
+
+describe('anthropicModelsForSend — what a key turn awaits: an attended send asks when nothing was asked yet, an unattended one never does', () => {
+  const never = (): Promise<void> => new Promise(() => undefined);
+
+  it('attended, nothing asked yet for this key: asks ONCE and resolves when the list lands', async () => {
+    seedKey();
+    await Promise.all([anthropicModelsForSend(false, never), anthropicModelsForSend(false, never), anthropicModelsForSend(false, never)]);
+    expect(anthropic.modelCalls()).toHaveLength(1);
+    expect(header(anthropic.modelCalls()[0], 'x-api-key')).toBe(FAKE_KEY);
+    expect(state().status).toBe('ready');
+    await anthropicModelsForSend(false, never);
+    expect(anthropic.modelCalls()).toHaveLength(1);
+  });
+
+  it('UNATTENDED, nothing asked yet: asks nothing and resolves at once — nobody chose this moment', async () => {
+    seedKey();
+    await anthropicModelsForSend(true, never);
+    expect(anthropic.calls).toHaveLength(0);
+    expect(state().status).toBe('idle');
+  });
+
+  it('unattended with a list already on its way: waits for it (the ceiling), and still starts none of its own', async () => {
+    const pending = deferredResponse();
+    anthropic.models = () => pending.promise;
+    seedKey();
+    void ensureAnthropicModels();
+    await settle();
+    let released = false;
+    const waited = anthropicModelsForSend(true, never).then(() => void (released = true));
+    await settle();
+    expect(released).toBe(false);
+    pending.resolve(modelsPage(ACCOUNT_MODELS));
+    await waited;
+    expect(anthropic.modelCalls()).toHaveLength(1);
+  });
+
+  it('attended, the list it asked for never answers: resolves at the bound, asked for exactly that long — and the request stays one', async () => {
+    anthropic.models = () => new Promise<Response>(() => undefined);
+    seedKey();
+    const waits: number[] = [];
+    const bound = (ms: number): Promise<void> => {
+      waits.push(ms);
+      return Promise.resolve();
+    };
+    await anthropicModelsForSend(false, bound);
+    await settle();
+    expect(waits).toEqual([ANTHROPIC_MODELS_READY_BOUND_MS]);
+    expect(anthropic.modelCalls()).toHaveLength(1);
+    expect(state().status).toBe('loading');
+    // The next send joins the fetch already out: it waits its own bound, and asks nothing more.
+    await anthropicModelsForSend(false, bound);
+    expect(waits).toEqual([ANTHROPIC_MODELS_READY_BOUND_MS, ANTHROPIC_MODELS_READY_BOUND_MS]);
+    expect(anthropic.modelCalls()).toHaveLength(1);
+  });
+
+  it('attended, the list it asked for FAILED: no second ask by a later send — a refresh or a new key asks again', async () => {
+    seedKey();
+    anthropic.models = () => new Response('{}', { status: 503 });
+    await anthropicModelsForSend(false, never);
+    expect(state().status).toBe('failed');
+    await anthropicModelsForSend(false, never);
+    await anthropicModelsForSend(false, never);
+    expect(anthropic.modelCalls()).toHaveLength(1);
+    anthropic.models = () => modelsPage(ACCOUNT_MODELS);
+    await refreshAnthropicModels();
+    expect(state().status).toBe('ready');
+    expect(anthropic.modelCalls()).toHaveLength(2);
+  });
+
+  it('attended with a list held (ready, or stale after a failed refresh): asks nothing', async () => {
+    seedKey();
+    await refreshAnthropicModels();
+    await anthropicModelsForSend(false, never);
+    anthropic.models = () => new Response('{}', { status: 500 });
+    await refreshAnthropicModels();
+    expect(state().models).toBeDefined();
+    await anthropicModelsForSend(false, never);
+    expect(anthropic.modelCalls()).toHaveLength(2);
+  });
+
+  it('attended while a saved key waits out its debounce: joins that one request instead of making a second', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await setByokKey('anthropic', FAKE_KEY);
+    let released = false;
+    const waited = anthropicModelsForSend(false).then(() => void (released = true));
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_DEBOUNCE_MS - 1);
+    expect(released).toBe(false);
+    expect(anthropic.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await waited;
+    expect(anthropic.modelCalls()).toHaveLength(1);
+    expect(state().status).toBe('ready');
+  });
+
+  it('a file swap (a reload’s hydrate) still asks nothing by itself — the FIRST ATTENDED SEND after it is what asks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    seedKey();
+    hydrateSettings(db);
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_DEBOUNCE_MS * 4);
+    expect(anthropic.calls, 'no boot egress').toHaveLength(0);
+    anthropicEffortStore.set('high');
+    expect(await effortForSend({ mode: 'byok', provider: 'anthropic' }, undefined, true), 'an unattended send starts no list and carries no level').toBeUndefined();
+    expect(anthropic.calls).toHaveLength(0);
+    expect(await effortForSend({ mode: 'byok', provider: 'anthropic' }, undefined, false), 'the stored level rides the first attended send after a reload').toBe('high');
+    expect(anthropic.modelCalls()).toHaveLength(1);
+  });
+
+  it('C1: the list a send asked for leaves the key in no snapshot, view or option', async () => {
+    seedKey();
+    await anthropicModelsForSend(false, never);
+    expect(state().status).toBe('ready');
+    expect(everythingHeld()).not.toContain(FAKE_KEY);
+    expect(Object.keys(state()).sort()).toEqual(['generation', 'models', 'status']);
   });
 });
 

@@ -7,14 +7,17 @@
 // is about to take, instead of each spelling its own mode test. Every other route (an OpenAI key, a
 // local model, WebLLM, a host brain, the demo brain) carries no level.
 //
-// ASYNC FOR ONE REASON: a key turn on Anthropic first waits, bounded, for the account's model list if
-// one is already on its way (`anthropicModelsReadyBounded`) — the level is sent only when the chosen
-// model lists it, and the adapter arm reads the model's ceiling from the same list right after this
-// returns. The wait never starts a fetch and never outlasts its bound; with nothing on its way it is
-// no wait at all. An UNATTENDED turn still takes it (for the ceiling) and then carries no level.
+// ASYNC FOR ONE REASON: a key turn on Anthropic first waits, bounded, for the account's model list
+// (`anthropicModelsForSend`) — the level is sent only when the chosen model lists it, and the adapter
+// arm reads the model's ceiling from the same list right after this returns. An ATTENDED turn that
+// finds nothing asked yet for the key asks for the list itself, once per key generation — the first
+// send after a reload must not drop a stored level because no picker happened to render — and the
+// wait never outlasts its bound: a list that fails or never answers lets the turn go without a level.
+// An UNATTENDED turn starts no list; it waits only for one already on its way (for the ceiling), and
+// then carries no level.
 
 import type { DirectMode } from '../agent/adapter.js';
-import { anthropicEffortFor, anthropicModelsReadyBounded } from './anthropicModels.js';
+import { anthropicEffortFor, anthropicModelsForSend } from './anthropicModels.js';
 import { chatgptEffortFor } from './chatgptPlan.js';
 import type { ByokProvider } from './mode.js';
 
@@ -33,7 +36,7 @@ export interface EffortRoute {
 export async function effortForSend(route: EffortRoute, model: string | undefined, unattended: boolean): Promise<string | undefined> {
   if (route.mode === 'chatgpt') return chatgptEffortFor(model, unattended);
   if (route.mode === 'byok' && route.provider === 'anthropic') {
-    await anthropicModelsReadyBounded();
+    await anthropicModelsForSend(unattended);
     return anthropicEffortFor(model, unattended);
   }
   return undefined;

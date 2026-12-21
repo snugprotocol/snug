@@ -88,9 +88,10 @@ export interface DirectTransportOptions {
   /** Injectable for tests; default reads the contract from the user DB per send. */
   getRuntimeContract?: (appId: string) => Promise<RuntimeContract | undefined>;
   /**
-   * Nobody is watching this turn (a scheduled step — TASK-20261023-siwc-chatgpt-plan, ADR-0078
-   * §8): on the ChatGPT plan it runs on the model's DEFAULT thinking level instead of the stored
-   * interactive one; on a Claude key it carries no level at all (TASK-20261221-claude-key-models,
+   * Nobody is watching this turn (a scheduled step, the hidden frame, the open frame for the window
+   * of a run the user did not start — TASK-20261023-siwc-chatgpt-plan, ADR-0078 §8): on the ChatGPT
+   * plan it runs on the model's DEFAULT thinking level instead of the stored interactive one; on a
+   * Claude key it carries no level at all and asks for no model list (TASK-20261221-claude-key-models,
    * AC7). The other arms carry no level and ignore it.
    */
   unattended?: boolean;

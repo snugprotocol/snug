@@ -4,10 +4,15 @@
 // slice — slice 2 findings 4 and 6).
 //
 // THE MATRIX: the app transport (direct, and the per-send resolution with a per-app pin), the builder,
-// the connection inferrer and the scheduled agent — each asserted TWICE: on the options the Messages
-// adapter was built with (a pass-through spy on `anthropicAdapter`) AND on the request body that left
-// the page (the platform's fetch), because `modelInfo` for another id is dropped silently by the
-// adapter — a level that reaches the options but not the wire is the bug the spy alone would miss.
+// the connection inferrer, the open app's own frame — and EVERY seat that can run with nobody there
+// (slice 3 fix 1; ADR-0078 §8 as amended 2026-10-24, "every unattended path"): the scheduled step
+// without tools through the scheduler's own transport, the scheduled agent, a scheduled *Run [app]* in
+// the HIDDEN frame through the scheduler's own runtime, and a run DELEGATED to the open app's frame
+// (ADR-0077) — each asserted TWICE: on the options the Messages adapter was built with (a pass-through
+// spy on `anthropicAdapter`) AND on the request body that left the page (the platform's fetch), because
+// `modelInfo` for another id is dropped silently by the adapter — a level that reaches the options but
+// not the wire is the bug the spy alone would miss. A CENSUS at the end reads the source: a new caller
+// of a seam that can build a model turn fails here until it is a seat of this matrix.
 //
 // Pinned, each with the mutation it catches:
 //   - an interactive turn carries the stored level as `output_config.effort`, with `thinking:
@@ -15,13 +20,19 @@
 //     ceiling; the level is read PER SEND;
 //   - the SAME resolved id is `model` and `modelInfo.id`; the arm never passes `baseUrl`; the POST goes
 //     to `https://api.anthropic.com/v1/messages` and nowhere else;
-//   - an unattended (scheduled) step carries NO level — the tool-free step's transport and the tool
-//     loop's own adapter config — yet still gets the model's ceiling (AC7);
+//   - an unattended turn carries NO level — the tool-free step's transport, the tool loop's own
+//     adapter config, the hidden frame's transport and the open frame's for the window of a run the
+//     user did not start — yet still gets the model's ceiling when the page has the list (AC7);
 //   - a failed list never blocks a turn and never moves it: the turn goes to the model the user chose,
 //     on Anthropic, with no level; a model the account no longer lists still routes (AC5);
 //   - a send while the list is loading waits (bounded) and carries the level; when the list never
 //     answers, the send goes at the bound, without a level, to the same model;
-//   - a send never asks for the list itself, and never in another mode;
+//   - THE FIRST SEND ON A PAGE THAT NEVER RENDERED A PICKER (the conductor's decision on the slice-3
+//     verifier's note 7): an ATTENDED send asks for the list itself — once per key generation, at the
+//     moment the user is sending to Anthropic anyway — waits its bound and carries the stored level and
+//     the ceiling; a list that fails or never answers still lets the turn go, without a level, and is
+//     not asked for again by the next send; an UNATTENDED send starts no list; no send in another mode
+//     or on another provider's key ever asks;
 //   - `providerContent` (a reply's opaque thinking blocks) rides only the loop that produced it: it is
 //     sent back within the tool loop, absent from the turn's result, absent from the next turn's
 //     history, and reduced to a one-line marker in the inspector (never a signature, never a key).
@@ -32,12 +43,13 @@
 //
 // RED until `state/effort.ts`, `state/anthropicModels.ts`, the Anthropic arm and the inspector's strip exist.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 import type { AdapterMessage, AgentTool, AgentTurnEvent, AnthropicAdapterOptions } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 import { buildAppRequest, type ScheduledTask } from '@snugprotocol/protocol';
+import type { AgentTransport } from '@snugprotocol/runner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@snugprotocol/adapters', async (importOriginal) => {
@@ -60,10 +72,15 @@ import { createDirectBuilder } from '../agent/builder.js';
 import { completeWithAdapter, liveInferenceAdapter } from '../agent/inferrerAdapter.js';
 import { createAppTransport, createDirectAppTransport } from '../agent/transport.js';
 import { setPlatform } from '../platform/platform.js';
+import { composeAppRuntime } from '../run/appRuntime.js';
 import { initialLlmInspectorState, llmInspectorReduce, type LlmInspectorState } from '../run/llmInspector.js';
 import { executeAppAgent } from '../schedule/appAgent.js';
-import type { AppThinkStep } from '../schedule/appThink.js';
+import { defaultAppRunDeps } from '../schedule/appRun.js';
+import { defaultTransportFor, type AppThinkStep } from '../schedule/appThink.js';
 import type { StepContext } from '../schedule/engine-types.js';
+import { beginDelegatedRun, delegatedRunFor, endDelegatedRun, type DelegatedRunPosture } from '../schedule/runPlacement.js';
+import { createScheduledConfirmGate } from '../schedule/scheduledConfirmGate.js';
+import { createScheduledTransport } from '../schedule/scheduledTransport.js';
 import {
   ANTHROPIC_MODELS_READY_BOUND_MS,
   anthropicModelsStore,
@@ -131,6 +148,8 @@ const sink: ArtifactSink = {
 const signal = (): AbortSignal => new AbortController().signal;
 const wire = (): string => buildAppRequest({ appId, instanceId: 'inst-1', requestId: 'req-1', action: 'ask', payload: { q: 'hello' } });
 
+const isModelsCall = (call: { url: string } | undefined): boolean => call !== undefined && new URL(call.url).pathname === '/v1/models';
+
 const anthropicSpy = () => vi.mocked(adapters.anthropicAdapter);
 /** The options of the n-th Messages adapter built. */
 const built = (index = 0): AnthropicAdapterOptions => {
@@ -184,6 +203,34 @@ function pinTo(model: string | undefined): void {
   setAppPin(appId, model === undefined ? undefined : { provider: 'anthropic', model });
 }
 
+/** The OPEN app's frame as `RunView` composes it: someone is there, at a frame generation. */
+const LIVE_GENERATION = 1;
+function openFrameTransport(): AgentTransport {
+  return composeAppRuntime({ appId, mode: 'byok', provider: 'anthropic', driver: db.driver, attended: true, generation: LIVE_GENERATION }).transport;
+}
+
+/**
+ * The HIDDEN frame's transport exactly as the scheduler builds it (`dispatchHidden`): the production
+ * runtime seam (`defaultAppRunDeps().runtimeFor` — `composeAppRuntime({ attended: false })` over the
+ * page stores) under the counting, capping wrapper. Every hidden run takes this one seam: a scheduled
+ * *Run [app]* with the app closed, and a fetch another app, a schedule or the chat asked for.
+ */
+function hiddenFrameTransport(): AgentTransport {
+  const runtime = defaultAppRunDeps().runtimeFor({ appId, driver: db.driver, confirmGate: createScheduledConfirmGate(), onNetCall: () => true });
+  return createScheduledTransport(runtime.transport, { onCall: () => true });
+}
+
+/** `during` runs inside the window of a run the user did not start, DELEGATED to the open app's frame (ADR-0077 §2). */
+async function whileDelegated<T>(posture: DelegatedRunPosture, during: () => Promise<T>): Promise<T> {
+  const begun = beginDelegatedRun({ appId, appName: 'Ledger', runId: 'run-7', taskId: 'task-1', title: 'morning check', generation: LIVE_GENERATION, posture });
+  if (!begun.ok) throw new Error(`the delegated run did not begin: ${begun.reason}`);
+  try {
+    return await during();
+  } finally {
+    endDelegatedRun(appId, 'run-7');
+  }
+}
+
 const SEATS: readonly Seat[] = [
   {
     name: 'the app transport (direct)',
@@ -220,11 +267,55 @@ const SEATS: readonly Seat[] = [
     },
   },
   {
+    name: 'the open app’s own frame (RunView’s runtime, the user’s own turn)',
+    attended: true,
+    send: (pin) => {
+      pinTo(pin);
+      return openFrameTransport().send(wire(), { signal: signal() });
+    },
+  },
+  {
     name: 'the scheduled step without tools (the app transport, unattended)',
     attended: false,
     send: (pin) => {
       pinTo(pin);
       return createAppTransport('byok', 'anthropic', { appId, unattended: true }).send(wire(), { signal: signal() });
+    },
+  },
+  {
+    name: 'the scheduled step without tools (the scheduler’s own transport, `defaultTransportFor`)',
+    attended: false,
+    send: (pin) => {
+      pinTo(pin);
+      const transport = defaultTransportFor(appId);
+      if (transport === undefined) throw new Error('the scheduler found no transport for the step');
+      return transport.send(wire(), { signal: signal() });
+    },
+  },
+  {
+    name: 'a scheduled Run [app] in the HIDDEN frame (the scheduler’s own runtime, `defaultAppRunDeps().runtimeFor`)',
+    attended: false,
+    send: (pin) => {
+      pinTo(pin);
+      return hiddenFrameTransport().send(wire(), { signal: signal() });
+    },
+  },
+  {
+    name: 'a scheduled run DELEGATED to the open app’s frame (ADR-0077 — a run the user did not start)',
+    attended: false,
+    send: (pin) => {
+      pinTo(pin);
+      const transport = openFrameTransport();
+      return whileDelegated('schedule', () => transport.send(wire(), { signal: signal() }));
+    },
+  },
+  {
+    name: 'a fetch another app asked for, DELEGATED to the open app’s frame (a refresh window)',
+    attended: false,
+    send: (pin) => {
+      pinTo(pin);
+      const transport = openFrameTransport();
+      return whileDelegated('refresh', () => transport.send(wire(), { signal: signal() }));
     },
   },
   {
@@ -387,15 +478,53 @@ describe.each(SEATS)('$name', (seat) => {
     expectOnlyAnthropic();
   });
 
-  it('a send never asks Anthropic for the list itself: on a page that never rendered a picker it goes at once, with today’s request', async () => {
+  it('the first send on a page that never rendered a picker: an ATTENDED send asks for the list itself, once, and carries the level and the ceiling; an UNATTENDED one asks nothing and goes at once with today’s request', async () => {
     setAnthropicEffort('high');
+    expect(anthropicModelsStore.get().status).toBe('idle');
     await seat.send();
-    expect(anthropic.modelCalls()).toHaveLength(0);
     expect(anthropic.messageCalls()).toHaveLength(1);
     const body = anthropic.body();
     expect(body.model).toBe(SONNET);
-    expect('output_config' in body).toBe(false);
-    expect('thinking' in body).toBe(false);
+    if (seat.attended) {
+      // The list was asked for BY the send, before the turn left — and to Anthropic, with the same key.
+      expect(anthropic.modelCalls()).toHaveLength(1);
+      expect(isModelsCall(anthropic.calls[0]), 'the list is asked for before the turn is sent').toBe(true);
+      expect(header(anthropic.modelCalls()[0], 'x-api-key')).toBe(FAKE_KEY);
+      expect(anthropicModelsStore.get().status).toBe('ready');
+      expect(body.output_config).toEqual({ effort: 'high' });
+      expect(body.thinking).toEqual({ type: 'adaptive' });
+      expect(body.max_tokens).toBe(64_000);
+      // …once per key generation: the next send finds the list and asks nothing.
+      await seat.send();
+      expect(anthropic.modelCalls()).toHaveLength(1);
+      expect(anthropic.body(1).output_config).toEqual({ effort: 'high' });
+    } else {
+      // Nobody chose this moment: a scheduled step adds no request of its own.
+      expect(anthropic.modelCalls()).toHaveLength(0);
+      expect(anthropicModelsStore.get().status).toBe('idle');
+      expect('output_config' in body).toBe(false);
+      expect('thinking' in body).toBe(false);
+      expect(body.max_tokens).toBe(ADAPTER_MAX_TOKENS);
+    }
+    expectOnlyAnthropic();
+  });
+
+  it('a list the send itself asked for and that FAILS still lets the turn go — the model chosen, no level — and is not asked for again by the next send', async () => {
+    anthropic.models = () => new Response('{}', { status: 500 });
+    setAnthropicEffort('high');
+    providerModelsStore.set({ anthropic: OPUS });
+    const result = await seat.send();
+    expect(result).toBeDefined();
+    expect(anthropic.messageCalls()).toHaveLength(1);
+    expect(anthropic.body().model).toBe(OPUS);
+    expect('output_config' in anthropic.body()).toBe(false);
+    expect('thinking' in anthropic.body()).toBe(false);
+    expect(anthropic.modelCalls()).toHaveLength(seat.attended ? 1 : 0);
+    expect(anthropicModelsStore.get().status).toBe(seat.attended ? 'failed' : 'idle');
+    await seat.send();
+    expect(anthropic.messageCalls()).toHaveLength(2);
+    expect(anthropic.modelCalls(), 'a failed list is retried by Settings opening or a new key — never by the next send').toHaveLength(seat.attended ? 1 : 0);
+    expect('output_config' in anthropic.body(1)).toBe(false);
     expectOnlyAnthropic();
   });
 
@@ -440,6 +569,101 @@ describe('the bounded wait — a list that never answers does not hold a turn fo
     expect(body.model).toBe(OPUS);
     expect('output_config' in body).toBe(false);
     expectOnlyAnthropic();
+  });
+});
+
+describe('the bounded wait — a list the SEND itself asked for (no picker ever rendered)', () => {
+  it.each(SEATS.filter((seat) => seat.attended))('$name: asks, waits its bound and no longer, then goes to the model chosen without a level', async (seat) => {
+    anthropic.models = () => new Promise<Response>(() => undefined);
+    setAnthropicEffort('high');
+    await settle();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sent = seat.send(OPUS);
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_MODELS_READY_BOUND_MS - 1);
+    expect(anthropic.modelCalls(), 'the send asked for the list').toHaveLength(1);
+    expect(anthropic.messageCalls(), 'nothing is sent while the list is out').toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(50);
+    vi.useRealTimers();
+    await sent;
+    expect(anthropic.messageCalls()).toHaveLength(1);
+    expect(anthropic.body().model).toBe(OPUS);
+    expect('output_config' in anthropic.body()).toBe(false);
+    expect(anthropic.modelCalls(), 'one list request, however long it takes').toHaveLength(1);
+    expectOnlyAnthropic();
+  });
+
+  it.each(SEATS.filter((seat) => !seat.attended))('$name: starts no list and waits for none — the turn goes at once', async (seat) => {
+    anthropic.models = () => new Promise<Response>(() => undefined);
+    setAnthropicEffort('high');
+    await seat.send(OPUS);
+    expect(anthropic.modelCalls()).toHaveLength(0);
+    expect(anthropic.messageCalls()).toHaveLength(1);
+    expect('output_config' in anthropic.body()).toBe(false);
+    expectOnlyAnthropic();
+  });
+});
+
+describe('a run the user did not start is unattended for exactly its window on the open app’s frame (ADR-0077 §2; AC7)', () => {
+  const effortOf = (index: number): string | undefined => (anthropic.body(index).output_config as { effort?: string } | undefined)?.effort;
+
+  it.each(['schedule', 'refresh'] as const)('ONE composed transport, a %s window: the stored level before it, none during it, the stored level again after it', async (posture) => {
+    await listReady();
+    setAnthropicEffort('max');
+    providerModelsStore.set({ anthropic: OPUS });
+    const transport = openFrameTransport();
+    await transport.send(wire(), { signal: signal() });
+    await whileDelegated(posture, async () => {
+      await transport.send(wire(), { signal: signal() });
+      await transport.send(wire(), { signal: signal() });
+      // The window is the record's: both sends were counted on the run, as before this fix.
+      expect(delegatedRunFor(appId)?.calls.ai).toBe(2);
+    });
+    expect(delegatedRunFor(appId)).toBeUndefined();
+    await transport.send(wire(), { signal: signal() });
+    expect([0, 1, 2, 3].map(effortOf)).toEqual(['max', undefined, undefined, 'max']);
+    expect([0, 1, 2, 3].map((index) => 'thinking' in anthropic.body(index))).toEqual([true, false, false, true]);
+    // The model and its ceiling are the same four times: only the level is the window's.
+    for (const index of [0, 1, 2, 3]) expect(anthropic.body(index)).toMatchObject({ model: OPUS, max_tokens: 128_000 });
+    expectOnlyAnthropic();
+  });
+
+  it('a window on ANOTHER app’s frame changes nothing here: this app’s turn is still the user’s own', async () => {
+    await listReady();
+    setAnthropicEffort('high');
+    const other = db.installApp({ displayName: 'Pantry', description: 'Pantry counts tins', html: '<html>p</html>' }).appId;
+    const transport = openFrameTransport();
+    const begun = beginDelegatedRun({ appId: other, appName: 'Pantry', runId: 'run-9', taskId: 'task-9', title: 'restock', generation: LIVE_GENERATION });
+    expect(begun.ok).toBe(true);
+    try {
+      await transport.send(wire(), { signal: signal() });
+    } finally {
+      endDelegatedRun(other, 'run-9');
+    }
+    expect(anthropic.body().output_config).toEqual({ effort: 'high' });
+  });
+
+  it('the inspector seams still see a delegated turn: `onTurnStart` and `onLlmEvent` fire inside the window as outside it', async () => {
+    await listReady();
+    const starts: number[] = [];
+    const events: AgentTurnEvent[] = [];
+    const { transport } = composeAppRuntime({
+      appId,
+      mode: 'byok',
+      provider: 'anthropic',
+      driver: db.driver,
+      attended: true,
+      generation: LIVE_GENERATION,
+      onTurnStart: () => starts.push(events.length),
+      onLlmEvent: (event) => events.push(event),
+    });
+    await transport.send(wire(), { signal: signal() });
+    const outside = events.length;
+    expect(starts).toHaveLength(1);
+    expect(outside).toBeGreaterThan(0);
+    await whileDelegated('schedule', () => transport.send(wire(), { signal: signal() }));
+    expect(starts).toHaveLength(2);
+    expect(events.length).toBe(outside * 2);
   });
 });
 
@@ -653,5 +877,66 @@ describe('C1 — the key is in a header to api.anthropic.com and nowhere a surfa
     await refreshAnthropicModels();
     expect(JSON.stringify(anthropicModelsStore.get())).not.toContain(FAKE_KEY);
     expect(anthropic.modelCalls()).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The census: every caller that can build a model turn is a seat above (slice 3 fix 1)
+// ---------------------------------------------------------------------------------------------
+
+describe('the census — a new caller of a seam that builds a model turn must become a seat of this matrix', () => {
+  const SRC = path.resolve(__dirname, '..');
+
+  function sourceFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return entry.name === '__tests__' ? [] : sourceFiles(full);
+      return /\.tsx?$/.test(entry.name) ? [full] : [];
+    });
+  }
+
+  /** The source files that CALL `name(` — comment lines and the function's own declaration are not calls. */
+  function callers(name: string): string[] {
+    const call = new RegExp(`\\b${name}\\(`);
+    return sourceFiles(SRC)
+      .filter((file) =>
+        readFileSync(file, 'utf8')
+          .split('\n')
+          .some((line) => call.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line) && !line.includes(`function ${name}(`)),
+      )
+      .map((file) => path.relative(SRC, file).split(path.sep).join('/'))
+      .sort();
+  }
+
+  it('the Messages adapter is built in ONE place — the arm every seat goes through', () => {
+    expect(callers('anthropicAdapter')).toEqual(['agent/adapter.ts']);
+  });
+
+  it('`createTurnAdapter`: the app transport, the builder, the inferrer (all read `effortForSend`) and the scheduled agent (reads no Claude level)', () => {
+    expect(callers('createTurnAdapter')).toEqual(['agent/builder.ts', 'agent/inferrerAdapter.ts', 'agent/transport.ts', 'schedule/appAgent.ts']);
+    expect(callers('effortForSend')).toEqual(['agent/builder.ts', 'agent/inferrerAdapter.ts', 'agent/transport.ts']);
+    // The scheduled agent builds its key config with no level at all — neither read is in the file.
+    const agent = readFileSync(path.join(SRC, 'schedule/appAgent.ts'), 'utf8');
+    expect(agent).not.toContain('effortForSend');
+    expect(agent).not.toContain('anthropicEffort');
+  });
+
+  it('`createAppTransport`: the frame’s runtime and the scheduler’s tool-free step — and nothing else', () => {
+    expect(callers('createAppTransport')).toEqual(['run/appRuntime.ts', 'schedule/appThink.ts']);
+    expect(callers('createDirectAppTransport')).toEqual(['agent/transport.ts']);
+    expect(callers('resolveAppTransport')).toEqual(['agent/transport.ts']);
+  });
+
+  it('`composeAppRuntime`: the visible run view (attended) and the scheduler’s hidden frame (not attended) — and nothing else', () => {
+    expect(callers('composeAppRuntime')).toEqual(['run/RunView.tsx', 'schedule/appRun.ts']);
+    const hidden = readFileSync(path.join(SRC, 'schedule/appRun.ts'), 'utf8')
+      .split('\n')
+      .filter((line) => /\bcomposeAppRuntime\(/.test(line) && !/^\s*(\/\/|\*)/.test(line));
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]).toContain('attended: false');
+  });
+
+  it('`runAgentTurn`: the seats above, and the two helpers that are handed the inferrer’s adapter (the user’s own act)', () => {
+    expect(callers('runAgentTurn')).toEqual(['agent/builder.ts', 'agent/chatRouter.ts', 'agent/runtimeContractSynthesis.ts', 'agent/transport.ts', 'schedule/appAgent.ts']);
   });
 });

@@ -10,13 +10,19 @@
 // `state/mode.ts`). The key itself is read from the file at fetch time, handed to
 // `listAnthropicModels`, and dropped with that call's frame: this module holds no key, no hash of one
 // and no text a provider sent — a failure is the adapter's CODE and its fixed sentence, looked up here
-// by code, so even an adapter that came to forward provider prose could not put it in this store.
+// by code, so even an adapter that came to forward provider prose could not put it in this store. One
+// failure is the page's own, with its own code and sentence: a key that was never sent, because no
+// transport could carry it (`ANTHROPIC_KEY_UNSENDABLE`) — Anthropic did not reject what it never saw.
 //
-// WHEN ANTHROPIC IS ASKED. Three triggers, and no other: a saved key (debounced — Settings saves per
-// keystroke), Settings opening (`refreshAnthropicModels`) and the first render of a picker that shows
-// the list (`ensureAnthropicModels`, once per generation). A boot asks nothing; a SEND asks nothing —
-// it waits, bounded, for a list already on its way (`anthropicModelsReadyBounded`) so a first send on
-// a fresh page carries the stored level and the model's ceiling instead of dropping them silently.
+// WHEN ANTHROPIC IS ASKED. Four triggers, and no other: a saved key (debounced — Settings saves per
+// keystroke), Settings opening (`refreshAnthropicModels`), the first render of a picker that shows
+// the list (`ensureAnthropicModels`, once per generation) — and an ATTENDED SEND that finds nothing
+// asked yet for this key (`anthropicModelsForSend`: the same once-per-generation ask, at the moment
+// the user is sending to Anthropic anyway), so the first send after a reload carries the stored level
+// and the model's ceiling instead of dropping them silently until some picker happens to render. A
+// BOOT ASKS NOTHING, and so does an always-mounted surface; an UNATTENDED send (a scheduled step, a
+// run nobody started) starts nothing either. Every send then waits, bounded, for a list on its way
+// (`anthropicModelsReadyBounded`) — a list that fails or never answers never holds a turn.
 // THE GATE LIVES HERE, not in the hooks (a picker calls its hooks before it knows it renders nothing):
 // no request unless the mode is `byok`, the brain is the file's own (no demo, WebLLM or host brain),
 // an Anthropic key is present and this platform shows the brain settings at all.
@@ -54,9 +60,24 @@ import { anthropicEffortStore, byokKeyPresenceStore, getByokKey, modeStore, prov
 import { createStore, useStore } from './store.js';
 import { currentBrain } from './webllm.js';
 
-/** Why the last fetch failed: the adapter's named code and its one fixed sentence — never provider text. */
+/**
+ * The page's OWN failure, beside the adapter's: the key in the file is not one a transport can carry
+ * (`KEY_SHAPE`), so it was NEVER SENT. Anthropic did not reject what it never saw, so none of the
+ * adapter's codes is true of it — a surface tells "not sent" from "rejected by Anthropic" by this
+ * code. PAGE STATE ONLY: not an adapter code, never a turn's result, never on a wire.
+ */
+export const ANTHROPIC_KEY_UNSENDABLE = 'ANTHROPIC_KEY_UNSENDABLE';
+
+/** Its one fixed sentence, pinned by value: what did not happen, why, and what to do. Shown as is. */
+export const ANTHROPIC_KEY_UNSENDABLE_SENTENCE =
+  "This API key wasn't sent to Anthropic — it has a space, a line break or another character a key can't contain. Paste it again in Settings.";
+
+/** What a list failure is named by: one of the adapter's codes (Anthropic, or the way to it, answered) or the page's own. */
+export type AnthropicModelsFailureCode = AnthropicErrorCode | typeof ANTHROPIC_KEY_UNSENDABLE;
+
+/** Why the last fetch failed: a named code and its one fixed sentence — never provider text. */
 export interface AnthropicModelsFailure {
-  code: AnthropicErrorCode;
+  code: AnthropicModelsFailureCode;
   message: string;
   retryable: boolean;
 }
@@ -85,10 +106,13 @@ export const ANTHROPIC_MODELS_READY_BOUND_MS = 3_000;
 /**
  * What an API key can be made of: visible ASCII, nothing else. A key holding a line break, a space or
  * a character outside it is one no transport can carry as a key (a real `fetch` throws on the header
- * before any request) — it is refused HERE and named as a key to check, never sent and never reported
- * as "Anthropic is unavailable".
+ * before any request) — it is refused HERE, never sent, and named as exactly that
+ * (`ANTHROPIC_KEY_UNSENDABLE`): not "Anthropic didn't accept it", not "Anthropic is unavailable".
  */
 const KEY_SHAPE = /^[\x21-\x7E]+$/;
+
+/** The key was never sent — the page's own failure, with the page's own sentence. Nothing to retry until the key changes. */
+const KEY_UNSENDABLE: AnthropicModelsFailure = { code: ANTHROPIC_KEY_UNSENDABLE, message: ANTHROPIC_KEY_UNSENDABLE_SENTENCE, retryable: false };
 
 /** The catalogue as models: ids and reviewed labels, and nothing known about what they admit. */
 const CATALOGUE: readonly AnthropicModel[] = POPULAR_MODELS.anthropic.map(({ id, label }) => ({ id, name: label, levels: [], adaptive: false }));
@@ -132,8 +156,9 @@ const failureOf = (code: AnthropicErrorCode, retryable: boolean): AnthropicModel
 });
 
 /**
- * A failed result as this store keeps it: one of the three list codes, with the sentence looked up
- * HERE by code — the result's own `message` is never read, so no text from outside can enter the store.
+ * A failed RESULT (Anthropic, or the way to it, answered) as this store keeps it: one of the three
+ * list codes, with the sentence looked up HERE by code — the result's own `message` is never read, so
+ * no text from outside can enter the store.
  */
 function namedFailure(result: Extract<AnthropicModelsResult, { ok: false }>): AnthropicModelsFailure {
   if (result.code === ANTHROPIC_ERROR_CODES.KEY_REJECTED) return failureOf(ANTHROPIC_ERROR_CODES.KEY_REJECTED, false);
@@ -152,7 +177,7 @@ async function listOnce(signal: AbortSignal): Promise<ListOutcome> {
   try {
     const key = (await getByokKey('anthropic'))?.trim();
     if (key === undefined || key === '') return { kind: 'no-key' };
-    if (!KEY_SHAPE.test(key)) return { kind: 'failed', failure: failureOf(ANTHROPIC_ERROR_CODES.KEY_REJECTED, false) };
+    if (!KEY_SHAPE.test(key)) return { kind: 'failed', failure: KEY_UNSENDABLE };
     const platformFetch = getPlatform().fetchImpl;
     const fetchImpl: FetchLike = platformFetch ?? ((input, init) => globalThis.fetch(input, init));
     const result = await listAnthropicModels({ apiKey: key, fetch: fetchImpl, signal });
@@ -258,16 +283,33 @@ export function refreshAnthropicModels(): Promise<void> {
 const realWait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * What a send awaits before it reads the model's levels and ceiling: a list already on its way (a
- * fetch out, or a saved key's debounce and the fetch behind it), or `ANTHROPIC_MODELS_READY_BOUND_MS`
- * — whichever comes first. With nothing on its way it resolves at once: a send never asks Anthropic
- * for the list, and a list that failed or never answers never holds a turn. `wait` is injectable for
- * the suites.
+ * The bounded wait for a list ALREADY on its way (a fetch out, or a saved key's debounce and the fetch
+ * behind it): it resolves when that list lands or after `ANTHROPIC_MODELS_READY_BOUND_MS`, whichever
+ * comes first, and at once when nothing is on its way. It never asks Anthropic for anything itself,
+ * and a list that failed or never answers never holds its caller. `wait` is injectable for the suites.
  */
 export function anthropicModelsReadyBounded(wait: (ms: number) => Promise<void> = realWait): Promise<void> {
   const pending = debounced?.settled.promise ?? inFlight?.promise;
   if (pending === undefined) return Promise.resolve();
   return Promise.race([pending, wait(ANTHROPIC_MODELS_READY_BOUND_MS)]);
+}
+
+/**
+ * What a key turn on Anthropic awaits before it reads the model's levels and ceiling (`state/effort.ts`).
+ *
+ * AN ATTENDED SEND IS A TRIGGER: when nothing has been asked for this key yet — a page reloaded, no
+ * picker rendered — it asks NOW, exactly as a picker's first render would (`ensureAnthropicModels`:
+ * once per generation, through the gate, joining a fetch or a debounce already out), so the stored
+ * level and the ceiling ride the first send. The request goes to Anthropic at a moment the user is
+ * sending to Anthropic anyway; a boot still asks nothing. A list that FAILED is not asked for again
+ * by the next send (Settings opening or a new key asks again) — the turn goes without a level.
+ *
+ * AN UNATTENDED SEND STARTS NOTHING: nobody chose this moment, so a scheduled step never adds a
+ * request of its own. Either kind then takes the bounded wait above, and never longer.
+ */
+export function anthropicModelsForSend(unattended: boolean, wait: (ms: number) => Promise<void> = realWait): Promise<void> {
+  if (!unattended) void ensureAnthropicModels();
+  return anthropicModelsReadyBounded(wait);
 }
 
 /**
