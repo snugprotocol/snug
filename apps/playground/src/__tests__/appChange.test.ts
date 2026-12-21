@@ -478,7 +478,10 @@ describe('a document in quotes is a string in someone’s code, not the app', ()
   const SNIPPETS = [
     "```js\nconst page = '<!doctype html><html><body>' + rows + '</body></html>';\n```",
     '```js\nconst page = `\n<!doctype html>\n<html><body>${rows}</body></html>`;\n```',
-    '```\nreturn html`\n\n  <!doctype html>\n  <html><body>${rows}</body></html>\n`;\n```',
+    '```\nreturn html`\n  <!doctype html>\n  <html><body>${rows}</body></html>\n`;\n```',
+    '```python\nPAGE = """\n<!doctype html>\n<html><body>{{ rows }}</body></html>\n"""\n```',
+    "```bash\ncat > index.html <<'EOF'\n<!doctype html>\n<html><body>hi</body></html>\nEOF\n```",
+    '```yaml\npage: |\n  <!doctype html>\n  <html><body>hi</body></html>\n```',
     "const page = ['<!doctype html>', '<html><body></body></html>'].join('');",
   ];
 
@@ -501,6 +504,8 @@ describe('a document in quotes is a string in someone’s code, not the app', ()
     for (const intro of ['Here is the new `index.html`', 'Updated `render()` and the `count` label:', 'Saved as "index.html"']) {
       expect(extractAppChange(`${intro}\n${next}\n`, CURRENT), intro).toEqual({ kind: 'document', html: next, title: 'Counter' });
     }
+    // A stray backtick at the end of a sentence does not hide the fenced document under it.
+    expect(extractAppChange(`I replaced the quotes with a backtick: \`\n\n\`\`\`html\n${next}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
   });
 });
 
@@ -597,6 +602,52 @@ describe('text inside a document is not structure', () => {
     expect(extractAppChange(`Here:\n${scripted}\n`, CURRENT)).toEqual({ kind: 'document', html: scripted, title: 'Counter' });
   });
 
+  it('a </html> the page talks about — in a sentence, in quotes, in a string its script writes — is not its end', () => {
+    const pages = [
+      CURRENT.replace('<body>', '<body>\n<p>Every page ends with </html>, remember.</p>'),
+      CURRENT.replace('<body>', '<body>\n<p>The closing tag "</html>" ends the page.</p>'),
+      CURRENT.replace('</body>', "<script>\n  w.document.write('<html><head><script src=\"x.js\"></script></head><body>' + n + '</body></html>');\n</script>\n</body>"),
+      CURRENT.replace('</body>', '<pre><html><body></body></html></pre>\n</body>'),
+    ];
+    for (const page of pages) {
+      expect(extractAppChange(`\`\`\`html\n${page}\n\`\`\``, CURRENT), page).toEqual({ kind: 'document', html: page, title: 'Counter' });
+      expect(extractAppChange(`Here:\n${page}\nDone.`, CURRENT), page).toEqual({ kind: 'document', html: page, title: 'Counter' });
+      // …and as a revision it is the reply's last word, whole.
+      const reply = `\`\`\`html\n${CURRENT.replace('Counter', 'Draft')}\n\`\`\`\nBetter:\n\`\`\`html\n${page}\n\`\`\``;
+      expect(extractAppChange(reply, CURRENT), page).toEqual({ kind: 'document', html: page, title: 'Counter' });
+    }
+  });
+
+  it('closing tags that trail the </html> — written the wrong way round, or a wrapper’s — do not refuse the page', () => {
+    const next = CURRENT.replace('red', 'blue');
+    const swapped = next.replace('</body>\n</html>', '</html>\n</body>');
+    const ended = next.replace('</body>\n</html>', '</html>');
+    expect(extractAppChange(`\`\`\`html\n${swapped}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: ended, title: 'Counter' });
+    expect(extractAppChange(`<answer>\n${next}\n</answer>`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(`<answer>\n${next}\n</answer>\n\nEnjoy.`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(`${next}\n\n<b>Note:</b> press <kbd>Enter</kbd> to add.`, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+  });
+
+  it('a page without the optional <html> start tag is a page', () => {
+    const next = CURRENT.replace('red', 'blue').replace('<html>', '');
+    expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+  });
+
+  it('a fenced example in a script’s prompt template, a textarea or a comment never becomes the document — fenced page or bare', () => {
+    const example = 'Reply like this:\n```html\n<!doctype html>\n<html><body>hi</body></html>\n```';
+    const pages = [
+      CURRENT.replace('</body>', `<script>\n  const prompt = \`\n${example}\n\`;\n</script>\n</body>`),
+      CURRENT.replace('</body>', `<textarea>\n${example}\n</textarea>\n</body>`),
+      CURRENT.replace('</body>', `<!--\n${example}\n-->\n</body>`),
+    ];
+    for (const page of pages) {
+      expect(extractAppChange(page, CURRENT), page).toEqual({ kind: 'document', html: page, title: 'Counter' });
+      expect(extractAppChange(`\`\`\`html\n${page}\n\`\`\``, CURRENT), page).toEqual({ kind: 'document', html: page, title: 'Counter' });
+    }
+    const glued = '<!doctype html><html><body><textarea>\n<!doctype html>\n<html><body>inner</body></html>\n</textarea></body></html>';
+    expect(extractAppChange(`\`\`\`html${glued}\n\`\`\``, CURRENT)).toMatchObject({ kind: 'document', html: glued });
+  });
+
   it('cut right after any of them, the reply is cut-off — never a shorter "document"', () => {
     for (const end of ['ends with </html>', '<!-- </html>', '<html><body></body></html>', 'srcdoc="<!doctype html><html></html>', '<html></html>\n```']) {
       const cut = page.slice(0, page.indexOf(end) + end.length);
@@ -609,7 +660,7 @@ describe('text inside a document is not structure', () => {
     const sample = CURRENT.replace('<body>', '<body>\n<pre><html><body></body></html></pre>');
     expect(extractAppChange(`\`\`\`html\n${sample}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: sample, title: 'Counter' });
     expect(extractAppChange(`Here:\n${sample}\nDone.`, CURRENT)).toEqual({ kind: 'document', html: sample, title: 'Counter' });
-    for (const tail of ['</html> is the last line.', 'It ends with <b></html></b>.', 'The last line is </html>']) {
+    for (const tail of ['It ends with <b></html></b>.', 'The last line is </html>', '<b>Note:</b> the sample above is not escaped.']) {
       expect(extractAppChange(`${sample}\n${tail}\n`, CURRENT), tail).toEqual({ kind: 'document', html: sample, title: 'Counter' });
     }
   });
@@ -649,10 +700,13 @@ describe('text inside a document is not structure', () => {
       '<!doctype html><html></html>'.repeat(10_000),
       `${'`a` <!doctype html> '.repeat(15_000)}\n`,
       `> ${'> '.repeat(100_000)}x`,
+      `x ${'<!doctype html><!-- '.repeat(16_000)}`,
+      `x ${'<!doctype html><html><'.repeat(14_000)}`,
+      `<!doctype html><html></html>${'</p>'.repeat(70_000)}`,
     ];
     const started = performance.now();
     for (const reply of replies) extractAppChange(reply, CURRENT);
-    // Milliseconds each; the first three took 15 to 56 SECONDS before their patterns were fixed.
+    // Milliseconds each; several took 3 to 56 SECONDS before their patterns were fixed.
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 

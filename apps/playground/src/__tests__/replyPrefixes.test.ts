@@ -44,6 +44,13 @@ const REVISION = CURRENT.replace('color: red', 'color: blue');
 const ONE_LINE_START = REVISION.replace('<!doctype html>\n', '<!doctype html>');
 /** The XHTML doctype, written over two lines as it usually is. */
 const LEGACY = REVISION.replace('<!doctype html>', '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"\n  "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">');
+/** A page that TALKS about its closing tag: in a sentence, in quotes, and in a wrongly ended script. */
+const TALKS_ABOUT = REVISION.replace(
+  '<body>',
+  '<body>\n<p>Every page ends with </html>, remember.</p>\n<p>The tag "</html>" ends it.</p>\n<script>\n  w.document.write(\'<script src="x.js"></script></body></html>\');\n</script>',
+);
+/** Where the script's string ends its page: `</body></html>` in markup, before the quote that makes it text. */
+const TALKS_ABOUT_WHOLE_AT = TALKS_ABOUT.indexOf("</body></html>'") + '</body></html>'.length;
 /** A page that shows markup in a <pre>, unescaped: its own text holds an inner `</html>`. */
 const SHOWS_MARKUP = REVISION.replace('<body>', '<body>\n<pre><html><body></body></html></pre>');
 
@@ -97,9 +104,10 @@ interface Unit {
   wholeAt?: number[];
 }
 /**
- * Prose that spells the opening of a document. A reply that ENDS inside it, or right after it,
- * ends on what may be a document starting — that prefix may answer a miss even though every
- * unit before it is complete. One character further (more prose) it is a mention again.
+ * Text after a unit that a reply may not end INSIDE: prose that spells the opening of a
+ * document (the reply may be starting one), a wrapper's closing tag (it may be the document's
+ * own). A prefix that ends in it, or right after it, may answer a miss even though every unit
+ * before it is complete. One character further it is plain text again.
  */
 interface Mention {
   mention: string;
@@ -172,6 +180,9 @@ const ROWS: Row[] = [
     name: 'a fenced draft, then a revision whose markup holds an inner </html>',
     pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(SHOWS_MARKUP, [SHOWS_MARKUP.indexOf('</html>') + 7]), '\n```\n'],
   },
+  { name: 'a fenced draft, then a revision that talks about its closing tag', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nBetter:\n```html\n', documentUnit(TALKS_ABOUT, [TALKS_ABOUT_WHOLE_AT]), '\n```\n'] },
+  { name: 'an unfenced draft, then an unfenced revision that talks about its closing tag', pieces: [documentUnit(DRAFT), '\nBetter:\n', documentUnit(TALKS_ABOUT, [TALKS_ABOUT_WHOLE_AT]), '\nDone.'] },
+  { name: 'a document in a wrapper’s tags', pieces: ['<answer>\n', documentUnit(REVISION), '\n', { mention: '</answer>' }, '\n'] },
   { name: 'a fenced draft, then a revision in a PLAIN fence', pieces: ['```html\n', documentUnit(DRAFT), '\n```\nActually, better:\n```\n', documentUnit(REVISION), '\n```\n'] },
   { name: 'an unfenced draft, then an unfenced revision', pieces: ['First try:\n', documentUnit(DRAFT), '\nBetter:\n', documentUnit(REVISION), '\nDone.'] },
   { name: 'an unfenced draft, then a fenced revision', pieces: [documentUnit(DRAFT), '\n\nRevised:\n\n```html\n', documentUnit(REVISION), '\n```'] },

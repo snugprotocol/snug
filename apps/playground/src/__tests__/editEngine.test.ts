@@ -254,7 +254,9 @@ describe('applyEdits — a tolerant level never lands inside a token (verify sli
     // …and where the file has that blank line, it lands.
     const blank = ok(applyEdits('// keep this\n\t\nfoo();\nbar();  \n', [{ oldString: ' \nfoo();\nbar();', newString: '\ninit();\nbar();' }]));
     expect(blank.levels).toEqual(['line-endings']);
-    expect(blank.html).toBe('// keep this\n\t\ninit();\nbar();  \n');
+    // The blank line it names is replaced whole, its tab with it.
+    expect(blank.html).toBe('// keep this\n\ninit();\nbar();  \n');
+    expect(ok(applyEdits('x\n   \nfoo  \nbar\n', [{ oldString: ' \nfoo\nbar', newString: 'FOO\nbar' }])).html).toBe('x\nFOO\nbar\n');
   });
 
   it('indentation: a match on the file’s very first line re-indents from that line', () => {
