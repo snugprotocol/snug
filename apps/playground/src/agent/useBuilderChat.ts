@@ -78,7 +78,7 @@ import { buildIntentTurnContext } from './intentContext.js';
 import { classifierApplies, routeChatMessage, type ChatRoute, type RoutedLane } from './chatRouter.js';
 import { HOST_CONTEXT_CAPS } from './promptBudget.js';
 import type { PendingWriteProposal } from './dataTools.js';
-import { createAppTargetSink } from './artifactSink.js';
+import { createAppTargetSink, DEMO_OVERWRITE_REFUSAL, refuseDemoOverwrite } from './artifactSink.js';
 import { needsSynthesizedContract } from './runtimeContractSynthesis.js';
 import { finalizeConnectionDeclaration } from './connectionPipeline.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
@@ -621,6 +621,24 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       }),
     [pinnedAppId, threadId, threadAppId, onInstall],
   );
+  /**
+   * THE DEMO BRAIN NEVER OVERWRITES AN APP (TASK-20261221-proven-updates AC10). The sink every
+   * direct agent below is built with refuses a demo turn's write to an app that already exists.
+   * "A demo turn" is the brain the turn ACTUALLY runs on — the builder's own per-send `onBrain`
+   * stamp, set at the send below and reset at each send — so the keyless fall-through to the demo
+   * script is guarded exactly like the demo arm. A first demo build (no app yet) is unchanged.
+   */
+  const demoTurn = useRef<{ demo: boolean; refused: boolean }>({ demo: false, refused: false });
+  const directSink = useMemo(
+    () =>
+      refuseDemoOverwrite(sink, {
+        isDemoTurn: () => demoTurn.current.demo,
+        onRefused: () => {
+          demoTurn.current.refused = true;
+        },
+      }),
+    [sink],
+  );
   const hubArtifacts = useMemo(() => createServerArtifactFetch(), []);
 
   // AL-07: the experimental webllm brain overrides the configured mode entirely
@@ -643,8 +661,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
     // The webllm/demo arms deliberately pass nothing: the brain OVERRIDES the configured
     // mode entirely (ADR-0015) and always loads its own pinned model, so threading an
     // app model there would imply a routing that cannot happen.
-    if (brain.kind === 'webllm') return createDirectBuilder({ mode: 'webllm', provider, sink, localUrl });
-    if (brain.kind === 'demo') return createDirectBuilder({ mode: 'byok', provider: 'mock', sink, localUrl });
+    if (brain.kind === 'webllm') return createDirectBuilder({ mode: 'webllm', provider, sink: directSink, localUrl });
+    if (brain.kind === 'demo') return createDirectBuilder({ mode: 'byok', provider: 'mock', sink: directSink, localUrl });
     // The platform-pinned host brain (TASK-20260905-host-kit P2 / A5): the builder runs
     // on it exactly as the apps do — the file's mode/provider/keys are not consulted.
     // `appId` still rides along so the app-attached lanes keep their per-app context.
@@ -652,7 +670,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       return createDirectBuilder({
         mode: 'host',
         provider,
-        sink,
+        sink: directSink,
         localUrl,
         ...(attachedAppId !== undefined ? { appId: attachedAppId } : {}),
       });
@@ -679,12 +697,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       : createDirectBuilder({
           mode,
           provider: byokPick?.provider ?? provider,
-          sink,
+          sink: directSink,
           ...(attachedAppId !== undefined ? { appId: attachedAppId } : {}),
           ...(pickedModel !== undefined ? { model: pickedModel } : {}),
           localUrl,
         });
-  }, [brain, mode, provider, model, localUrl, threadId, sink, attachedAppId, builderPick]);
+  }, [brain, mode, provider, model, localUrl, threadId, directSink, attachedAppId, builderPick]);
 
   // AC4: a fresh session over the same user DB re-renders the persisted thread —
   // including artifact cards (from message meta) and the durable app pin. ONCE per
@@ -862,6 +880,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       const turn: { userDbId?: number; artifact?: ArtifactEvent; installedV1: boolean; brainKind?: AdapterKind; fetched?: ChatFetchFact[] } = {
         installedV1: false,
       };
+      // AC10: nothing is known about this turn's brain until the builder stamps it.
+      demoTurn.current = { demo: false, refused: false };
       /** Subscription-mode artifact fetch+write runs detached — awaited before the turn finalizes. */
       let artifactWork: Promise<void> = Promise.resolve();
 
@@ -898,7 +918,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
          *  - it runs BEFORE the user message is persisted, so the classifier's history
          *    holds strictly prior turns — the same rule the context assembler follows;
          *  - it takes THIS turn's abort signal, so stop and unmount cancel it (F-M4a);
-         *  - it can only return a lane or `clarify`, never throw (F-M4c).
+         *  - it can only return a lane, `clarify` or `unrouted`, never throw (F-M4c).
          *
          * Scope: byok/local with a pinned app. Subscription/webllm/demo keep today's
          * path unchanged — the data tools have no server twin and webllm is tool-free
@@ -947,11 +967,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // offered, and the exchange persists like any other so it survives a reload
         // (F-M4b — the placeholder must never be left spinning).
         /**
-         * A CANCELLED turn is not a clarification (R-M3). The adapters collapse a user
-         * abort into the same `ok:false` a model failure produces, and the router maps
-         * every `ok:false` to the clarify lane — so without this check, pressing stop
-         * persisted a canned assistant reply the model never produced, which then became
-         * real history steering the next turn's classifier.
+         * A CANCELLED turn is not a clarification (R-M3), and not an unrouted build either.
+         * The adapters collapse a user abort into the same `ok:false` a model failure
+         * produces, and the router maps every `ok:false` to `unrouted` (AC9; it used to be
+         * the clarify lane) — so without this check, pressing stop would run a builder turn
+         * the user just cancelled (and once persisted a canned assistant reply the model
+         * never produced, which then became real history steering the next classifier).
          *
          * Checked before the clarify branch rather than inside the router because the
          * router is a pure classification function: whether the user is still waiting for
@@ -964,6 +985,14 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           session.abort = null;
           return;
         }
+
+        /**
+         * A CLASSIFIER ERROR RUNS UNROUTED (TASK-20261221-proven-updates AC9, amending ADR-0019's
+         * fail-closed rule): the turn takes exactly the path of a turn that had no classifier —
+         * the builder's own set, the full app context — never a canned question. Only genuine
+         * ambiguity (`clarify`, below) asks.
+         */
+        if (route?.lane === 'unrouted') route = undefined;
 
         if (route?.lane === 'clarify') {
           db.upsertThread(threadId, {
@@ -1200,6 +1229,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             // the turn so finalize persists it as row provenance below.
             onBrain: (kind) => {
               turn.brainKind = kind;
+              demoTurn.current.demo = kind === 'demo';
               patchMessage(agentId, { brainKind: kind });
             },
             // TASK-20261009 P1: the builder's set carries `schedule_propose` too — the same
@@ -1215,8 +1245,13 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         await artifactWork;
 
         if (result.ok) {
+          /**
+           * AC10: a demo turn whose write was refused says so — the script's own sign-off would
+           * claim a change that was never saved.
+           */
+          const demoRefused = demoTurn.current.refused;
           // A done event with empty/missing text must not wipe the streamed deltas.
-          const finalText = result.text !== '' ? result.text : session.streamAccum;
+          const finalText = demoRefused ? DEMO_OVERWRITE_REFUSAL : result.text !== '' ? result.text : session.streamAccum;
           // D9: validate BEFORE any UI effect. A malformed claimed directive is
           // dropped with a visible note, never partially rendered and never persisted.
           const scan = finalText !== '' ? scanForRenderDirective(finalText) : null;
@@ -1345,7 +1380,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
 
           patchMessage(agentId, (m) => ({
             streaming: false,
-            displayText: result.text !== '' ? result.text : m.displayText,
+            displayText: demoRefused ? finalText : result.text !== '' ? result.text : m.displayText,
             ...(directive !== undefined ? { directive } : {}),
             ...(connectionCard !== undefined ? { connection: connectionCard } : {}),
             ...(authChoice !== undefined ? { authChoice } : {}),
