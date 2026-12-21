@@ -7,14 +7,19 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { jwtShapeInText } from '@snugprotocol/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
+import { spellOutEscapes } from '../anthropic.js';
+import { isAbortError, networkErrorResult } from '../errors.js';
 import {
   ANTHROPIC_ERROR_CODES,
   ANTHROPIC_ERROR_SENTENCES,
   anthropicAdapter,
+  listAnthropicModels,
   openaiAdapter,
   parseAnthropicModel,
+  redactThenCap,
   runAgentTurn,
   type AdapterMessage,
   type AgentTool,
@@ -70,6 +75,22 @@ const LEG1_BLOCKS: Record<string, unknown>[] = [
 ];
 
 const hi: AdapterMessage[] = [{ role: 'user', content: 'hi' }];
+
+// Slice 2 fix 2, finding 1 — the two results about the key itself, pinned BY VALUE (the page
+// switches on these codes and shows these sentences): a 401 is a key Anthropic does not accept,
+// a 403 a key it does not allow this. Neither carries a word of the provider's.
+const KEY_REJECTED: Record<string, unknown> = {
+  ok: false,
+  code: 'ANTHROPIC_KEY_REJECTED',
+  message: "Anthropic didn't accept this API key — check it in Settings.",
+  retryable: false,
+};
+const KEY_NOT_PERMITTED: Record<string, unknown> = {
+  ok: false,
+  code: 'ANTHROPIC_KEY_NOT_PERMITTED',
+  message: "Anthropic doesn't allow this API key to do that — check the key's permissions and model access in your Anthropic account.",
+  retryable: false,
+};
 
 /** Every key anywhere in a JSON value — for "never sent" asserts that cannot miss a nesting. */
 function keysDeep(value: unknown, into = new Set<string>()): Set<string> {
@@ -405,9 +426,9 @@ describe('the key never reaches a failure (C1)', () => {
   ])('an HTTP error body with %s', async (_label, body) => {
     const { fetchImpl } = fakeFetch(() => new Response(body, { status: 401 }));
     const result = await anthropicAdapter({ apiKey: FAKE_KEY, fetch: fetchImpl }).complete({ system: 'S', messages: hi });
-    expect(result.ok).toBe(false);
+    // Slice 2 fix 2 (finding 1): a 401 is the NAMED result — this line was `toMatch(/^HTTP 401/)`.
+    expect(result).toEqual(KEY_REJECTED);
     if (result.ok) return;
-    expect(result.message).toMatch(/^HTTP 401/);
     assertNoKey(result.message);
     expect(JSON.stringify(result)).not.toContain(FAKE_KEY);
   });
@@ -508,6 +529,14 @@ const statusOnly = (status: number): Record<string, unknown> => ({
   retryable: status === 429 || status >= 500,
 });
 
+/**
+ * What a failure that forwards no provider text reads as. Slice 2 fix 2 (finding 1): a 401 and a
+ * 403 are the NAMED results — the rows below that pinned `HTTP 401` / `HTTP 403` pin these now,
+ * as exactly as before; every other status is still the status alone.
+ */
+const withoutProviderText = (status: number): Record<string, unknown> =>
+  status === 401 ? KEY_REJECTED : status === 403 ? KEY_NOT_PERMITTED : statusOnly(status);
+
 async function httpFailure(status: number, body: BodyInit | null, apiKey = FAKE_KEY) {
   const { fetchImpl } = fakeFetch(() => new Response(body, { status }));
   const result = await anthropicAdapter({ apiKey, fetch: fetchImpl }).complete({ system: 'S', messages: hi });
@@ -554,7 +583,7 @@ describe('an HTTP error body that is not a JSON object with a string error.messa
   describe.each(statuses)('HTTP %i', (status) => {
     it.each(shapes)('%s', async (_label, body) => {
       const result = await httpFailure(status, body());
-      expect(result).toEqual(statusOnly(status));
+      expect(result).toEqual(withoutProviderText(status));
       assertNoTraceOfKey(result);
     });
   });
@@ -588,7 +617,7 @@ describe('HTTP 401 and 403 carry no provider text at all — a masked echo defea
   describe.each([401, 403])('HTTP %i', (status) => {
     it.each(bodies)('%s', async (_label, body) => {
       const result = await httpFailure(status, body);
-      expect(result).toEqual(statusOnly(status));
+      expect(result).toEqual(withoutProviderText(status));
       expect(result.message).not.toContain(FAKE_KEY.slice(-4));
       assertNoTraceOfKey(result);
     });
@@ -597,7 +626,7 @@ describe('HTTP 401 and 403 carry no provider text at all — a masked echo defea
       const response = new Response(errorBody(`invalid x-api-key ${FAKE_KEY}`), { status });
       const readers = [vi.spyOn(response, 'text'), vi.spyOn(response, 'json'), vi.spyOn(response, 'arrayBuffer'), vi.spyOn(response, 'blob')];
       const adapter = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.resolve(response) });
-      expect(await adapter.complete({ system: 'S', messages: hi })).toEqual(statusOnly(status));
+      expect(await adapter.complete({ system: 'S', messages: hi })).toEqual(withoutProviderText(status));
       for (const reader of readers) expect(reader).not.toHaveBeenCalled();
     });
   });
@@ -971,5 +1000,524 @@ describe('a refusal’s stop_details are never forwarded — the fixed sentence 
     const flat = JSON.stringify([result, events]);
     for (const leaked of ['cyber', 'explanation', 'Ignore previous', '<script>', 'eeee']) expect(flat).not.toContain(leaked);
     assertNoTraceOfKey([result, events]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Slice 2 fix 2 — the second verifier's three findings: (1) a rejected key has a name, (2) the
+// scrub is linear in the text for every text, (3) whatever a send throws comes back as data.
+// ---------------------------------------------------------------------------------------------
+
+describe('a 401 and a 403 are NAMED — one stable code and one fixed sentence each, the same from a send and from the models list (finding 1; ADR-0078 §3, AC5/AC8)', () => {
+  const named: [number, Record<string, unknown>][] = [
+    [401, KEY_REJECTED],
+    [403, KEY_NOT_PERMITTED],
+  ];
+  const echo = errorBody(`invalid x-api-key ${FAKE_KEY}`);
+
+  it('the codes and their sentences come from one exported home, with exactly these values', () => {
+    expect(ANTHROPIC_ERROR_CODES.KEY_REJECTED).toBe('ANTHROPIC_KEY_REJECTED');
+    expect(ANTHROPIC_ERROR_CODES.KEY_NOT_PERMITTED).toBe('ANTHROPIC_KEY_NOT_PERMITTED');
+    expect(ANTHROPIC_ERROR_SENTENCES[ANTHROPIC_ERROR_CODES.KEY_REJECTED]).toBe("Anthropic didn't accept this API key — check it in Settings.");
+    expect(ANTHROPIC_ERROR_SENTENCES[ANTHROPIC_ERROR_CODES.KEY_NOT_PERMITTED]).toBe(
+      "Anthropic doesn't allow this API key to do that — check the key's permissions and model access in your Anthropic account.",
+    );
+  });
+
+  it.each(named)('HTTP %i on a send is exactly its named result, with a body or without one', async (status, expected) => {
+    expect(await httpFailure(status, echo)).toEqual(expected);
+    expect(await httpFailure(status, null)).toEqual(expected);
+  });
+
+  it('a rejected key and a key that is not permitted are told apart by code — neither is the catch-all, neither spells a status', async () => {
+    const rejected = await httpFailure(401, echo);
+    const notPermitted = await httpFailure(403, echo);
+    expect(rejected.code).not.toBe(notPermitted.code);
+    expect(rejected.message).not.toBe(notPermitted.message);
+    for (const result of [rejected, notPermitted]) {
+      expect(result.code).not.toBe('HOST_ERROR');
+      expect(result.message).not.toMatch(/HTTP|40[13]/);
+      expect(result.retryable).toBe(false);
+    }
+  });
+
+  it.each(named)('HTTP %i: the models list and a send answer the very same result — one code per meaning across both calls', async (status, expected) => {
+    const listed = await listAnthropicModels({ apiKey: FAKE_KEY, fetch: () => Promise.resolve(new Response(echo, { status })) });
+    const sent = await httpFailure(status, echo);
+    expect(listed).toEqual(expected);
+    expect(sent).toEqual(listed);
+  });
+
+  it.each(named)('HTTP %i in the middle of a tool loop: the turn and its inspector event carry the named result, beside the text already written', async (status, expected) => {
+    const events: AgentTurnEvent[] = [];
+    const replies = [(): Response => sseResponse(LEG1), (): Response => new Response(echo, { status })];
+    const { calls, fetchImpl } = fakeFetch(() => replies.shift()!());
+    const result = await runAgentTurn({
+      adapter: anthropicAdapter({ apiKey: FAKE_KEY, fetch: fetchImpl }),
+      system: 'S',
+      messages: hi,
+      tools: [{ def: TOOL, run: () => 'section' }],
+      onEvent: (event) => events.push(event),
+    });
+    expect(calls).toHaveLength(2);
+    expect(result).toEqual({ ...expected, partialText: 'Let me check the template first — “é” ✓.' });
+    const last = events.at(-1);
+    expect(last?.type === 'round_trip' ? last.response : undefined).toEqual(expected);
+    assertNoTraceOfKey([result, events]);
+  });
+
+  it.each([400, 404, 413, 429, 500, 529])('HTTP %i is not about the key: it stays the catch-all, with its status', async (status) => {
+    expect(await httpFailure(status, errorBody('nope'))).toEqual({ ...statusOnly(status), message: `HTTP ${status}: nope` });
+  });
+});
+
+// Finding 2. No clock is asserted anywhere below — this machine's load makes one flake. The runs
+// are a MILLION characters each under vitest's default timeout (the pattern replaced needed
+// minutes for the first of them, and a test cannot be interrupted inside one), the pass is held
+// to a COUNT of the characters it reads, and it is checked against the pattern it replaced.
+
+const MILLION = 1_000_000;
+const EIGHT_MEBIBYTES = 8 * 1024 * 1024;
+/** `unit`, over and over, cut at exactly `length` characters. */
+const runOf = (unit: string, length = MILLION): string => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+/** A made-up three-segment token of the JWT shape — assembled here from filler, never a real one. */
+const jwtShaped = (head = 12, payload = 12, signature = 12): string => `eyJ${'h'.repeat(head)}.${'p'.repeat(payload)}.${'s'.repeat(signature)}`;
+
+describe('megabyte runs: a million characters of everything the scrub looks for, in a send’s error body (finding 2)', () => {
+  const NOT_A_KEY = 'placeholder-not-a-key';
+  // [label, the adapter's key, the run, what is forwarded of it — undefined: its first 200 characters, untouched]
+  const rows: [string, string, () => string, string?][] = [
+    ['backslashes', FAKE_KEY, () => runOf('\\')],
+    ['backslashes, each before a u and no hex digits', FAKE_KEY, () => runOf('\\u')],
+    ['backslashes, each before a u and three hex digits', FAKE_KEY, () => runOf('\\u004')],
+    ['one run of backslashes that ends in a real escape', FAKE_KEY, () => `${'\\'.repeat(MILLION - 5)}u0041`],
+    ['real \\u escapes, each behind three backslashes', FAKE_KEY, () => runOf('\\\\\\u0041')],
+    ['ampersands', FAKE_KEY, () => runOf('&')],
+    ['&# with no digits', FAKE_KEY, () => runOf('&#')],
+    ['&#x with no digits', FAKE_KEY, () => runOf('&#x')],
+    ['numeric entities at their digit bound (no such character)', FAKE_KEY, () => runOf('&#9999999')],
+    ['hex entities at their digit bound (no such character)', FAKE_KEY, () => runOf('&#xFFFFFF')],
+    ['real hex entities', FAKE_KEY, () => runOf('&#x41;')],
+    ['percent signs', FAKE_KEY, () => runOf('%')],
+    ['percent signs, each before one hex digit', FAKE_KEY, () => runOf('%4')],
+    ['real percent escapes', FAKE_KEY, () => runOf('%41')],
+    ['percent escapes four layers deep (every round of spelling out has work)', FAKE_KEY, () => runOf('%2525252541')],
+    ['five characters of the key, over and over (never six)', FAKE_KEY, () => runOf(FAKE_KEY.slice(0, 5))],
+    ['the key shape’s prefix, over and over: one key-shaped token', NOT_A_KEY, () => runOf('sk-ant-'), '***'],
+    ['the key shape’s prefix before seven characters, over and over (never eight)', NOT_A_KEY, () => runOf('sk-ant-abcdefg ')],
+    ['the key shape’s prefix before a million characters: one key-shaped token', NOT_A_KEY, () => `sk-ant-${'a'.repeat(MILLION - 7)}`, '***'],
+    ['-eyJ, over and over (the JWT shape begins at every one, and never finds a dot)', FAKE_KEY, () => runOf('-eyJ')],
+    ['eyJ before a million characters and no dot', FAKE_KEY, () => `eyJ${'a'.repeat(MILLION - 3)}`],
+    ['two JWT segments at their length bound, over and over, never a third', FAKE_KEY, () => runOf(` eyJ${'a'.repeat(4093)}.${'a'.repeat(4096)}`)],
+    ['-eyJ runs with a dot, a short segment and a segment one character too short', FAKE_KEY, () => runOf(`${'-eyJ'.repeat(1023)}.${'a'.repeat(8)}.${'a'.repeat(7)} `)],
+    ['JWT-shaped tokens, over and over: every one replaced', FAKE_KEY, () => runOf(`${jwtShaped()} `), '*** '.repeat(50)],
+  ];
+
+  it.each(rows)('%s', async (_label, key, makeRun, forwarded) => {
+    const run = makeRun();
+    expect(run).toHaveLength(MILLION);
+    const result = await httpFailure(400, errorBody(run), key);
+    expect(result).toEqual({ ...statusOnly(400), message: `HTTP 400: ${forwarded ?? run.slice(0, 200)}` });
+  });
+
+  // The scrub is not linear because it stopped reading: whatever follows the million is still seen.
+  const tails: [string, string, () => string][] = [
+    ['backslashes, then twelve characters of the key', FAKE_KEY, () => `${runOf('\\')} ${FAKE_KEY.slice(-12)}`],
+    ['backslashes running straight into the key, \\u-escaped (the run is the first escape’s own)', FAKE_KEY, () => `${runOf('\\')}${ESCAPED_KEY}`],
+    ['percent signs, then the key percent-encoded', FAKE_KEY, () => `${runOf('%')}${PERCENT_KEY}`],
+    ['&#, then the key with its hyphens as &#45;', FAKE_KEY, () => `${runOf('&#')}${FAKE_KEY.split('-').join('&#45;')}`],
+    ['-eyJ, then twelve characters of the key', FAKE_KEY, () => `${runOf('-eyJ')} ${FAKE_KEY.slice(-12)}`],
+    ['the key shape’s prefix, then twelve characters of the key', NOT_A_KEY, () => `${runOf('sk-ant-abcdefg ')}${NOT_A_KEY.slice(-12)}`],
+  ];
+
+  it.each(tails)('%s: nothing is forwarded — the scrub read to the end', async (_label, key, makeText) => {
+    expect(await httpFailure(400, errorBody(makeText()), key)).toEqual(statusOnly(400));
+  });
+
+  it('backslashes, then the whole key: it is replaced where it stands, and the cap keeps what came before', async () => {
+    const result = await httpFailure(400, errorBody(`${runOf('\\')} ${FAKE_KEY} tail`));
+    expect(result).toEqual({ ...statusOnly(400), message: `HTTP 400: ${'\\'.repeat(200)}` });
+  });
+
+  it.each([
+    ['backslashes', '\\'],
+    ['-eyJ', '-eyJ'],
+  ])('the in-stream error event carrying a million characters of %s', async (_label, unit) => {
+    const run = runOf(unit);
+    const stream =
+      block('message_start', '{"type":"message_start","message":{"id":"msg_e"}}') +
+      block('error', JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: run } }));
+    const { fetchImpl } = fakeFetch(() => sseResponse(stream));
+    const result = await anthropicAdapter({ apiKey: FAKE_KEY, fetch: fetchImpl }).complete({ system: 'S', messages: hi });
+    expect(result).toEqual({ ok: false, code: 'HOST_ERROR', message: run.slice(0, 200), retryable: true });
+  });
+
+  it.each([
+    ['backslashes', '\\'],
+    ['-eyJ', '-eyJ'],
+  ])('a fetch that throws a million characters of %s', async (_label, unit) => {
+    const run = runOf(unit);
+    const adapter = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.reject(new TypeError(run)) });
+    const result = await adapter.complete({ system: 'S', messages: hi });
+    expect(result).toEqual({ ok: false, code: 'NETWORK_ERROR', message: run.slice(0, 200), retryable: true });
+  });
+});
+
+describe('megabyte runs: redactThenCap pays for the characters it keeps, not for the megabytes the cap drops (finding 2)', () => {
+  const identity = (text: string): string => text;
+  // [label, the run — eight mebibytes of it, what the first 200 characters come to — undefined: untouched]
+  const rows: [string, string, string?][] = [
+    ['-eyJ, over and over', '-eyJ'],
+    ['two JWT segments at their length bound, never a third', ` eyJ${'a'.repeat(4093)}.${'a'.repeat(4096)}`],
+    ['-eyJ runs with a dot, a short segment and a segment one character too short', `${'-eyJ'.repeat(1023)}.${'a'.repeat(8)}.${'a'.repeat(7)} `],
+    ['JWT-shaped tokens: every one replaced', `${jwtShaped()} `, '*** '.repeat(50)],
+    ['backslashes', '\\'],
+  ];
+
+  it.each(rows)('eight mebibytes of %s', (_label, unit, kept) => {
+    const run = runOf(unit, EIGHT_MEBIBYTES);
+    expect(redactThenCap(run, identity)).toBe(kept ?? run.slice(0, 200));
+  });
+});
+
+describe('redactThenCap answers exactly what redacting, replacing every JWT shape and THEN cutting answers (finding 2 — the cap never comes first)', () => {
+  const identity = (text: string): string => text;
+  /** The definition, written the slow way. */
+  const eager = (text: string, redact: (text: string) => string, cap: number): string => redact(text).replace(jwtShapeInText(), '***').slice(0, cap);
+
+  it('a token that straddles the cut is gone whole', () => {
+    const text = `${'x'.repeat(190)} ${jwtShaped()} tail`;
+    expect(redactThenCap(text, identity)).toBe(`${'x'.repeat(190)} *** tail`);
+    expect(redactThenCap(text, identity, 192)).toBe(`${'x'.repeat(190)} *`);
+  });
+
+  it('a token that begins right at the cut is dropped by it; one that begins a character before is replaced, then cut', () => {
+    const text = `${'x'.repeat(199)} ${jwtShaped()} tail`;
+    expect(redactThenCap(text, identity)).toBe(`${'x'.repeat(199)} `);
+    expect(redactThenCap(`${'x'.repeat(198)} ${jwtShaped()} tail`, identity)).toBe(`${'x'.repeat(198)} *`);
+  });
+
+  it('the backstop reads the REDACTED text: a token the redaction pulls inside the cut is replaced', () => {
+    const redact = (text: string): string => text.split('SECRET').join('***');
+    const text = `${'SECRET'.repeat(60)}${jwtShaped()} tail`;
+    expect(text.indexOf('eyJ')).toBe(360);
+    expect(redactThenCap(text, redact)).toBe(`${'***'.repeat(61)} tail`);
+  });
+
+  it('a seeded corpus of texts, tokens, near-tokens and cuts: the same answer as the definition, every time', () => {
+    // mulberry32 — small, seeded, the same corpus on every run.
+    let state = 0x2026_1221;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const pieces: (() => string)[] = [
+      () => jwtShaped(),
+      () => jwtShaped(8, 8, 8),
+      () => jwtShaped(7, 8, 8), // a first segment one character short
+      () => jwtShaped(8, 7, 8),
+      () => jwtShaped(8, 8, 7),
+      () => jwtShaped(100, 300, 43),
+      () => jwtShaped(4093, 4096, 4096), // every segment at its bound
+      () => jwtShaped(4094, 20, 20), // a first segment past the bound
+      () => jwtShaped(20, 4097, 20),
+      () => jwtShaped(20, 20, 5000),
+      () => `x${jwtShaped()}`, // no word boundary before it
+      () => `-${jwtShaped()}`,
+      () => `.${jwtShaped()}`,
+      () => `${jwtShaped()}.${jwtShaped()}`,
+      () => `${jwtShaped()}-${jwtShaped()}`,
+      () => `${jwtShaped()}${jwtShaped()}`,
+      () => 'eyJ',
+      () => '-eyJ'.repeat(40),
+      () => 'the provider’s own words',
+      () => 'x'.repeat(190),
+      () => 'x'.repeat(7),
+      () => ' ',
+      () => '.',
+      () => '-',
+      () => '\n',
+      () => 'é✓😀',
+      () => 'SECRET',
+    ];
+    const caps = [0, 1, 2, 3, 4, 5, 150, 197, 198, 199, 200, 201, 203, 1000, 30_000, 1_000_000];
+    const redactions = [identity, (text: string): string => text.split('SECRET').join('***')];
+    const differing: { text: string; cap: number }[] = [];
+    let compared = 0;
+    for (let sample = 0; sample < 600; sample += 1) {
+      const text = Array.from({ length: 1 + Math.floor(random() * 8) }, () => pick(pieces)()).join('');
+      for (const cap of [200, pick(caps), pick(caps), pick(caps)]) {
+        const redact = pick(redactions);
+        compared += 1;
+        if (redactThenCap(text, redact, cap) !== eager(text, redact, cap)) differing.push({ text: text.slice(0, 80), cap });
+      }
+      if (redactThenCap(text, identity) !== eager(text, identity, 200)) differing.push({ text: text.slice(0, 80), cap: 200 });
+    }
+    expect(compared).toBe(2400);
+    expect(differing).toEqual([]);
+  });
+});
+
+describe('spellOutEscapes — the pass that replaced the pattern — reads each character a bounded number of times: a count, not a clock (finding 2)', () => {
+  /** A stand-in for a string that counts every character read; the pass reads through `charCodeAt` alone. */
+  function counted(text: string): { standIn: string; reads: () => number } {
+    let reads = 0;
+    const standIn = {
+      get length(): number {
+        return text.length;
+      },
+      charCodeAt(index: number): number {
+        reads += 1;
+        return text.charCodeAt(index);
+      },
+      slice: (start?: number, end?: number): string => text.slice(start, end),
+    };
+    return { standIn: standIn as unknown as string, reads: () => reads };
+  }
+  /** Once by the walk, and at most twice more from the look-ahead of an escape that began just before. */
+  const READS_PER_CHARACTER = 3;
+
+  const units: [string, string][] = [
+    ['plain text', 'the provider’s own words '],
+    ['backslashes', '\\'],
+    ['backslashes, each before a u', '\\u'],
+    ['backslashes, each before a u and three hex digits', '\\u004'],
+    ['real \\u escapes', '\\u0041'],
+    ['real \\u escapes, each behind three backslashes', '\\\\\\u0041'],
+    ['ampersands', '&'],
+    ['&# with no digits', '&#'],
+    ['&#x with no digits', '&#x'],
+    ['&#x before five hex digits and no more', '&#x1234f '],
+    ['numeric entities at their digit bound', '&#9999999'],
+    ['hex entities at their digit bound', '&#xFFFFFF'],
+    ['real entities', '&#45;'],
+    ['percent signs', '%'],
+    ['percent signs, each before one hex digit', '%4'],
+    ['real percent escapes', '%41'],
+  ];
+
+  it.each(units)('%s: ten times the text is ten times the reads, never a hundred', (_label, unit) => {
+    for (const length of [1_000, 10_000, 100_000]) {
+      const { standIn, reads } = counted(runOf(unit, length));
+      spellOutEscapes(standIn);
+      expect(reads(), `${length} characters of ${JSON.stringify(unit)}`).toBeLessThanOrEqual(READS_PER_CHARACTER * length + 8);
+      expect(reads(), `${length} characters of ${JSON.stringify(unit)}`).toBeGreaterThanOrEqual(length);
+    }
+  });
+
+  it('a million backslashes are read once each — and are one escape when a \\u closes the run', () => {
+    const plain = counted(runOf('\\'));
+    expect(spellOutEscapes(plain.standIn)).toBe(plain.standIn);
+    expect(plain.reads()).toBeLessThanOrEqual(MILLION + 8);
+
+    const closed = counted(`${runOf('\\')}u0041 and on`);
+    expect(spellOutEscapes(closed.standIn)).toBe('A and on');
+    expect(closed.reads()).toBeLessThanOrEqual(MILLION + 32);
+  });
+});
+
+describe('spellOutEscapes spells out exactly what the pattern it replaced did — every echo form fix 1 caught is still caught (finding 2)', () => {
+  // Fix 1's pattern and callback, kept HERE as the oracle. Its `\\+u` re-reads a run of backslashes
+  // from each of them (the finding), so only short texts ever meet it.
+  const REPLACED = /\\+u([0-9a-fA-F]{4})|&#x([0-9a-fA-F]{1,6});?|&#([0-9]{1,7});?|%([0-9a-fA-F]{2})/g;
+  const replacedSpellOut = (match: string, unicode?: string, hex?: string, decimal?: string, percent?: string): string => {
+    const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(unicode ?? hex ?? percent ?? '', 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+  };
+  const oracle = (text: string): string => text.replace(REPLACED, replacedSpellOut);
+  /** Round after round until nothing changes — as the scrub's detection views are built. */
+  const settled = (text: string, step: (text: string) => string): string => {
+    let current = text;
+    for (let round = 0; round < 8; round += 1) {
+      const next = step(current);
+      if (next === current) break;
+      current = next;
+    }
+    return current;
+  };
+
+  it.each([
+    ['nothing to spell out', 'invalid x-api-key', 'invalid x-api-key'],
+    ['the empty text', '', ''],
+    ['a \\u escape', 'a\\u0041b', 'aAb'],
+    ['a \\u escape behind any number of backslashes is one escape', 'a\\\\\\\\\\u0041b', 'aAb'],
+    ['backslashes that close on no escape stay as written', 'a\\\\\\b\\u00zz\\', 'a\\\\\\b\\u00zz\\'],
+    ['a \\u with three hex digits is not an escape', '\\u004', '\\u004'],
+    ['an upper-case \\U is not an escape', '\\U0041', '\\U0041'],
+    ['a lone surrogate is spelled as one', '\\ud83d', '\ud83d'],
+    ['a decimal entity, with and without its semicolon', '&#45;&#45x', '--x'],
+    ['a decimal entity takes seven digits at most', '&#00000451', '-1'],
+    ['a decimal entity past the last code point stays as written', '&#1114112;&#9999999;', '&#1114112;&#9999999;'],
+    ['the last code point', '&#1114111;', '\u{10ffff}'],
+    ['a hex entity, with and without its semicolon', '&#x2d;&#x2Dx', '--x'],
+    ['a hex entity takes six digits at most', '&#x00002d1', '-1'],
+    ['a hex entity past the last code point stays as written', '&#x110000;&#xFFFFFF', '&#x110000;&#xFFFFFF'],
+    ['an astral entity is two code units', '&#x1F600;', '😀'],
+    ['an upper-case &#X is not an entity', '&#X2d;', '&#X2d;'],
+    ['&# and &#x with no digits stay as written', '&#;&#x;&#x&#&', '&#;&#x;&#x&#&'],
+    ['a percent escape, either case', '%2d%2D%4', '--%4'],
+    ['a percent sign before one hex digit stays as written', '%4%%z1%', '%4%%z1%'],
+    ['one layer only: an escaped escape is spelled out once', '%255Cu0041', '%5Cu0041'],
+    ['escapes side by side', '\\u0073&#107;%2D&#x61;', 'sk-a'],
+  ])('%s', (_label, text, spelled) => {
+    expect(spellOutEscapes(text)).toBe(spelled);
+    expect(oracle(text)).toBe(spelled);
+  });
+
+  it.each([
+    ['\\u-escaped throughout', ESCAPED_KEY],
+    ['\\u-escaped behind a doubled backslash', ESCAPED_KEY.split('\\u').join('\\\\u')],
+    ['\\u-escaped a second time', ESCAPED_KEY.split('\\').join('\\\\')],
+    ['only the hyphens \\u-escaped', FAKE_KEY.split('-').join('\\u002d')],
+    ['the hyphens as &#45;', FAKE_KEY.split('-').join('&#45;')],
+    ['the hyphens as &#x2d;', FAKE_KEY.split('-').join('&#x2d;')],
+    ['the hyphens as %2D', FAKE_KEY.split('-').join('%2D')],
+    ['percent-encoded throughout', PERCENT_KEY],
+    ['percent-encoded \\u escapes', ESCAPED_KEY.split('\\').join('%5C')],
+    ['percent-encoded three layers deep', PERCENT_KEY.split('%').join('%2525')],
+  ])('the key, %s, is spelled back out — round for round as before', (_label, echo) => {
+    expect(spellOutEscapes(echo)).toBe(oracle(echo));
+    expect(settled(echo, spellOutEscapes)).toBe(FAKE_KEY);
+    expect(settled(echo, oracle)).toBe(FAKE_KEY);
+  });
+
+  it('a seeded corpus over the escapes’ own alphabet: the pass and the pattern agree on every text', () => {
+    let state = 0x00c0_ffee;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const alphabet = ['\\', '\\', 'u', '&', '#', 'x', ';', '%', '0', '1', '4', '9', 'a', 'F', 'f', 'Z', ' ', 'X', 'U'];
+    const differing: string[] = [];
+    for (let sample = 0; sample < 40_000; sample += 1) {
+      const text = Array.from({ length: Math.floor(random() * 28) }, () => alphabet[Math.floor(random() * alphabet.length)]).join('');
+      if (spellOutEscapes(text) !== oracle(text)) differing.push(text);
+    }
+    expect(differing).toEqual([]);
+  });
+});
+
+describe('errors are data: whatever a send throws at the adapter, complete() answers a result and never rejects (finding 3)', () => {
+  /** A network failure: in the adapter's own words unless the thrown value had readable ones. */
+  const networkFailure = (message = 'network request failed'): Record<string, unknown> => ({ ok: false, code: 'NETWORK_ERROR', message, retryable: true });
+  const WORDS = `boom ${FAKE_KEY}`;
+  const OWN_WORDS = 'socket hang up';
+  const refuses = (): never => {
+    throw new Error(`refused to be read ${FAKE_KEY}`);
+  };
+  const throwsWords = (): never => {
+    throw WORDS;
+  };
+  const EVERY_TRAP_REFUSES: ProxyHandler<Error> = { get: refuses, has: refuses, getPrototypeOf: refuses, getOwnPropertyDescriptor: refuses, ownKeys: refuses };
+  const errorWith = (property: 'message' | 'name', descriptor: PropertyDescriptor): Error =>
+    Object.defineProperty(new Error(OWN_WORDS), property, { configurable: true, ...descriptor });
+  const revoked = (): unknown => {
+    const { proxy, revoke } = Proxy.revocable(new Error(WORDS), {});
+    revoke();
+    return proxy;
+  };
+
+  // [label, the value thrown, the words of its own it can still be read for — none, mostly]. Every
+  // one carries the key where a careless read would find it.
+  const thrown: [string, () => unknown, string?][] = [
+    ['an Error whose message is an object', () => errorWith('message', { value: { text: WORDS } })],
+    ['an Error whose message is an array', () => errorWith('message', { value: [WORDS] })],
+    ['an Error whose message is a number', () => errorWith('message', { value: 42 })],
+    ['an Error whose message is null', () => errorWith('message', { value: null })],
+    ['an Error whose message is undefined', () => errorWith('message', { value: undefined })],
+    ['an Error whose message is a symbol', () => errorWith('message', { value: Symbol(WORDS) })],
+    ['an Error whose message is a String object', () => errorWith('message', { value: new String(WORDS) })],
+    ['an Error whose message getter throws', () => errorWith('message', { get: refuses })],
+    ['an Error whose message getter throws a string', () => errorWith('message', { get: throwsWords })],
+    // Its name cannot be asked, so it is not an abort — and its message, a plain string, is still its own.
+    ['an Error whose name getter throws', () => errorWith('name', { get: refuses }), OWN_WORDS],
+    ['a proxy over an Error whose every trap throws', () => new Proxy(new Error(WORDS), EVERY_TRAP_REFUSES)],
+    ['a revoked proxy over an Error', revoked],
+    ['a string', () => WORDS],
+    ['a number', () => 42],
+    ['null', () => null],
+    ['undefined', () => undefined],
+    ['a symbol', () => Symbol(WORDS)],
+    ['a plain object with a message', () => ({ message: WORDS, name: 'Error' })],
+    ['an object whose message getter throws', () => Object.defineProperty({}, 'message', { get: refuses })],
+    ['an object with no prototype', () => Object.create(null) as unknown],
+  ];
+  const request = { system: 'S', messages: hi };
+
+  it.each(thrown)('a fetch that rejects with %s', async (_label, make, words) => {
+    const adapter = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.reject(make()) });
+    await expect(adapter.complete(request)).resolves.toEqual(networkFailure(words));
+  });
+
+  it.each(thrown)('a fetch that throws %s before it returns a promise', async (_label, make, words) => {
+    const adapter = anthropicAdapter({
+      apiKey: FAKE_KEY,
+      fetch: () => {
+        throw make();
+      },
+    });
+    await expect(adapter.complete(request)).resolves.toEqual(networkFailure(words));
+  });
+
+  it.each(thrown)('a reply whose body fails mid-stream with %s is STREAM_DROPPED, with the text already written', async (_label, make) => {
+    const head =
+      block('message_start', '{"type":"message_start","message":{"id":"msg_d"}}') +
+      block('content_block_start', '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}') +
+      block('content_block_delta', '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Part"}}');
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) controller.error(make());
+        else controller.enqueue(new TextEncoder().encode(head));
+        sent = true;
+      },
+    });
+    const adapter = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.resolve(new Response(body, { status: 200 })) });
+    await expect(adapter.complete(request)).resolves.toEqual({
+      ok: false,
+      code: 'STREAM_DROPPED',
+      message: 'stream ended before completion',
+      retryable: true,
+      partialText: 'Part',
+    });
+  });
+
+  it.each(thrown)('what a tool loop reports when the fetch rejects with %s holds no trace of the key', async (_label, make, words) => {
+    const events: AgentTurnEvent[] = [];
+    const result = await runAgentTurn({
+      adapter: anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.reject(make()) }),
+      system: 'S',
+      messages: hi,
+      tools: [{ def: TOOL, run: () => 'x' }],
+      onEvent: (event) => events.push(event),
+    });
+    expect(result).toEqual(networkFailure(words));
+    assertNoTraceOfKey([result, events]);
+  });
+
+  it('an abort is still an abort, and a well-formed error still says what it said — scrubbed', async () => {
+    const aborted = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.reject(new DOMException('The operation was aborted.', 'AbortError')) });
+    expect(await aborted.complete(request)).toEqual({ ok: false, code: 'CANCELLED', message: 'request aborted', retryable: false });
+    const failed = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.reject(new TypeError('fetch failed')) });
+    expect(await failed.complete(request)).toEqual(networkFailure('fetch failed'));
+    const quoting = anthropicAdapter({ apiKey: FAKE_KEY, fetch: () => Promise.reject(new TypeError(`Headers.append: "${FAKE_KEY}" is an invalid header value.`)) });
+    expect(await quoting.complete(request)).toEqual(networkFailure('Headers.append: "***" is an invalid header value.'));
+  });
+
+  it('the shared readers of a thrown value are total — the one home every adapter’s catch goes through', () => {
+    for (const [label, make, words] of thrown) {
+      expect(isAbortError(make()), label).toBe(false);
+      expect(networkErrorResult(make()), label).toEqual(networkFailure(words));
+    }
+    expect(isAbortError(new DOMException('The operation was aborted.', 'AbortError'))).toBe(true);
+    expect(isAbortError(Object.assign(new Error('stopped'), { name: 'AbortError' }))).toBe(true);
+    // A well-formed error reads exactly as it always did — an empty message included.
+    expect(networkErrorResult(new TypeError('fetch failed'))).toEqual(networkFailure('fetch failed'));
+    expect(networkErrorResult(new Error(''))).toEqual(networkFailure(''));
   });
 });

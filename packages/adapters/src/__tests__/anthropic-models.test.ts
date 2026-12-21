@@ -140,10 +140,15 @@ describe('listAnthropicModels — named failures carry a fixed sentence and no p
   });
   const escapedEcho = echoBody.replace(/k/g, '\\u006b');
 
-  it.each([401, 403])('%i → ANTHROPIC_KEY_REJECTED, even when the body echoes the key', async (status) => {
+  // Slice 2 fix 2 (finding 1): a 403 was ANTHROPIC_KEY_REJECTED here too. It is its own code now,
+  // on this call and on a send alike — one code per meaning across both (anthropic-thinking.test.ts).
+  it.each([
+    [401, ANTHROPIC_ERROR_CODES.KEY_REJECTED],
+    [403, ANTHROPIC_ERROR_CODES.KEY_NOT_PERMITTED],
+  ])('%i → %s, even when the body echoes the key', async (status, code) => {
     for (const body of [echoBody, escapedEcho, FAKE_KEY]) {
       const { fetchImpl } = fakeFetch(() => new Response(body, { status }));
-      expectNamed(await listAnthropicModels({ apiKey: FAKE_KEY, fetch: fetchImpl }), ANTHROPIC_ERROR_CODES.KEY_REJECTED, false);
+      expectNamed(await listAnthropicModels({ apiKey: FAKE_KEY, fetch: fetchImpl }), code, false);
     }
   });
 
@@ -251,6 +256,7 @@ describe('the named codes and sentences (pinned by value — surfaces will learn
   it('codes', () => {
     expect(ANTHROPIC_ERROR_CODES).toEqual({
       KEY_REJECTED: 'ANTHROPIC_KEY_REJECTED',
+      KEY_NOT_PERMITTED: 'ANTHROPIC_KEY_NOT_PERMITTED',
       MODELS_UNAVAILABLE: 'ANTHROPIC_MODELS_UNAVAILABLE',
       MODEL_REFUSED: 'MODEL_REFUSED',
     });
@@ -259,6 +265,8 @@ describe('the named codes and sentences (pinned by value — surfaces will learn
   it('sentences', () => {
     expect(ANTHROPIC_ERROR_SENTENCES).toEqual({
       ANTHROPIC_KEY_REJECTED: "Anthropic didn't accept this API key — check it in Settings.",
+      ANTHROPIC_KEY_NOT_PERMITTED:
+        "Anthropic doesn't allow this API key to do that — check the key's permissions and model access in your Anthropic account.",
       ANTHROPIC_MODELS_UNAVAILABLE: "Couldn't get your models from Anthropic right now — try again shortly.",
       MODEL_REFUSED: 'The model declined this request — rephrase it, or pick another model.',
     });

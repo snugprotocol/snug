@@ -154,7 +154,6 @@ describe('anthropicAdapter error mapping', () => {
     [429, true],
     [500, true],
     [503, true],
-    [401, false],
     [400, false],
   ])('HTTP %i → retryable %s, as data', async (status, retryable) => {
     const { fetchImpl } = fakeFetch(() => new Response('{"error":{"message":"nope"}}', { status }));
@@ -165,6 +164,23 @@ describe('anthropicAdapter error mapping', () => {
       expect(result.retryable).toBe(retryable);
       expect(result.message).toContain(String(status));
     }
+  });
+
+  // TASK-20261221-claude-key-models, slice 2 fix 2 (finding 1). The `[401, false]` row left the
+  // table above for this exact pin: a 401 no longer reads `HTTP 401` — it is a NAMED result
+  // (ADR-0078 §3), and so is a 403, so a surface never has to match on message text.
+  it.each([
+    [401, 'ANTHROPIC_KEY_REJECTED', "Anthropic didn't accept this API key — check it in Settings."],
+    [
+      403,
+      'ANTHROPIC_KEY_NOT_PERMITTED',
+      "Anthropic doesn't allow this API key to do that — check the key's permissions and model access in your Anthropic account.",
+    ],
+  ])('HTTP %i → %s with its fixed sentence, not retryable, as data', async (status, code, message) => {
+    const { fetchImpl } = fakeFetch(() => new Response('{"error":{"message":"nope"}}', { status }));
+    const adapter = anthropicAdapter({ apiKey: 'k', fetch: fetchImpl });
+    const result = await adapter.complete({ system: 's', messages: [{ role: 'user', content: 'hi' }] });
+    expect(result).toEqual({ ok: false, code, message, retryable: false });
   });
 
   it('maps a thrown fetch to NETWORK_ERROR (retryable)', async () => {

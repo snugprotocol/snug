@@ -7,12 +7,14 @@ import { anthropicRequestParams, type AnthropicModel } from './anthropic-capabil
 import {
   ANTHROPIC_ERROR_CODES,
   anthropicErrorResult,
+  anthropicKeyFailure,
   cancelledResult,
   httpErrorResult,
   isAbortError,
   networkErrorResult,
   redactThenCap,
   streamDroppedResult,
+  thrownMessage,
 } from './errors.js';
 import { parseSse, tryParseJsonRecord } from './sse.js';
 import type {
@@ -118,7 +120,11 @@ function parseToolInput(json: string): Record<string, unknown> {
   return tryParseJsonRecord(json === '' ? '{}' : json) ?? {};
 }
 
-/** A key-shaped token the adapter never saw (another key pasted into a prompt, a proxy's echo). */
+/**
+ * A key-shaped token the adapter never saw (another key pasted into a prompt, a proxy's echo).
+ * Linear over any text: its one open-ended repeat is the last thing in the pattern, so a start
+ * that fails is given up within fifteen characters and a start that matches is never re-read.
+ */
 const ANTHROPIC_KEY_SHAPE = /sk-ant-[A-Za-z0-9_-]{8,}/g;
 
 /**
@@ -128,14 +134,93 @@ const ANTHROPIC_KEY_SHAPE = /sk-ant-[A-Za-z0-9_-]{8,}/g;
  */
 const KEY_FRAGMENT_MIN = 6;
 
-/** `\uXXXX`, `&#NN;` / `&#xHH;` and `%HH` — the spellings an echo can hide a character behind. */
-const ESCAPED_CHARACTER = /\\+u([0-9a-fA-F]{4})|&#x([0-9a-fA-F]{1,6});?|&#([0-9]{1,7});?|%([0-9a-fA-F]{2})/g;
 /** Layers of escaping undone before giving up: an escape of an escape of an escape, and one more. */
 const SPELL_OUT_ROUNDS = 4;
 
-function spellOut(match: string, unicode?: string, hex?: string, decimal?: string, percent?: string): string {
-  const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(unicode ?? hex ?? percent ?? '', 16);
-  return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+const BACKSLASH = 0x5c;
+const PERCENT = 0x25;
+const AMPERSAND = 0x26;
+const HASH = 0x23;
+const SEMICOLON = 0x3b;
+const LOWER_U = 0x75;
+const LOWER_X = 0x78;
+const LAST_CODE_POINT = 0x10ffff;
+
+const isDigit = (code: number): boolean => code >= 0x30 && code <= 0x39;
+const isHexDigit = (code: number): boolean => isDigit(code) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+
+/** How many of the characters from `from` — `limit` of them at most — are `wanted`: a bounded look ahead. */
+function countAhead(text: string, from: number, limit: number, wanted: (code: number) => boolean): number {
+  let count = 0;
+  while (count < limit && wanted(text.charCodeAt(from + count))) count += 1;
+  return count;
+}
+
+/** What was read at one place: where reading goes on, and the character an escape there spells. */
+interface Reading {
+  next: number;
+  spelled?: string;
+}
+
+/** An escape's digits as the character they name; digits past the last code point name none, and stay as written. */
+function spelling(digits: string, radix: 10 | 16, next: number): Reading {
+  const code = Number.parseInt(digits, radix);
+  return code <= LAST_CODE_POINT ? { next, spelled: String.fromCodePoint(code) } : { next };
+}
+
+/**
+ * The escape that begins at `at`, where `first` — a `\`, a `%` or an `&` — stands. The spellings
+ * an echo can hide a character behind: `\uXXXX` behind any number of backslashes, `%HH`, and
+ * `&#NN;` / `&#xHH;` with seven decimal or six hex digits at most and the `;` optional.
+ */
+function readEscape(text: string, at: number, first: number): Reading {
+  if (first === BACKSLASH) {
+    // The whole run of backslashes is read HERE, once: it is the front of one `\u` escape or it
+    // is plain text, and reading goes on after it either way — never again from inside it.
+    let runEnd = at + 1;
+    while (text.charCodeAt(runEnd) === BACKSLASH) runEnd += 1;
+    const escape = text.charCodeAt(runEnd) === LOWER_U && countAhead(text, runEnd + 1, 4, isHexDigit) === 4;
+    return escape ? spelling(text.slice(runEnd + 1, runEnd + 5), 16, runEnd + 5) : { next: runEnd };
+  }
+  if (first === PERCENT) {
+    return countAhead(text, at + 1, 2, isHexDigit) === 2 ? spelling(text.slice(at + 1, at + 3), 16, at + 3) : { next: at + 1 };
+  }
+  if (text.charCodeAt(at + 1) !== HASH) return { next: at + 1 };
+  const hex = text.charCodeAt(at + 2) === LOWER_X;
+  const from = at + (hex ? 3 : 2);
+  const digits = hex ? countAhead(text, from, 6, isHexDigit) : countAhead(text, from, 7, isDigit);
+  if (digits === 0) return { next: at + 1 };
+  const end = from + digits;
+  return spelling(text.slice(from, end), hex ? 16 : 10, text.charCodeAt(end) === SEMICOLON ? end + 1 : end);
+}
+
+/**
+ * One layer of escapes spelled out, in ONE pass from left to right. Reading never goes back
+ * further than the few characters an escape is long, and a run of backslashes is read once
+ * however long it is — so the work is linear in the text, for every text. The pattern this
+ * replaced (`\\+u…`) re-read such a run from each of its backslashes: quadratic, 17 s of blocked
+ * event loop on 200 000 of them (verify slice 2, second pass, finding 2). Held to that by a
+ * COUNT of the characters read, and checked against the old pattern, in the adapter test —
+ * which is all it is exported for; it is not part of the package's surface (`index.ts`).
+ */
+export function spellOutEscapes(text: string): string {
+  let out = '';
+  let copied = 0; // `out` holds everything before this index
+  let at = 0;
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+    if (code !== BACKSLASH && code !== PERCENT && code !== AMPERSAND) {
+      at += 1;
+      continue;
+    }
+    const { next, spelled } = readEscape(text, at, code);
+    if (spelled !== undefined) {
+      out += text.slice(copied, at) + spelled;
+      copied = next;
+    }
+    at = next;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
 }
 
 /**
@@ -147,7 +232,7 @@ function spelledOutViews(text: string): string[] {
   const views = [text];
   let last = text;
   for (let round = 0; round < SPELL_OUT_ROUNDS; round += 1) {
-    const next = last.replace(ESCAPED_CHARACTER, spellOut);
+    const next = spellOutEscapes(last);
     if (next === last) break;
     views.push(next);
     last = next;
@@ -166,6 +251,13 @@ function spelledOutViews(text: string): string[] {
  *    how much more of the key the rest of the text holds cannot be known (a mask's last four
  *    characters match nothing);
  * 3. a key-shaped token the adapter never saw is replaced.
+ *
+ * These three read the WHOLE text — never a capped one — and each is linear in it: an exact
+ * search for the key and for each of its fragments, one pass per round of spelling out (four
+ * rounds at most, and a round never lengthens the text), and the key shape above. The JWT
+ * backstop that follows is walked only as far as the cap keeps, to the same answer
+ * (`redactThenCap`). Nothing here repeats without bound before a character it then requires —
+ * the shape that let the first version of this be made to hang.
  */
 function keyScrubber(apiKey: string): (text: string) => string {
   const key = apiKey.trim();
@@ -289,17 +381,22 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
       } catch (err) {
         if (isAbortError(err) || signal?.aborted === true) return cancelledResult();
         // A transport's own text can carry the key (an invalid-header error quotes the value).
-        // Text that held part of it is withheld whole, and the result reads as any other network failure.
+        // Text that held part of it is withheld whole, and the result reads as any other network
+        // failure — as does a thrown value with no words to read (`thrownMessage` is total: this
+        // arm answers a result whatever was thrown).
         const failure = networkErrorResult(undefined);
-        return err instanceof Error ? { ...failure, message: scrub(err.message) || failure.message } : failure;
+        return { ...failure, message: scrub(thrownMessage(err) ?? '') || failure.message };
       }
       if (!response.ok) {
         // 401/403 are about the credential itself, and a masked echo of it (`sk-ant-…wxyz`)
         // is beyond any value scrub — so the body is never read and no provider text is
-        // forwarded at all (the ChatGPT-plan rule, `preStreamError`; the models list does the same).
-        if (response.status === 401 || response.status === 403) {
+        // forwarded at all. What the person reads instead is the NAMED result and its one fixed
+        // sentence (ADR-0078 §3; the ChatGPT-plan rule, `preStreamError`) — the same code the
+        // models list answers, so a surface never matches on message text.
+        const keyFailure = anthropicKeyFailure(response.status);
+        if (keyFailure !== undefined) {
           discard(response);
-          return httpErrorResult(response.status);
+          return keyFailure;
         }
         return httpErrorResult(response.status, scrub(errorBodyText(await safeText(response))));
       }

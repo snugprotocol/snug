@@ -9,7 +9,7 @@
 // named result with a fixed sentence and NO provider text — a 401 body can echo the key.
 
 import { type AnthropicModel, parseAnthropicModel } from './anthropic-capabilities.js';
-import { ANTHROPIC_ERROR_CODES, anthropicErrorResult, cancelledResult, isAbortError } from './errors.js';
+import { ANTHROPIC_ERROR_CODES, anthropicErrorResult, anthropicKeyFailure, cancelledResult, isAbortError } from './errors.js';
 import { isModelId } from './model-id.js';
 import type { AdapterError, FetchLike } from './types.js';
 
@@ -79,9 +79,12 @@ async function fetchPage(options: ListAnthropicModelsOptions, afterId: string | 
     return { kind: 'failed', result: unavailable(false) };
   }
   const { status } = response;
-  if (status === 401 || status === 403) {
+  // 401 → the key is rejected, 403 → it is not permitted this: the same two named results a send
+  // answers (one mapping, `anthropicKeyFailure`), the body unread either way.
+  const keyFailure = anthropicKeyFailure(status);
+  if (keyFailure !== undefined) {
     discard(response);
-    return { kind: 'failed', result: anthropicErrorResult(ANTHROPIC_ERROR_CODES.KEY_REJECTED, false) };
+    return { kind: 'failed', result: keyFailure };
   }
   if (status < 200 || status > 299) {
     // 3xx (the desktop's unfollowed redirect), 0 (an opaque redirect), 4xx, 429, 5xx.
