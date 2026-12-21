@@ -143,3 +143,9 @@ Only [stop-list](../../engineering/PROCESS.md#when-the-agent-stops-for-the-owner
 - Done: all three blockers and every should-fix of the review above are folded into the Spec (AC1–AC6, AC8, AC10, AC11 reworded), the Plan (S1 no longer builds a frame; S3 owns the `useBuilderChat` dispatch, the host stubs and the demo guard; S4 reuses `onAppVersionChanged`; the old S5 is split into S5 proven commit and S6 outcome contract) and the Slices table (8 rows).
 - State: planned; plan reviewed (High tier requirement met). No code written.
 - Next step: slices 1–4 in parallel.
+
+### 2026-12-21 — conductor (fable) — scope added by the owner: large apps and managed context
+- Owner (verbatim, 2026-12-21): "for task #2 , we also hit limits when an app code is large and the context window fills up when trying to update it . snug needs to manage this with llm turns efficiently and orchestrate it well just like Claude code does . so build the best harness where the context is managed well and if needed also raise the limits for input/output tokens"
+- Done: recorded. The addition is planned as new slices after S6 and before S7 (a map-read-edit workspace mode, append-only handoffs to a fresh context, model-derived budgets with recovery, raised caps, the same reach for tool-free brains). A read-only planning lane is grounding it in the code; a fresh-context review of the addendum follows before any of its slices start (High tier).
+- State: slices 1–4 in progress, unaffected. Slices 5 and 6 run as planned. Rows 7 and 8 will gain the new rows in their After lists when the addendum lands.
+- Next step: fold the addendum into Spec, Plan and Slices; review it.
