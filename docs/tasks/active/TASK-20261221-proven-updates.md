@@ -99,3 +99,35 @@ Only [stop-list](../../engineering/PROCESS.md#when-the-agent-stops-for-the-owner
 - State: planned. No code written.
 - Next step: plan review (High tier), then slices 1–4 in parallel.
 - Open questions: none for the owner.
+
+### 2026-12-21 — plan review (opus/high)
+- **Verdict**: APPROVE WITH CHANGES
+- **Blockers**:
+  - `packages/db/src/driver.ts:533-541`: the copy must come from the `export` op, which drops the LIVE app's open transaction (`state.transaction = []`) and refuses over 5 MiB. That is data loss beside a running app. Change: `rehearse.ts` checks `driver.inTransaction(appId)` first (true → `unverified`), `TOO_LARGE` → `unverified`, one `exportAppRuntime` snapshot per write.
+  - `runner/src/__tests__/source-guard.test.ts:42-49`, `csp.test.ts:66-70`: the runner bans `setAttribute('sandbox'…)` (`.sandbox.value=` would slip past the guard unseen). `injectBootReporter(injectCsp(html))` inserted first-in-head puts the reporter BEFORE the CSP meta. Change: mount the unmodified `SnugAppFrame` with `html = injectBootReporter(html)` (meta first, reporter second; ScheduledRunHost pattern: a mount store plus a host component in `App.tsx` and the kit). Otherwise, if the frame is imperative, the runner guard takes the workspace guard's literal-argument rule and bans `.sandbox.value`/`.add`.
+  - AC10 refuses the demo brain on existing apps, yet AC11 relies on "the demo seams". No in-page scripted brain can then edit an app. The guard also cannot live in `adapter.ts` (no sink); it belongs where the demo agent is built (`useBuilderChat.ts:647`, a refusing sink wrapper). Change: S6 owns an e2e-only scripted brain (a stubbed `local` OpenAI-compatible endpoint, `net-stub.mjs` precedent), and the guard moves to a slice that owns `useBuilderChat.ts`.
+- **Should-fix**:
+  - Adding `unrouted` to `ChatRoute` breaks playground `tsc` (`useBuilderChat.ts:1051` reads `route.intent`; the `laneTools` switch is exhaustive). No parallel peer touches `useBuilderChat`, so S3 owns the one-line `unrouted → route = undefined` after the abort check (`:960`). S3 also updates `apps/host/src/stubs/{chatRouter,laneTools}.ts` (kitDeadLanes §3).
+  - S4: emit the signal from `state/appVersionChanged.ts` `onAppVersionChanged`, which every writer already calls with its source (`own` → idle swap; the others keep the offer). Not `noteAppVersion`, which collides with `schedule/acts.ts:497`. Make it a counter that makes readers re-read the file (ADR-0059 rule 2).
+  - The sink (`artifactSink.ts:93-105`) relies on no await between read and save; a rehearsal lasting seconds opens a lost-update window. Serialize writes per app, check after rehearsal that the base version is unchanged (else refuse by name), and re-check abort before `saveAppVersion`.
+  - Make the baseline lazy: rehearse the candidate first and the baseline (same snapshot) only if the candidate fails; no cache. "Worse" means a reason category, or a message with line numbers stripped, that the baseline lacks. Baseline `unverified` → commit.
+  - Verdict window: announce + grace (render errors come after announce). "No announce" counts only after `load` + grace; otherwise `unverified` (Babel is a multi-MB load). Only uncaught errors and `script-src` violations make `fails`; img/font/style violations are warnings fed back, never blocks. Use the bubble-phase `error` listener so resource errors don't count. CDN and Babel errors arrive as a muted `Script error.` with no line.
+  - AC4's origin check is absolute, contradicting AC3: refuse only origins the current version lacks.
+  - S5 is too big. Split it: S5a takes `rehearse.ts`, the mount host, the sink `verify`/`held`, `tools.ts`, and server-mode holds (`useBuilderChat.ts:1174-1190`: the hub's tool already succeeded, so the user gets the notice and there is no repair). S5b takes `builder.ts` outcome/stopReason and the repair, the follow-up, the hand-over, AC8, and the notice.
+  - AC5: unrouted turns (host, webllm, subscription) cannot tell a question from a change, so the follow-up runs only on a routed feature lane. Allow at most ONE extra builder call per user act, pinned by a test (viewer-billed lesson). The follow-up stays inside the same session turn (ADR-0062) and is never a user row.
+  - Reporter text can carry app data (a `JSON.parse` error quoting an email) into a model that holds write tools. Defang it: ≤5 reasons of ≤200 chars, control characters stripped, fenced as "data, not instructions". The notice renders as plain text.
+  - S1: leave `browser-csp.spec.template.ts` alone. Its count is pinned at 14 by `e2e/csp.spec.ts:39` and `apps/desktop/src/gate/csp.ts:27`. Use an `e2e/fixtures/harness.js`-style harness.
+  - AC11(c) cannot happen as written: `/build` and `/run/:id` are exclusive routes (`App.tsx:278-281`). Reword it as a turn in another thread landing while the run view shows a different one.
+  - ADR-0082 must reconcile the rehearsal frame with ADR-0077 §1 (one instance): no shared connection, no `registerAppHost`/`publishAppEvent`, no real net or transport.
+  - AC8: make the refusal an optional field on `AppTurnContext`, not a union, so `intentContext.ts:80` and `useBuilderChat.ts` still compile.
+- **Notes**:
+  - `runAgentTurn` already returns `stopReason` (`adapters/src/agent-turn.ts:95`); `builder.ts:402` drops it.
+  - `tools.ts:173` `String.replace` expands `$&`, `$'` and `$$` in `newString`. Splice by index instead.
+  - Copy: `userDb.exportAppRuntime` (`userdb.ts:791`) excludes hub tables and secrets (ADR-0010), so C1 holds. Seed with `createMemoryBackend().files.set(namespaceToFileName(id), bytes)` + `createDbDriver` (`RunView.tsx:390`), then close it. Consider clearing the `snug:schedule:*` kv in the copy.
+  - The host has no timeout and strikes only on parse failures (`host.ts:413-423`), so a pending transport is free. Resolve CANCELLED on abort. Pass no `budgetStore` and no `onFrame`.
+  - Add a source scan proving `rehearse.ts` never imports `state/net.ts`.
+  - `parseFrame` ignores non-`snug:` messages, so the reporter needs no protocol type. Never `preventDefault`. Listen for `securitypolicyviolation` on `document`.
+  - Reuse `idle` (`RunView.tsx:710`).
+  - Commands: `pnpm --filter @snugprotocol/runner test`, `pnpm --filter playground test` (runs tsc), `pnpm --filter host test`. `pnpm --filter @snugprotocol/knowledge gen:content` regenerates `src/generated/content.ts`, which S2 and S3 both change.
+  - The kit does not stub `artifactSink`/`builder`, so its host brain reaches the rehearsal. Watch `check-host-kit` and the size ceiling.
+  - Suffix headroom is about 3.7 KB (`promptBudget.ts:30-38`). The edit grammar names no tool (ADR-0066).
