@@ -22,3 +22,20 @@
   - AC10: a first build passes (`ensureTargetId` creates no row); a write to an existing app throws by name, saves nothing, and the reply and the persisted row are the refusal. Every e2e use of `?demoauth=` / `?demoreq=` is a first build on `/build`.
   - Tests that pinned the old rule were rewritten, none deleted. `gen-content.mjs` reproduces `content.ts` with no diff; the snapshot matches without `-u`. Host stubs: `kitDeadLanes.test.ts` 70/70.
   - Run at tree 610c6b4: `tsc -p tsconfig.test.json` in `apps/playground` and `apps/host` exit 0; playground `chatRouter`, `chatRouterLifecycle`, `demoOverwriteGuard`, `requestAppChangeTool`, `useBuilderChatLanes` 111/111; knowledge suite 489/489; host `kitDeadLanes`, `kitDeadPrompts`, `kitDeadPromptsSmoke` 99/99. The full playground suite was not run.
+
+### 2026-12-21 — slice 3 fix 1 (fable/high)
+- **Changed**: `artifactSink.ts` is back to its base bytes (no diff against `d02e433`). `DEMO_OVERWRITE_REFUSAL`, `DemoOverwriteGuard` and `refuseDemoOverwrite` now live in `useBuilderChat.ts`; the two tests import them from there. The demo stamp is one object per turn, seated per thread session in a module `WeakMap`; the guard reads it through the session. On an unrouted turn the hook writes one console line naming the cause. The classifier rule quotes "always list the newest entries first".
+- **Tests**: `pnpm --filter playground exec tsc -p tsconfig.test.json` · tree ba251be · exit 0
+- **Tests**: `pnpm --filter playground exec vitest run src/__tests__/demoOverwriteGuard.test.tsx src/__tests__/chatRouterLifecycle.test.tsx src/__tests__/chatRouter.test.ts src/__tests__/requestAppChangeTool.test.ts src/__tests__/useBuilderChatLanes.test.tsx` · tree ba251be · exit 0
+- **Tests**: `pnpm --filter playground exec vitest run src/__tests__/demoTurnProvenance.test.tsx src/__tests__/artifactSink.test.ts src/__tests__/webllmWiring.test.ts src/__tests__/buildSteps.test.tsx` · tree ba251be · exit 0
+- **Tests**: `pnpm --filter @snugprotocol/knowledge test` · tree ba251be · exit 0
+- **Tests**: `pnpm --filter host exec vitest run src/__tests__/kitDeadLanes.test.ts src/__tests__/kitDeadPrompts.test.ts src/__tests__/kitDeadPromptsSmoke.test.ts` · tree ba251be · exit 0
+- **Findings**:
+  - Blocking, guard in `artifactSink.ts`: fixed — moved to the plan's seat.
+  - Stamp per hook: fixed — reproduced first. The new test parks thread A's demo turn on the `?demoslow=` pacing timer and sends in thread B; before the fix the app was overwritten.
+  - `cause` dropped: fixed in part, disputed in part. The cause is now named on a console line. "Nothing shows why" was not exact: the failed classifier call was already the LLM inspector's first round trip (error and message, or the unusable reply), now pinned by a test. No view renders the cause itself; `ChatLog.tsx` is slice 6's.
+  - Ambiguous example: fixed — a test requires each quoted message to name a lasting change; golden and `content.ts` regenerated.
+  - Journal Tests line: fixed here — every line above is the command as run. The earlier entry is append-only and stays.
+- **Deviations**:
+  - The full playground suite and `pnpm --filter host test` were not run (fix brief: targeted files only; no stub was touched).
+  - Existing unrouted tests now silence the expected `console.warn`.
