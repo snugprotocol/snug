@@ -1,0 +1,13 @@
+### 2026-12-21 — slice 1 (fable/high)
+- **Changed**: new `packages/runner/src/boot-reporter.ts` — `injectBootReporter(html, nonce)` (DOM-parsed; one single-line inline script first in `<head>`, marked `data-snug-boot-reporter`), `parseBootReport(input, nonce)` (total; six fields, clamped), `judgeRehearsal(candidate, baseline?)` → `RehearsalVerdict`. `host.ts`: optional `bootReport: { nonce, onReport }`, checked after the source check and before `parseFrame`. `SnugAppFrame` forwards it (nonce mount-captured, callback live). `index.ts` exports all of it. `csp.ts`, both sandbox guards and the browser CSP template are untouched. Tests: live-path characterization and policy byte pins committed first (green on the unchanged runner); runner suite 184 → 300.
+- **Tests**: `pnpm --filter @snugprotocol/runner test` · tree 83fdf16 · exit 0
+- **Tests**: `pnpm run check-sandbox-guard` · tree 83fdf16 · exit 0
+- **Deviations**:
+  - `judgeRehearsal` takes `RehearsalObservation { reports, announced, timedOut? }`, not bare report arrays: AC3 needs announce and timeout. S5 fills `announced` from `onAnnounce`.
+  - Called without a baseline, `fails` is provisional (it includes `no-announce`); S5 rehearses the baseline and calls again. `boots`/`unverified` are final.
+  - The count cap is per category (16), in the host's intake rather than the pure parser, so blocked images cannot starve `load`.
+  - A wrong nonce falls through to the frame parser (the live path, pinned against a seat-less twin); a right nonce with a bad shape is consumed and dropped.
+  - One seat = one rehearsal: S5 mounts a fresh frame and nonce per version.
+  - Added `'not-run'` to the unverified causes for S5's own use.
+  - The runner suite needs `packages/protocol/dist` (`pnpm --filter @snugprotocol/protocol build`) in a fresh worktree.
+  - For S5/S7, seen in an ad hoc Chromium + WebKit run (not committed): WebKit mutes EVERY script error in the sandboxed frame (`Script error.`, no line), so reasons there are category-only; a `csp` report can land after `load`; a 404 CDN script reports nothing.
