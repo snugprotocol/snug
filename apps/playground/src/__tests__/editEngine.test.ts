@@ -6,8 +6,9 @@
 // whitespace, it never guesses between two places. A miss quotes the nearest candidate lines
 // so the model can repair in the same turn.
 //
-// `parseEditBlocks` reads the tool-free grammar (SEARCH/REPLACE blocks) out of a reply; an
-// opened block that never closes is a cut-off reply, never a partial edit.
+// `parseEditBlocks` reads the tool-free grammar (SEARCH/REPLACE blocks) out of a reply: every
+// block well-formed, or NO edits and a named fault — a damaged or cut-off block never leaves
+// the other blocks standing as if they were the whole change.
 import { describe, expect, it } from 'vitest';
 
 import { EDIT_BLOCK_MARKERS, applyEdits, describeEditFailure, parseEditBlocks, type EditOp } from '../agent/edits.js';
@@ -104,6 +105,54 @@ describe('applyEdits — the line-ending / trailing-whitespace level', () => {
   });
 });
 
+describe('applyEdits — a tolerant match writes in the FILE’s line endings (verify slice 2 second pass, note)', () => {
+  const crlf = APP.split('\n').join('\r\n');
+
+  it('a CRLF file stays CRLF: the replacement’s line breaks become the file’s, and nothing outside the span moves', () => {
+    const { html, levels } = ok(
+      applyEdits(crlf, [{ oldString: '        count += 1;\n        render();', newString: '        count += 2;\n        log();\n        render();' }]),
+    );
+    expect(levels).toEqual(['line-endings']);
+    expect(html).toBe(crlf.replace('count += 1;', 'count += 2;\r\n        log();'));
+    expect(html).not.toMatch(/(^|[^\r])\n/);
+  });
+
+  it('the verifier’s example: `a\\r\\n  b  \\r\\nc` edited with LF text keeps its CRLFs', () => {
+    const { html, levels } = ok(applyEdits('a\r\n  b  \r\nc\r\n', [{ oldString: '  b\nc', newString: '  B\nC' }]));
+    expect(levels).toEqual(['line-endings']);
+    expect(html).toBe('a\r\n  B\r\nC\r\n');
+  });
+
+  it('the indentation level too', () => {
+    const { html, levels } = ok(
+      applyEdits(crlf, [{ oldString: 'function inc() {\n  count += 1;\n  render();\n}', newString: 'function inc() {\n  count += 10;\n  render();\n}' }]),
+    );
+    expect(levels).toEqual(['indentation']);
+    expect(html).toBe(crlf.replace('count += 1;', 'count += 10;'));
+  });
+
+  it('an LF file stays LF when the model sends CRLF', () => {
+    const { html, levels } = ok(
+      applyEdits(APP, [{ oldString: '        count += 1;\r\n        render();', newString: '        count += 2;\r\n        log();\r\n        render();' }]),
+    );
+    expect(levels).toEqual(['line-endings']);
+    expect(html).toBe(APP.replace('count += 1;', 'count += 2;\n        log();'));
+  });
+
+  it('a one-line match takes the line break of the line it sits on; a file with both kinds keeps each where it was', () => {
+    const mixed = 'a = 1;\nb = 2;\t\r\nc = 3;\r\nd = 4;\n';
+    const { html, levels } = ok(applyEdits(mixed, [{ oldString: 'b = 2; ', newString: 'b = 20;\nb2 = 21;' }]));
+    expect(levels).toEqual(['line-endings']);
+    expect(html).toBe('a = 1;\nb = 20;\r\nb2 = 21;\t\r\nc = 3;\r\nd = 4;\n');
+  });
+
+  it('an EXACT match is spliced literally, as before — the model’s bytes are the replacement', () => {
+    const { html, levels } = ok(applyEdits(crlf, [{ oldString: 'count += 1;', newString: 'count += 2;\nlog();' }]));
+    expect(levels).toEqual(['exact']);
+    expect(html).toBe(crlf.replace('count += 1;', 'count += 2;\nlog();'));
+  });
+});
+
 describe('applyEdits — the indentation level', () => {
   it('matches a block the model re-indented and re-indents the replacement to the file', () => {
     const { html, levels } = ok(
@@ -116,6 +165,28 @@ describe('applyEdits — the indentation level', () => {
     );
     expect(levels).toEqual(['indentation']);
     expect(html).toBe(APP.replace('count += 1;', 'count += 10;'));
+  });
+
+  it('each replacement line takes the file’s indentation of the oldString line indented like it — tabs in the file, spaces from the model', () => {
+    const file = 'start();\n\tif (ready) {\n\t\tgo();\n\t}\nend();\n';
+    const { html, levels } = ok(
+      applyEdits(file, [{ oldString: 'if (ready) {\n  go();\n}', newString: 'if (ready) {\n  go();\n  if (fast) {\n    run();\n  }\n}' }]),
+    );
+    expect(levels).toEqual(['indentation']);
+    // "  " is how the model wrote the file's "\t\t"; a deeper line keeps what it has beyond that.
+    expect(html).toBe('start();\n\tif (ready) {\n\t\tgo();\n\t\tif (fast) {\n\t\t  run();\n\t\t}\n\t}\nend();\n');
+  });
+
+  it('…and a 4-space file edited in 2-space steps keeps its own steps (the verifier’s example)', () => {
+    const file = '    x();\n        a();\n';
+    const { html, levels } = ok(applyEdits(file, [{ oldString: 'x();\n  a();', newString: 'x();\n  b();\n  a();' }]));
+    expect(levels).toEqual(['indentation']);
+    expect(html).toBe('    x();\n        b();\n        a();\n');
+  });
+
+  it('a replacement line indented like no oldString line falls back to the first line’s shift', () => {
+    const { html } = ok(applyEdits('\t\tgo();\n', [{ oldString: '    go();', newString: '    go();\n  stop();' }]));
+    expect(html).toBe('\t\tgo();\n\t\tstop();\n');
   });
 
   it('never guesses: the same lines at two indentations are refused', () => {
@@ -193,7 +264,7 @@ describe('applyEdits — a tolerant level never lands inside a token (verify sli
     const crlf = APP.split('\n').join('\r\n');
     const lineEndings = ok(applyEdits(crlf, [{ oldString: 'count += 1;\n        render()', newString: 'count += 2;\n        draw()' }]));
     expect(lineEndings.levels).toEqual(['line-endings']);
-    expect(lineEndings.html).toContain('count += 2;\n        draw();\r\n');
+    expect(lineEndings.html).toContain('count += 2;\r\n        draw();\r\n');
 
     const indentation = ok(applyEdits(APP, [{ oldString: 'function inc() {\n  count += 1', newString: 'function inc() {\n  count += 2' }]));
     expect(indentation.levels).toEqual(['indentation']);
@@ -265,7 +336,7 @@ describe('parseEditBlocks — the tool-free grammar', () => {
 
   it('a block cut off before its REPLACE marker makes the reply incomplete — and no partial edit list is offered', () => {
     const reply = `${block('one', 'uno')}\n${EDIT_BLOCK_MARKERS.search}\ntwo\n${EDIT_BLOCK_MARKERS.divider}\ndo`;
-    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true });
+    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-block', line: 6 } });
   });
 
   it('prose with no blocks yields nothing', () => {
@@ -279,18 +350,22 @@ describe('parseEditBlocks — the tool-free grammar', () => {
   it('a block that lost its REPLACE line is never closed by the NEXT block’s marker (verify slice 2, finding 1)', () => {
     const { search, divider, replace } = EDIT_BLOCK_MARKERS;
     const reply = [search, 'const a = 1;', divider, 'const a = 2;', search, 'const b = 1;', divider, 'const b = 2;', replace].join('\n');
-    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true });
+    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true, fault: { reason: 'nested-marker', line: 5 } });
   });
 
   it('a block with no divider is not completed by a later block’s divider either', () => {
     const { search, divider, replace } = EDIT_BLOCK_MARKERS;
     const reply = [search, 'const a = 1;', replace, search, 'const b = 1;', divider, 'const b = 2;', replace].join('\n');
-    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true });
+    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true, fault: { reason: 'missing-divider', line: 3 } });
   });
 
   it('a reply cut inside the next block’s opening marker is incomplete (verify slice 2, finding 5)', () => {
     for (const cut of ['<<<<<<< SEAR', '<<<<<<< ', '<<<<<<<', '<<<', '<<<<<<< SEAR\n', '<']) {
-      expect(parseEditBlocks(`${block('one', 'uno')}\n\n${cut}`), JSON.stringify(cut)).toEqual({ edits: [], incomplete: true });
+      expect(parseEditBlocks(`${block('one', 'uno')}\n\n${cut}`), JSON.stringify(cut)).toEqual({
+        edits: [],
+        incomplete: true,
+        fault: { reason: 'cut-marker', line: 7 },
+      });
     }
   });
 
@@ -298,5 +373,142 @@ describe('parseEditBlocks — the tool-free grammar', () => {
     for (const end of ['Done.', 'a < b', '<<<<<<< SEARCHING for more', '<p>']) {
       expect(parseEditBlocks(`${block('one', 'uno')}\n${end}`), end).toEqual({ edits: [{ oldString: 'one', newString: 'uno' }], incomplete: false });
     }
+  });
+});
+
+describe('parseEditBlocks — every block well-formed, or no edits and a named fault (verify slice 2 second pass, finding 1)', () => {
+  const { search, divider, replace } = EDIT_BLOCK_MARKERS;
+  const A = [search, 'const a = 1;', divider, 'const a = 2;', replace];
+  const B = [search, 'const b = 1;', divider, 'const b = 2;', replace];
+  const C = [search, 'const c = 1;', divider, 'const c = 2;', replace];
+  const EDIT_A = { oldString: 'const a = 1;', newString: 'const a = 2;' };
+  const EDIT_B = { oldString: 'const b = 1;', newString: 'const b = 2;' };
+  const EDIT_C = { oldString: 'const c = 1;', newString: 'const c = 2;' };
+
+  function refused(lines: readonly string[], reason: string, line: number): void {
+    expect(parseEditBlocks(lines.join('\n')), lines.join(' / ')).toEqual({ edits: [], incomplete: true, fault: { reason, line } });
+  }
+
+  it('a block that lost its OWN opening line refuses the reply — the other blocks are not the whole change (the verifier’s first probe)', () => {
+    refused([...A.slice(1), ...B], 'stray-marker', 4);
+    refused([...A, ...B.slice(1)], 'stray-marker', 9);
+    refused([...A, 'and', ...B.slice(1), '', ...C], 'stray-marker', 10);
+  });
+
+  it('an opener with anything else on its line is not an opener, and refuses the reply (the second probe)', () => {
+    refused([...A, `${search} index.html`, ...B.slice(1)], 'malformed-marker', 6);
+    refused([`${search} index.html`, ...A.slice(1)], 'malformed-marker', 1);
+    refused([...A, `${replace} index.html`], 'malformed-marker', 6);
+    refused([...A.slice(0, 4), `${replace} // done`], 'malformed-marker', 5);
+  });
+
+  it('a lost divider', () => {
+    refused([search, 'const a = 1;', 'const a = 2;', replace], 'missing-divider', 4);
+    refused([...A, search, 'const b = 1;', 'const b = 2;', replace, ...C], 'missing-divider', 9);
+  });
+
+  it('a lost closing line: before another block, before prose, at the end of the reply', () => {
+    refused([...A.slice(0, 4), ...B], 'nested-marker', 5);
+    refused([...A.slice(0, 4), 'That is the whole change.'], 'unclosed-block', 1);
+    refused([...A, ...B.slice(0, 4)], 'unclosed-block', 6);
+    refused([...A, ...B.slice(0, 2)], 'unclosed-block', 6);
+  });
+
+  it('markers out of order', () => {
+    refused([replace, 'const a = 1;', divider, 'const a = 2;', search], 'stray-marker', 1);
+    refused([search, 'const a = 1;', replace, 'const a = 2;', divider], 'missing-divider', 3);
+    refused([divider, 'const a = 1;', search, 'const a = 2;', replace], 'missing-divider', 5);
+    refused([...A, divider, replace, search], 'stray-marker', 7);
+  });
+
+  it('a nested or repeated marker', () => {
+    refused([search, search, 'const a = 1;', divider, 'const a = 2;', replace], 'nested-marker', 2);
+    refused([search, 'const a = 1;', divider, search, 'const a = 2;', replace], 'nested-marker', 4);
+    refused([...A, replace], 'stray-marker', 6);
+    refused([...A, replace, ...B], 'stray-marker', 6);
+  });
+
+  it('a marker that appears only inside a SEARCH or REPLACE part is never content', () => {
+    // A SEARCH part cannot hold a REPLACE line, a REPLACE part cannot hold a SEARCH line: either
+    // would be read as this block's own structure by any reader, so the reply is refused.
+    refused([search, 'keep', replace, divider, 'x', replace], 'missing-divider', 3);
+    refused([search, 'x', divider, 'keep', search, replace], 'nested-marker', 5);
+    refused([search, 'x', divider, '<<<<<<<', replace], 'malformed-marker', 4);
+  });
+
+  it('stray marker lines outside any block', () => {
+    refused(['Here:', replace], 'stray-marker', 2);
+    refused([...A, '<<<<<<<', 'more prose'], 'malformed-marker', 6);
+    refused([...A, '>>>>>>>', 'more prose'], 'malformed-marker', 6);
+    refused([...A, '<<<<<<< search', 'x', divider, 'y', '>>>>>>> replace'], 'malformed-marker', 6);
+    refused(['>>>>>>> SEARCH', 'x', divider, 'y', replace], 'malformed-marker', 1);
+    // A `=======` line outside any block, in a reply that HAS blocks: a block that lost both
+    // its marker lines leaves exactly this behind.
+    refused([...A, 'const b = 1;', divider, 'const b = 2;'], 'stray-marker', 7);
+    refused(['const b = 1;', divider, 'const b = 2;', ...A], 'stray-marker', 2);
+  });
+
+  it('a `=======` line in a reply with NO blocks is a markdown underline, and lookalike lines are prose', () => {
+    expect(parseEditBlocks('Summary\n=======\nAll good.')).toEqual({ edits: [], incomplete: false });
+    for (const line of ['<<<<<<< SEARCHING for more', '<<<<<<< HEAD', '>>>>>>> feature/replace', '==========', '> quoted', '<<<< four', 'a >>>>>>> REPLACE b']) {
+      expect(parseEditBlocks([...A, line, ...B].join('\n')), line).toEqual({ edits: [EDIT_A, EDIT_B], incomplete: false });
+    }
+  });
+
+  it('cut after ANY line, a reply offers exactly its whole blocks so far — or nothing, naming the open block', () => {
+    const reply = [...A, ...B, ...C];
+    const edits = [EDIT_A, EDIT_B, EDIT_C];
+    for (let lines = 0; lines <= reply.length; lines += 1) {
+      const parsed = parseEditBlocks(reply.slice(0, lines).join('\n'));
+      if (lines % 5 === 0) expect(parsed, `${lines} lines`).toEqual({ edits: edits.slice(0, lines / 5), incomplete: false });
+      else expect(parsed, `${lines} lines`).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-block', line: lines - (lines % 5) + 1 } });
+    }
+  });
+
+  it('ONE marker line deleted, repeated, swapped for another or decorated, anywhere in a three-block reply: never a partial edit list', () => {
+    const reply = [...A, 'and', ...B, '', ...C];
+    const markers = reply.flatMap((line, index) => (line === search || line === divider || line === replace ? [index] : []));
+    expect(markers).toHaveLength(9);
+    expect(parseEditBlocks(reply.join('\n'))).toEqual({ edits: [EDIT_A, EDIT_B, EDIT_C], incomplete: false });
+    let variants = 0;
+    for (const at of markers) {
+      const marker = reply[at]!;
+      const withLine = (...lines: string[]): string[] => [...reply.slice(0, at), ...lines, ...reply.slice(at + 1)];
+      const damaged: [string, string[]][] = [
+        ['deleted', withLine()],
+        ['given a file name', withLine(`${marker} index.html`)],
+        ...[search, divider, replace].filter((other) => other !== marker).map((other): [string, string[]] => [`swapped for ${other}`, withLine(other)]),
+      ];
+      // A second `=======` inside a block is replacement TEXT (pinned above), so repeating a
+      // divider is not damage; a lower-case divider is the same line.
+      if (marker !== divider) damaged.push(['repeated', withLine(marker, marker)], ['in lower case', withLine(marker.toLowerCase())]);
+      for (const [what, lines] of damaged) {
+        const parsed = parseEditBlocks(lines.join('\n'));
+        const label = `the marker on line ${at + 1} ${what}`;
+        expect(parsed.edits, label).toEqual([]);
+        expect(parsed.incomplete, label).toBe(true);
+        expect(parsed.fault?.reason, label).toMatch(/^[a-z]+(-[a-z]+)+$/);
+        expect(parsed.fault?.line, label).toBeGreaterThan(0);
+        variants += 1;
+      }
+    }
+    expect(variants).toBe(9 * 4 + 6 * 2);
+  });
+
+  it('a reply that holds a document cut short offers no edits either — the change the model was sending is not complete', () => {
+    const reply = [...A, '', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
+    expect(parseEditBlocks(reply)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-document', line: 7 } });
+  });
+
+  it('a document’s own `=======` line is its text; a marker line is structure there too', () => {
+    const page = ['<!doctype html>', '<html><body>', '<pre>', divider, '</pre>', '</body>', '</html>'];
+    expect(parseEditBlocks(page.join('\n'))).toEqual({ edits: [], incomplete: false });
+    // A SEARCH marker ends an unfinished document (a snippet quoted before the edit): the block
+    // is read, never the document around it.
+    expect(parseEditBlocks(['```html', ...page.slice(0, 2), '```', 'The change:', ...A].join('\n'))).toEqual({ edits: [EDIT_A], incomplete: false });
+    expect(parseEditBlocks([...page.slice(0, 3), ...A, ...page.slice(4)].join('\n'))).toEqual({ edits: [EDIT_A], incomplete: false });
+    refused([...page.slice(0, 3), ...A.slice(1), ...page.slice(4)], 'stray-marker', 7);
+    refused([...page.slice(0, 3), `${search} index.html`, ...page.slice(4)], 'malformed-marker', 4);
+    refused([...page.slice(0, 3), ...A.slice(0, 4), ...page.slice(4)], 'unclosed-block', 4);
   });
 });

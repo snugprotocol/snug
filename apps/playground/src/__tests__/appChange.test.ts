@@ -267,6 +267,284 @@ describe('extractAppChange (AC7)', () => {
   });
 });
 
+describe('a damaged edit block never yields a partial change (verify slice 2 second pass, finding 1)', () => {
+  const { search, divider, replace } = EDIT_BLOCK_MARKERS;
+  const current = 'const a = 1;\nconst b = 1;';
+  const A = [search, 'const a = 1;', divider, 'const a = 2;', replace];
+  const B = [search, 'const b = 1;', divider, 'const b = 2;', replace];
+
+  it('a block that lost its opening line: nothing is applied, and the miss names the line (the verifier’s two probes)', () => {
+    const first = extractAppChange([...A.slice(1), ...B].join('\n'), current);
+    expect(first).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    if (first.kind === 'miss') expect(first.message).toMatch(/^Line 4 is an edit-block marker outside any block/);
+
+    const second = extractAppChange([...A, `${search} index.html`, ...B.slice(1)].join('\n'), current);
+    expect(second).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    if (second.kind === 'miss') expect(second.message).toMatch(/^Line 6 is not a clean edit-block marker/);
+  });
+
+  it('complete blocks, then a document that is cut off: the reply is cut off, the blocks are not applied', () => {
+    const reply = [...A, ...B, '', '```html', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
+    expect(extractAppChange(reply, current)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(reply)).toBeUndefined();
+  });
+
+  it('a complete document, then a damaged block: nothing is installed', () => {
+    const next = CURRENT.replace('red', 'blue');
+    const reply = [`\`\`\`html\n${next}\n\`\`\``, ...A.slice(0, 4)].join('\n');
+    expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(reply)).toBeUndefined();
+  });
+
+  it('a document with an edit block inside it is never installed — the block is the change, and no marker rides into the app', () => {
+    const lines = CURRENT.replace('Counter', 'Tally').split('\n');
+    const inner = block('  <button style="color: red">add</button>', '  <button style="color: blue">add</button>').split('\n');
+    const reply = [...lines.slice(0, 3), ...inner, ...lines.slice(3)].join('\n');
+    for (const text of [reply, `\`\`\`html\n${reply}\n\`\`\``]) {
+      expect(extractAppChange(text, CURRENT)).toEqual({ kind: 'edits', html: CURRENT.replace('red', 'blue'), title: 'Counter', count: 1 });
+      expect(extractAppHtml(text)).toBeUndefined();
+    }
+    // …and with the block damaged, nothing at all is.
+    const damaged = [...lines.slice(0, 3), ...inner.slice(1), ...lines.slice(3)].join('\n');
+    expect(extractAppChange(damaged, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(damaged)).toBeUndefined();
+  });
+
+  it('a snippet of the file quoted before the edit — doctype and all — does not swallow the edit', () => {
+    const quoted = '```html\n<!doctype html>\n<html><head><title>Counter</title></head>\n```';
+    const edit = block('<title>Counter</title>', '<title>Tally</title>');
+    expect(extractAppChange(`The title sits in the head:\n${quoted}\nSo:\n${edit}\n`, CURRENT)).toEqual({
+      kind: 'edits',
+      html: CURRENT.replace('Counter', 'Tally'),
+      title: 'Tally',
+      count: 1,
+    });
+    // Quoted and then nothing: the reply opened a document and never finished one.
+    expect(extractAppChange(`The title sits in the head:\n${quoted}\n`, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a document is never read out of edit-block bodies (the reader builder.ts calls today)', () => {
+    const reply = [block('<!doctype html>', '<!doctype html>\n<!-- v2 -->'), block('</body>\n</html>', '<footer>x</footer>\n</body>\n</html>')].join('\n');
+    expect(extractAppHtml(reply)).toBeUndefined();
+  });
+
+  it('every such miss is plain words for the model’s repair turn: no tool name, nothing applied', () => {
+    const replies = [
+      [...A.slice(1), ...B],
+      [...A.slice(0, 4), ...B],
+      [search, 'const a = 1;', 'const a = 2;', replace],
+      [...A, ...B.slice(0, 3)],
+      [...A, '<<<<<<< SEAR'],
+      [...A, `${search} index.html`, ...B.slice(1)],
+      ['<!doctype html>', '<html>', ...A.slice(1), '</html>'],
+      ['<!doctype html>', '<html><body>'],
+    ];
+    for (const lines of replies) {
+      const change = extractAppChange(lines.join('\n'), current);
+      expect(change, lines.join(' / ')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      if (change.kind !== 'miss') continue;
+      for (const name of TOOL_NAMES) expect(change.message, name).not.toContain(name);
+      expect(change.message).not.toContain('oldString');
+      expect(change.message).toMatch(/Nothing was changed\.$/);
+    }
+  });
+});
+
+describe('a mention of the doctype is not a document (verify slice 2 second pass, findings 2 and 4)', () => {
+  const next = CURRENT.replace('red', 'blue');
+  const MENTIONS = [
+    'I kept the <!doctype html> line',
+    'I kept the <!doctype html> line.',
+    'The `<!doctype html>` line is unchanged.',
+    'It still starts with "<!doctype html>".',
+    '(<!doctype html> stays first.)',
+    'It runs from <!doctype html> to </html>, as before.',
+    'Use `<!doctype html><html>` to start a page.',
+  ];
+
+  it('a complete UNFENCED document followed by prose that mentions <!doctype html> is still found', () => {
+    for (const mention of MENTIONS) {
+      expect(extractAppChange(`${next}\n${mention}`, CURRENT), mention).toEqual({ kind: 'document', html: next, title: 'Counter' });
+      expect(extractAppHtml(`${next}\n\n${mention}\n`), mention).toEqual({ html: next, title: 'Counter' });
+    }
+  });
+
+  it('…and so is a fenced one', () => {
+    for (const mention of MENTIONS) {
+      expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\`\n${mention}`, CURRENT), mention).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    }
+  });
+
+  it('a prose-only reply that mentions <!doctype html> is "no change found", not "cut off"', () => {
+    for (const mention of [...MENTIONS, 'A page needs <!doctype html>, then <html>.', 'Your file should start with <!doctype html> and end with </html>.']) {
+      expect(extractAppChange(mention, CURRENT), mention).toMatchObject({ kind: 'miss', reason: 'none' });
+      expect(extractAppHtml(mention), mention).toBeUndefined();
+    }
+  });
+
+  it('a doctype is a document’s start when markup follows it — or when the reply ENDS on it: that is a document starting', () => {
+    expect(extractAppChange('Sure:\n<!doctype html>', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange('Sure:\n<!doctype html>\n<html><head>', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange('Sure:\n<!doctype ht', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange('Sure: <!doctype html>\n', CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('the closing tag in trailing prose is not the document’s end', () => {
+    for (const tail of ['Remember: the file must end with </html> and nothing else.', 'I closed it with `</html>`.']) {
+      expect(extractAppChange(`${next}\n${tail}`, CURRENT), tail).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    }
+  });
+});
+
+describe('a later revision that is cut off means the reply is cut off (verify slice 2 second pass, finding 3)', () => {
+  const draft = CURRENT.replace('Counter', 'Draft');
+  const revision = CURRENT.replace('red', 'blue');
+  const cut = revision.slice(0, revision.indexOf('</body>'));
+  const fenced = `\`\`\`html\n${draft}\n\`\`\``;
+
+  it('a complete fenced draft, then a cut-off revision that is UNFENCED, plain-fenced or fenced under another name', () => {
+    for (const opening of ['', '```\n', '```xml\n', '```HTML\n', '   ```\n']) {
+      const reply = `${fenced}\nActually, better:\n${opening}${cut}`;
+      expect(extractAppChange(reply, CURRENT), JSON.stringify(opening)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(reply), JSON.stringify(opening)).toBeUndefined();
+    }
+  });
+
+  it('cut anywhere in the revision — after its first character, in its doctype, in a tag — it is cut-off', () => {
+    for (const length of [1, 2, 9, 15, 16, 20, 40]) {
+      const reply = `${fenced}\nActually, better:\n${revision.slice(0, length)}`;
+      expect(extractAppChange(reply, CURRENT), revision.slice(0, length)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(reply), revision.slice(0, length)).toBeUndefined();
+    }
+  });
+
+  it('a revision that starts mid-line', () => {
+    expect(extractAppChange(`${fenced}\nBetter: ${cut}`, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a revision that lost its </html> inside a CLOSED fence is not a document either — the draft is not installed in its place', () => {
+    const reply = `${fenced}\nActually, better:\n\`\`\`html\n${cut}\n\`\`\`\nDone.`;
+    expect(extractAppChange(reply, CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(reply)).toBeUndefined();
+  });
+
+  it('a COMPLETE revision wins whatever it is wrapped in', () => {
+    for (const [open, close] of [['', ''], ['```\n', '\n```'], ['```html\n', '\n```'], ['```html\n', '```']]) {
+      const reply = `${fenced}\nActually, better:\n${open}${revision}${close}\nDone.`;
+      expect(extractAppChange(reply, CURRENT), JSON.stringify(open)).toEqual({ kind: 'document', html: revision, title: 'Counter' });
+      expect(extractAppHtml(reply), JSON.stringify(open)).toEqual({ html: revision, title: 'Counter' });
+    }
+  });
+
+  it('a draft ABANDONED before its </html> is dropped when a complete revision follows — even one cut off inside its script', () => {
+    const scripted = (title: string): string => CURRENT.replace('Counter', title).replace('</body>', '<script>\n  let n = 0;\n  render(n);\n</script>\n</body>');
+    const abandoned = scripted('Draft');
+    for (const stop of ['</body>', 'render(n)', '<script>', 'style=']) {
+      const reply = `\`\`\`html\n${abandoned.slice(0, abandoned.indexOf(stop))}\n\`\`\`\nLet me redo that:\n\`\`\`html\n${scripted('Counter')}\n\`\`\`\n`;
+      expect(extractAppChange(reply, CURRENT), stop).toEqual({ kind: 'document', html: scripted('Counter'), title: 'Counter' });
+    }
+  });
+});
+
+describe('a fence labelled as another language holds that language’s code', () => {
+  const next = CURRENT.replace('red', 'blue');
+  const SNIPPETS = [
+    "```js\nconst page = '<!doctype html><html><body>' + rows + '</body></html>';\n```",
+    '```js\nconst page = `\n<!doctype html>\n<html><body>${rows}</body></html>`;\n```',
+    '```javascript\n// writes\n<!doctype html>\n<html><body></body></html>\n```',
+  ];
+
+  it('a document string in a snippet explained AFTER the app never replaces the app', () => {
+    for (const snippet of SNIPPETS) {
+      const reply = `\`\`\`html\n${next}\n\`\`\`\nThe export button builds its page like this:\n${snippet}\n`;
+      expect(extractAppChange(reply, CURRENT), snippet).toEqual({ kind: 'document', html: next, title: 'Counter' });
+      expect(extractAppHtml(reply), snippet).toEqual({ html: next, title: 'Counter' });
+    }
+  });
+
+  it('…and alone it is "no change found" — a snippet, cut short or not, is not an app', () => {
+    for (const snippet of SNIPPETS) {
+      expect(extractAppChange(`Like this:\n${snippet}`, CURRENT), snippet).toMatchObject({ kind: 'miss', reason: 'none' });
+      expect(extractAppChange(`Like this:\n${snippet.slice(0, snippet.indexOf('</body>'))}`, CURRENT), snippet).toMatchObject({ kind: 'miss', reason: 'none' });
+    }
+  });
+
+  it('a reply wrapped in a ```markdown fence still holds its ```html block', () => {
+    const reply = `\`\`\`markdown\n# Counter\n\n\`\`\`html\n${next}\n\`\`\`\n\nEnjoy.\n\`\`\``;
+    expect(extractAppChange(reply, CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(reply.slice(0, reply.indexOf('</body>')), CURRENT)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+  });
+
+  it('a document that is what such a fence STARTS with is the app under a wrong label', () => {
+    for (const label of ['xml', 'htm', 'html5', 'text', 'js']) {
+      expect(extractAppChange(`\`\`\`${label}\n${next}\n\`\`\``, CURRENT), label).toEqual({ kind: 'document', html: next, title: 'Counter' });
+      expect(extractAppChange(`\`\`\`${label}\n\n${next.slice(0, 60)}`, CURRENT), label).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    }
+  });
+});
+
+describe('text inside a document is not structure', () => {
+  const page = [
+    '<!doctype html>',
+    '<html><head><title>Editor</title></head>',
+    '<body data-hint="ends with </html>">',
+    '<!-- </html> -->',
+    '<textarea><!doctype html>',
+    '<html><body></body></html></textarea>',
+    '<iframe srcdoc="<!doctype html><html></html>"></iframe>',
+    '<script>',
+    '  const prompt = `',
+    '```',
+    '=======',
+    '<!doctype html>',
+    '<html></html>',
+    '```',
+    '`;',
+    '</script>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+
+  it('a </html> or a whole document in an attribute, a comment, a textarea or a script is text: ONE document, through its real end', () => {
+    expect(extractAppChange(`\`\`\`html\n${page}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: page, title: 'Editor' });
+    expect(extractAppChange(`Here:\n${page}\nEnjoy.`, CURRENT)).toEqual({ kind: 'document', html: page, title: 'Editor' });
+  });
+
+  it('cut right after any of them, the reply is cut-off — never a shorter "document"', () => {
+    for (const end of ['ends with </html>', '<!-- </html>', '<html><body></body></html>', 'srcdoc="<!doctype html><html></html>', '<html></html>\n```']) {
+      const cut = page.slice(0, page.indexOf(end) + end.length);
+      expect(extractAppChange(`\`\`\`html\n${cut}`, CURRENT), end).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+      expect(extractAppHtml(cut), end).toBeUndefined();
+    }
+  });
+
+  it('the document runs through its LAST </html> (AC7) when markup leads up to it — never one talked about after it', () => {
+    const sample = CURRENT.replace('<body>', '<body>\n<pre><html><body></body></html></pre>');
+    expect(extractAppChange(`\`\`\`html\n${sample}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: sample, title: 'Counter' });
+    expect(extractAppChange(`Here:\n${sample}\nDone.`, CURRENT)).toEqual({ kind: 'document', html: sample, title: 'Counter' });
+    for (const tail of ['</html> is the last line.', 'It ends with <b></html></b>.', 'The last line is </html>']) {
+      expect(extractAppChange(`${sample}\n${tail}\n`, CURRENT), tail).toEqual({ kind: 'document', html: sample, title: 'Counter' });
+    }
+  });
+
+  it('a row of angle brackets is text in a document — only a line with a marker’s word is refused there', () => {
+    const art = CURRENT.replace('<body>', '<body>\n<pre>\n>>>>>>>\n<<<<<<<\n=======\n</pre>');
+    expect(extractAppChange(`\`\`\`html\n${art}\n\`\`\``, CURRENT)).toEqual({ kind: 'document', html: art, title: 'Counter' });
+  });
+
+  it('a script or frame written self-closed does not hide the document’s end', () => {
+    for (const tag of ['<script src="https://cdn.jsdelivr.net/npm/chart.js"/>', '<iframe src="about:blank" />', '<script src="app.js" />\n']) {
+      const next = CURRENT.replace('</body>', `${tag}</body>`);
+      expect(extractAppChange(`\`\`\`html\n${next}\n\`\`\``, CURRENT), tag).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    }
+  });
+
+  it('a document keeps the reply’s own bytes — CRLF line endings included', () => {
+    const crlf = CURRENT.replace('red', 'blue').split('\n').join('\r\n');
+    expect(extractAppChange(`Here:\r\n\`\`\`html\r\n${crlf}\r\n\`\`\`\r\n`, CURRENT)).toEqual({ kind: 'document', html: crlf, title: 'Counter' });
+  });
+});
+
 describe('WEBLLM_BUILD_SUFFIX teaches the block grammar (AC7)', () => {
   it('its own worked example parses to exactly one edit — the instruction and the parser cannot drift', () => {
     const parsed = parseEditBlocks(WEBLLM_BUILD_SUFFIX);
