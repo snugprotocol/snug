@@ -90,7 +90,7 @@
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | Adapters: Models API client, capability parser, request-params function, named failures | — | opus | high | in-progress | |
+| 1 | Adapters: Models API client, capability parser, request-params function, named failures | — | opus | high | done | 07853d8 |
 | 2 | Adapters: Messages wire sends the level, carries thinking blocks, names a refusal, scrubs the key | 1 | opus | high | open | |
 | 3 | Playground state: account list per key generation, level row, one effort read per send, adapter arm | 2 | opus | high | open | |
 | 4 | Playground UI: Settings, chip, app pin and builder selects offer account models and levels | 3 | sonnet | medium | open | |
@@ -146,3 +146,10 @@ Only [stop-list](../../engineering/PROCESS.md#when-the-agent-stops-for-the-owner
   - Forced `tool_choice` (`any` / `tool`) and assistant prefill are 400s on several current models; `stop_reason: "refusal"` arrives with HTTP 200 and a `stop_details` object.
 - **Merge order:** this task merges first; `TASK-20261221-proven-updates` merges `origin/main` into its branch before its adapter slice starts.
 - State: in-progress; slice 1 starts now.
+
+### 2026-12-21 — slice 1 (opus/high)
+- **Changed**: `packages/adapters` — new `anthropic-models.ts` (`listAnthropicModels`: every page, `limit=1000`, `after_id=last_id`, 20-page cap; `x-api-key`, `anthropic-version: 2026-10-21`, browser-access header, `redirect:'error'`; base pinned, no `baseUrl`; a foreign final `response.url` is refused before its status is read, then 401/403 → `ANTHROPIC_KEY_REJECTED`, 3xx/0/4xx/429/5xx/TypeError/malformed/bad cursor/cap → `ANTHROPIC_MODELS_UNAVAILABLE`; fixed sentences, no provider text, unread bodies cancelled). New `anthropic-capabilities.ts` (`parseAnthropicModel`, `anthropicRequestParams`, per plan §2). `errors.ts`: `ANTHROPIC_ERROR_CODES`, `ANTHROPIC_ERROR_SENTENCES` (incl. `MODEL_REFUSED`), `anthropicErrorResult`. `index.ts` exports. Tests first: `anthropic-models.test.ts`, `anthropic-capabilities.test.ts` (74 tests; fake key, fake fetch); fixture `fixtures/anthropic/models-list.json` + `PROVENANCE.md` (transcribed, one model per F4 shape).
+- **Tests**: `pnpm --filter @snugprotocol/adapters test` · tree 9158052 · exit 0 (20 files, 327 tests)
+- **Tests**: `pnpm --filter server test` · tree 9158052 · exit 0 (15 files, 126 tests)
+- Note: a fresh worktree needs `pnpm --filter "server^..." build` (protocol, runner, adapters `dist`) before these; done here. The first adapters run hit vitest's `onTaskUpdate` RPC timeout at load average ~200 (all tests passed); the rerun was clean. `gitleaks dir packages/adapters/src`: no finding in the new files.
+- **Deviations**: (1) an abort returns the existing `CANCELLED` result, not a third Anthropic code — a superseded fetch is not a failure to name (S3's store ignores it). (2) `retryable`: network/CORS, 429, 5xx true; redirect, foreign URL, other 4xx, malformed, page cap false. (3) A repeated id keeps its first place; a `has_more` page whose `last_id` fails `isModelId` is malformed (the cursor goes into a URL). (4) Exported beyond the plan's list: `ANTHROPIC_MODELS_API_VERSION` and the types `ListAnthropicModelsOptions`, `AnthropicModelsResult`, `AnthropicRequestParams`, `AnthropicErrorCode`; `anthropicErrorResult` is internal (S2 uses it for `MODEL_REFUSED`). (5) The fixture leaves out the model's `lifecycle` (no documented shape the adapter reads); `created_at`, `max_input_tokens`, `between_tools` leaves are illustrative (PROVENANCE says so). (6) Adapter sentences: "Anthropic didn't accept this API key — check it in Settings.", "Couldn't get your models from Anthropic right now — try again shortly.", "The model declined this request — rephrase it, or pick another model." (pinned by value).
