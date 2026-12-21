@@ -70,9 +70,9 @@ Rules that decide the hard cases:
   connection's service stays a provider intent even if the wording is loose.
 - A request to change what the app DOES or SHOWS — a feature, a screen, the layout, a chart,
   a fix — is `app_change`, even when it talks about the app's data ("show the total under each
-  month", "sort the entries newest first"). The data lanes are for reading or changing the
-  data itself. When you cannot tell whether the user wants their entries changed or the app
-  changed, ask a `clarification`; do not default to a data lane.
+  month", "always list the newest entries first"). The data lanes are for reading or changing
+  the data itself. When you cannot tell whether the user wants their entries changed or the
+  app changed, ask a `clarification`; do not default to a data lane.
 - A TIME or a recurrence plus something to happen then is `schedule`, even when the thing
   to happen reads like a data question or an app run ("every Friday, how much did I
   spend?" is a schedule; the question runs when it fires). A question answered NOW is not a
