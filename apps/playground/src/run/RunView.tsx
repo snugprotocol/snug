@@ -5,7 +5,7 @@
 //
 // This module is the heavy chunk (runner + sql.js driver) — it loads lazily.
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactElement } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 
@@ -31,7 +31,8 @@ import {
   openConnectionWizardForApp,
   openConnectionWizardForNetError,
 } from '../state/connectionWizard.js';
-import { useLibraryRevision } from '../platform/signals.js';
+import { libraryRevisionStore, useLibraryRevision } from '../platform/signals.js';
+import { appVersionRevision, subscribeAppVersionRevisions } from '../state/appVersionChanged.js';
 import { useStore } from '../state/store.js';
 import { getAppMeta, recordAppMeta, useAppMetaMap } from '../state/appMeta.js';
 import { userLibrary } from '../state/library.js';
@@ -219,7 +220,7 @@ export default function RunView(): ReactElement {
   // either/or media block — mobileThinkBreakpoint.test.ts byte-pins both.
   const isMobile = useMediaQuery('(max-width: 1000px)');
   const controlsRef = useRef<RunnerHost | null>(null);
-  /** Bumped when a chat edit or revert lands a new version — reloads html + frame. */
+  /** Bumped when this view brings a new version in (an own edit, a revert, an update taken) — reloads html + frame. */
   const [contentEpoch, setContentEpoch] = useState(0);
   // Threads (AC19/AC20). The MAIN thread is the app's real conversation — usually the
   // builder thread that produced it (`thr-<uuid>` with app_id set), not the synthetic
@@ -281,14 +282,6 @@ export default function RunView(): ReactElement {
       cancelled = true;
     };
   }, [id, chat.busy, threadId]);
-
-  // A chat edit for this app landed a new version → reload the code and remount.
-  useEffect(() => {
-    if (chat.lastArtifact?.artifactId === id && chat.lastArtifact.version !== undefined) {
-      setContentEpoch((epoch) => epoch + 1);
-      setFrameEpoch((epoch) => epoch + 1);
-    }
-  }, [chat.lastArtifact, id]);
 
   // Linked-device history-sync state for the header indicator (ADR-0037 §4).
   const [sidecarSync, setSidecarSync] = useState<SidecarSyncState | undefined>(undefined);
@@ -625,8 +618,14 @@ export default function RunView(): ReactElement {
     };
   }, [id, navigate]);
 
+  /**
+   * The signals as they stood when the mounted html was READ: a version change after this is one
+   * the frame has not seen; one before it is already on screen (see the reconcile below).
+   */
+  const loadedAt = useRef<{ version: number; library: number }>({ version: 0, library: 0 });
   useEffect(() => {
     let cancelled = false;
+    loadedAt.current = { version: appVersionRevision(id)?.revision ?? 0, library: libraryRevisionStore.get() };
     setHtmlState({ phase: 'loading' });
     setReadySeen(false);
     setAnnounceTimedOut(false);
@@ -668,30 +667,46 @@ export default function RunView(): ReactElement {
   }, [id, contentEpoch]);
 
   /**
-   * THE VERSION CAN CHANGE UNDERNEATH THIS VIEW (K6). On the local runner the agent hands a
-   * new version in while the user is inside the app: an unedited copy takes it at once, in
-   * the file — and the frame on screen is still the old html. The host bumps
-   * `libraryRevision`; this re-reads the app's code and, when it is no longer what is
-   * mounted, OFFERS the reload. It never swaps the frame itself: what the user was doing in
-   * the app is theirs until they say so.
+   * THE VERSION CAN CHANGE UNDERNEATH THIS VIEW (K6; TASK-20261221-proven-updates AC6). The frame
+   * follows the FILE, not a thread: an edit written by any thread of this app (a builder thread
+   * still running after the user navigated here — ADR-0062), a hand-in from the agent, an update
+   * taken in the header. Two signals say "re-read the app's code": the version fan-out every writer
+   * calls (`onAppVersionChanged` — a per-app counter with the change's source) and the host's
+   * `libraryRevision` (an agent hand-in). When what the file holds is no longer what is mounted:
    *
-   * Compared against the html this view LOADED, so a version this view brought in itself (a
-   * chat edit, a revert, an update taken from the header — all `contentEpoch`) is never
-   * announced as the agent's: by the time it is mounted it is what the file holds.
+   * - the newest change since the mounted html was read is the user's OWN (a chat edit, from any
+   *   thread): it is what they asked for, so the frame swaps on its own — when the app is idle
+   *   (below), with an "update ready — apply now" strip while it waits;
+   * - otherwise the swap is OFFERED and never taken underneath the user (ADR-0045): what they were
+   *   doing in the app is theirs until they say so. Only the host's library signal offers it — a
+   *   non-own version changed without one (a starter or agent update taken in this view's header)
+   *   is this view's own act, about to be brought in by its `onUpdated`, and is never announced as
+   *   someone else's.
+   *
+   * Compared against the html this view LOADED, so a version this view brought in itself (all
+   * `contentEpoch`) is never announced: by the time it is mounted it is what the file holds.
    */
   const libraryRevision = useLibraryRevision();
+  const versionChange = useSyncExternalStore(subscribeAppVersionRevisions, () => appVersionRevision(id), () => appVersionRevision(id));
   const mountedHtml = htmlState.phase === 'ready' ? htmlState.html : undefined;
   const [agentUpdated, setAgentUpdated] = useState(false);
+  const [ownUpdateReady, setOwnUpdateReady] = useState(false);
   useEffect(() => {
     if (isUnownedId(id) || mountedHtml === undefined) {
       setAgentUpdated(false);
+      setOwnUpdateReady(false);
       return;
     }
     let cancelled = false;
     userLibrary()
       .getHtml(id)
       .then((html) => {
-        if (!cancelled) setAgentUpdated(html !== undefined && html !== mountedHtml);
+        if (cancelled) return;
+        const changed = html !== undefined && html !== mountedHtml;
+        const since = loadedAt.current;
+        const ownSinceLoad = versionChange !== undefined && versionChange.revision > since.version && versionChange.source === 'own';
+        setOwnUpdateReady(changed && ownSinceLoad);
+        setAgentUpdated(changed && !ownSinceLoad && libraryRevision !== since.library);
       })
       .catch(() => {
         /* a read that fails offers nothing; the next bump reads again */
@@ -699,21 +714,39 @@ export default function RunView(): ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [id, libraryRevision, mountedHtml]);
+  }, [id, libraryRevision, versionChange, mountedHtml]);
+  /** Take what the file holds now: re-read the code and remount the frame on it. */
+  const reloadFromFile = useCallback((): void => {
+    setContentEpoch((epoch) => epoch + 1);
+    setFrameEpoch((epoch) => epoch + 1);
+  }, []);
   /**
-   * The reload the user asked for lands when the app is IDLE: a frame remounted while a
-   * think is in flight drops the reply it was promised (the host's `post()` to a destroyed
-   * frame goes nowhere), and a chat turn still editing this app is about to write a version
-   * of its own. So the click ARMS it and this takes it the moment nothing is in flight.
+   * The user's own change swaps the moment no THINK is in flight: a frame remounted mid-think
+   * drops the reply it was promised (the host's `post()` to a destroyed frame goes nowhere). A chat
+   * turn still running is no reason to wait — that turn is what wrote the version.
+   */
+  const appIdle = inspector.inFlight === 0;
+  useEffect(() => {
+    if (!ownUpdateReady || !appIdle) return;
+    setOwnUpdateReady(false);
+    reloadFromFile();
+  }, [ownUpdateReady, appIdle, reloadFromFile]);
+  const applyOwnUpdateNow = useCallback((): void => {
+    setOwnUpdateReady(false);
+    reloadFromFile();
+  }, [reloadFromFile]);
+  /**
+   * The OFFERED reload lands when the app is IDLE: no think in flight (as above), and no chat turn
+   * still editing this app — it is about to write a version of its own. So the click ARMS it and
+   * this takes it the moment nothing is in flight.
    */
   const [reloadArmed, setReloadArmed] = useState(false);
-  const idle = inspector.inFlight === 0 && !chat.busy;
+  const idle = appIdle && !chat.busy;
   useEffect(() => {
     if (!reloadArmed || !idle) return;
     setReloadArmed(false);
-    setContentEpoch((epoch) => epoch + 1);
-    setFrameEpoch((epoch) => epoch + 1);
-  }, [reloadArmed, idle]);
+    reloadFromFile();
+  }, [reloadArmed, idle, reloadFromFile]);
 
   // Capability reveal has a floor: host-ready seen but no announce after the grace
   // period → show the library name in plain style instead of shimmering forever.
@@ -1326,6 +1359,21 @@ export default function RunView(): ReactElement {
             <div className="connection-note-actions">
               <Button variant="primary" data-testid="agent-updated-reload" disabled={reloadArmed} onClick={() => setReloadArmed(true)}>
                 {reloadArmed ? 'reloading when the app finishes thinking…' : 'reload'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {ownUpdateReady && !appIdle ? (
+          // AC6: the user's own change is saved and waits only for the app's think to land. The
+          // same strip family and place as the offer above; "apply now" takes it at once.
+          <div className="connection-note is-strip" role="status" data-testid="own-update-ready">
+            <div className="connection-note-lead">
+              <p className="connection-note-title">update ready</p>
+              <p className="connection-note-body">your change is saved. it goes live when the app finishes thinking — or apply it now.</p>
+            </div>
+            <div className="connection-note-actions">
+              <Button variant="primary" data-testid="own-update-apply" onClick={applyOwnUpdateNow}>
+                apply now
               </Button>
             </div>
           </div>
