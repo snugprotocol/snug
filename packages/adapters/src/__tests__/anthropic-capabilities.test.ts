@@ -26,13 +26,13 @@ const ALL_FIVE = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 describe('parseAnthropicModel — one shape per row', () => {
   it.each([
-    ['adaptive, every level, disabled refused', 'claude-opus-5-5', ALL_FIVE, true, 128_000],
-    ['adaptive, disabled accepted', 'claude-sonnet-5', ALL_FIVE, true, 128_000],
-    ['adaptive, xhigh null', 'claude-opus-4-6', ['low', 'medium', 'high', 'max'], true, 128_000],
-    ['effort without adaptive', 'claude-opus-4-5', ['low', 'medium', 'high'], false, 64_000],
-    ['no effort, enabled only', 'claude-haiku-4-5', [], false, 64_000],
-  ])('%s', (_shape, id, levels, adaptive, maxTokens) => {
-    expect(parsed(id)).toEqual({ id, name: raw(id)['display_name'], levels, adaptive, maxTokens });
+    ['adaptive, every level, disabled refused', 'claude-opus-5-5', ALL_FIVE, true, 128_000, 1_000_000],
+    ['adaptive, disabled accepted', 'claude-sonnet-5', ALL_FIVE, true, 128_000, 1_000_000],
+    ['adaptive, xhigh null', 'claude-opus-4-6', ['low', 'medium', 'high', 'max'], true, 128_000, 1_000_000],
+    ['effort without adaptive', 'claude-opus-4-5', ['low', 'medium', 'high'], false, 64_000, 200_000],
+    ['no effort, enabled only', 'claude-haiku-4-5', [], false, 64_000, 200_000],
+  ])('%s', (_shape, id, levels, adaptive, maxTokens, maxInputTokens) => {
+    expect(parsed(id)).toEqual({ id, name: raw(id)['display_name'], levels, adaptive, maxTokens, maxInputTokens });
   });
 
   it('keeps the levels in the API’s key order, not a fixed ladder', () => {
@@ -53,6 +53,7 @@ describe('parseAnthropicModel — one shape per row', () => {
       levels: [],
       adaptive: false,
       maxTokens: 128_000,
+      maxInputTokens: 1_000_000,
     });
   });
 
@@ -106,6 +107,62 @@ describe('parseAnthropicModel — one shape per row', () => {
     }
   });
 
+  it('keeps the input ceiling beside the output one (max_input_tokens → maxInputTokens)', () => {
+    expect(parsed('claude-opus-5-5')).toMatchObject({ maxTokens: 128_000, maxInputTokens: 1_000_000 });
+    expect(parsed('claude-haiku-4-5')).toMatchObject({ maxTokens: 64_000, maxInputTokens: 200_000 });
+  });
+
+  it('an absent max_input_tokens is left out, and the output ceiling is still kept', () => {
+    const model = raw('claude-opus-5-5');
+    delete model['max_input_tokens'];
+    const result = parseAnthropicModel(model);
+    expect(result).not.toHaveProperty('maxInputTokens');
+    expect(result?.maxTokens).toBe(128_000);
+  });
+
+  it('a max_input_tokens that is not a positive integer is left out', () => {
+    for (const bad of [0, -1, 1.5, '1000000', null, Number.MAX_SAFE_INTEGER + 2, Number.NaN, Number.POSITIVE_INFINITY, {}, [1_000_000]]) {
+      const model = raw('claude-opus-5-5');
+      model['max_input_tokens'] = bad;
+      const result = parseAnthropicModel(model);
+      expect(result).not.toHaveProperty('maxInputTokens');
+      expect(result?.maxTokens).toBe(128_000);
+    }
+  });
+
+  it('the two ceilings are read independently — a bad max_tokens does not drop the input ceiling', () => {
+    const model = raw('claude-opus-5-5');
+    model['max_tokens'] = '128000';
+    const result = parseAnthropicModel(model);
+    expect(result).not.toHaveProperty('maxTokens');
+    expect(result?.maxInputTokens).toBe(1_000_000);
+  });
+
+  it('thinking.supported false → not adaptive, even when the adaptive leaf says supported', () => {
+    const model = raw('claude-opus-5-5');
+    (model['capabilities'] as { thinking: { supported: unknown } }).thinking.supported = false;
+    expect(parseAnthropicModel(model)).toMatchObject({ adaptive: false, levels: ALL_FIVE });
+  });
+
+  it('thinking.supported absent or not literally true → not adaptive (nothing is assumed)', () => {
+    for (const bad of [undefined, null, 'true', 1, { supported: true }]) {
+      const model = raw('claude-opus-5-5');
+      const thinking = (model['capabilities'] as { thinking: Record<string, unknown> }).thinking;
+      if (bad === undefined) delete thinking['supported'];
+      else thinking['supported'] = bad;
+      expect(parseAnthropicModel(model)?.adaptive).toBe(false);
+    }
+  });
+
+  it('thinking.supported true alone is not adaptive — the adaptive leaf must say so too', () => {
+    const model = raw('claude-opus-5-5');
+    const thinking = (model['capabilities'] as { thinking: Record<string, unknown> }).thinking;
+    thinking['types'] = { enabled: { supported: true } };
+    expect(parseAnthropicModel(model)?.adaptive).toBe(false);
+    delete thinking['types'];
+    expect(parseAnthropicModel(model)?.adaptive).toBe(false);
+  });
+
   it('a model whose id fails isModelId is dropped (the settings boundary, ADR-0078 §6)', () => {
     for (const id of ['', 'has space', 'a/b', '../x', 42, undefined]) {
       const model = raw('claude-opus-5-5');
@@ -125,7 +182,7 @@ describe('anthropicRequestParams — only what the model admits', () => {
   // Whatever a row produces, these are never in it (plan F4: each 400s on some current model).
   const assertNeverForbidden = (params: object): void => {
     const json = JSON.stringify(params);
-    for (const forbidden of ['budget_tokens', '"enabled"', '"disabled"', 'between_tools', 'temperature', 'top_p', 'top_k', 'tool_choice']) {
+    for (const forbidden of ['budget_tokens', '"enabled"', '"disabled"', 'between_tools', 'temperature', 'top_p', 'top_k', 'tool_choice', 'max_input_tokens', 'InputTokens']) {
       expect(json).not.toContain(forbidden);
     }
     expect(Object.keys(params).every((key) => ['thinking', 'output_config', 'maxTokensCap'].includes(key))).toBe(true);
@@ -165,6 +222,29 @@ describe('anthropicRequestParams — only what the model admits', () => {
     (model['capabilities'] as { effort: Record<string, unknown> }).effort['ultra'] = { supported: true };
     const params = anthropicRequestParams(parseAnthropicModel(model), 'ultra');
     expect(params).toEqual({ thinking: { type: 'adaptive' }, output_config: { effort: 'ultra' }, maxTokensCap: 128_000 });
+    assertNeverForbidden(params);
+  });
+
+  it('thinking.supported false: a chosen level goes alone — no thinking is sent to a model whose tree says it has none', () => {
+    const model = raw('claude-opus-5-5');
+    (model['capabilities'] as { thinking: { supported: unknown } }).thinking.supported = false;
+    const params = anthropicRequestParams(parseAnthropicModel(model), 'high');
+    expect(params).toEqual({ output_config: { effort: 'high' }, maxTokensCap: 128_000 });
+    assertNeverForbidden(params);
+  });
+
+  it('the input ceiling is never sent and never becomes the cap', () => {
+    const model = parsed('claude-opus-5-5');
+    expect(model.maxInputTokens).toBe(1_000_000);
+    for (const effort of [undefined, 'high', 'nope']) {
+      const params = anthropicRequestParams(model, effort);
+      expect(params.maxTokensCap).toBe(128_000);
+      assertNeverForbidden(params);
+    }
+    const noOutputCeiling = raw('claude-opus-5-5');
+    delete noOutputCeiling['max_tokens'];
+    const params = anthropicRequestParams(parseAnthropicModel(noOutputCeiling), 'high');
+    expect(params).not.toHaveProperty('maxTokensCap');
     assertNeverForbidden(params);
   });
 

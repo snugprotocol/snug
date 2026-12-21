@@ -17,10 +17,18 @@ export interface AnthropicModel {
   readonly name: string;
   /** The effort levels marked supported, in the API's key order; empty → no level control. */
   readonly levels: readonly string[];
-  /** `capabilities.thinking.types.adaptive.supported` — whether `{type: "adaptive"}` may be sent. */
+  /**
+   * Whether `{type: "adaptive"}` may be sent: `capabilities.thinking.supported` AND
+   * `capabilities.thinking.types.adaptive.supported`, both literally `true`.
+   */
   readonly adaptive: boolean;
   /** The model's own `max_tokens` ceiling, when the API states a positive integer. */
   readonly maxTokens?: number;
+  /**
+   * The model's input ceiling (`max_input_tokens`), when the API states a positive integer.
+   * Read by callers that budget context; never sent on a request.
+   */
+  readonly maxInputTokens?: number;
 }
 
 /** The request fields a chosen model and level produce. `maxTokensCap` clamps, never raises. */
@@ -39,15 +47,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** A capability leaf counts only when it is literally `{ supported: true }`. */
 const isSupported = (leaf: unknown): boolean => isRecord(leaf) && leaf['supported'] === true;
 
+/** A token ceiling counts only when it is a positive safe integer; anything else is unknown. */
+const isTokenCeiling = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
 function levelsOf(capabilities: Record<string, unknown>): string[] {
   const effort = capabilities['effort'];
   if (!isRecord(effort) || effort['supported'] !== true) return [];
   return Object.keys(effort).filter((key) => key !== 'supported' && LEVEL_PATTERN.test(key) && isSupported(effort[key]));
 }
 
+/**
+ * Gated on the branch as `levelsOf` is: a `thinking` that is not itself supported admits no
+ * thinking type, whatever a leaf under it says. Errs toward sending less — a level works
+ * without thinking (plan F3).
+ */
 function adaptiveOf(capabilities: Record<string, unknown>): boolean {
   const thinking = capabilities['thinking'];
-  if (!isRecord(thinking)) return false;
+  if (!isRecord(thinking) || thinking['supported'] !== true) return false;
   const types = thinking['types'];
   return isRecord(types) && isSupported(types['adaptive']);
 }
@@ -63,12 +80,14 @@ export function parseAnthropicModel(raw: unknown): AnthropicModel | undefined {
   const displayName = raw['display_name'];
   const capabilities = isRecord(raw['capabilities']) ? raw['capabilities'] : undefined;
   const maxTokens = raw['max_tokens'];
+  const maxInputTokens = raw['max_input_tokens'];
   return {
     id,
     name: typeof displayName === 'string' && displayName.trim() !== '' ? displayName : id,
     levels: capabilities === undefined ? [] : levelsOf(capabilities),
     adaptive: capabilities === undefined ? false : adaptiveOf(capabilities),
-    ...(typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
+    ...(isTokenCeiling(maxTokens) ? { maxTokens } : {}),
+    ...(isTokenCeiling(maxInputTokens) ? { maxInputTokens } : {}),
   };
 }
 
@@ -77,7 +96,8 @@ export function parseAnthropicModel(raw: unknown): AnthropicModel | undefined {
  * `thinking` and no `output_config`: the model's own default applies (plan F3). A listed level →
  * `output_config.effort`, plus `thinking: {type: "adaptive"}` only when the model admits it (a
  * model with effort but no adaptive thinking takes the level alone). No model info — no list
- * was fetched — sends nothing, because nothing is known to be admitted.
+ * was fetched — sends nothing, because nothing is known to be admitted. `maxInputTokens` is
+ * never read here: it is a fact about the model, not a request field.
  */
 export function anthropicRequestParams(model?: AnthropicModel, effort?: string): AnthropicRequestParams {
   if (model === undefined) return {};
