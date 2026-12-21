@@ -1,6 +1,6 @@
 # TASK-20261221-proven-updates: a change asked for in an app's chat always lands in the running app — or says exactly why not
 
-- **Status**: planned
+- **Status**: in-progress
 - **Owner**: Jeetu (conductor session: Fable 5.2)
 - **Risk tier**: high (`packages/runner` is touched — a second sandboxed frame and a host-injected boot reporter; C2 negative tests required)
 - **Branch**: `feat/TASK-20261221-proven-updates` (worktree `/Users/jeetu/SnugProtocol/snug-proven-updates`, off `origin/main` @ `d02e433`)
@@ -74,10 +74,10 @@ The rehearsal verdict is returned to the model *inside the tool call that propos
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | S1 — runner boot reporter + the host's opt-in report seat + `judgeRehearsal`, C2 negatives (AC1 runner half, AC3 reducer) | — | fable | high | open | |
-| 2 | S2 — one edit engine: tolerant unique-match ladder, tool-free edit blocks, last-`</html>` extraction, whole-or-refuse html context (AC7, AC8 context half) | — | opus | high | open | |
-| 3 | S3 — routing fails toward the builder: `unrouted` route + its dispatch, `request_app_change` tool def, classifier prompt + goldens, host stubs, demo brain never overwrites (AC9 router half, AC10) | — | opus | high | open | |
-| 4 | S4 — the frame follows the file: version fan-out counter, RunView reconcile, idle-gated swap with the ready strip (AC6) | — | opus | high | open | |
+| 1 | S1 — runner boot reporter + the host's opt-in report seat + `judgeRehearsal`, C2 negatives (AC1 runner half, AC3 reducer) | — | fable | high | in-progress | |
+| 2 | S2 — one edit engine: tolerant unique-match ladder, tool-free edit blocks, last-`</html>` extraction, whole-or-refuse html context (AC7, AC8 context half) | — | opus | high | in-progress | |
+| 3 | S3 — routing fails toward the builder: `unrouted` route + its dispatch, `request_app_change` tool def, classifier prompt + goldens, host stubs, demo brain never overwrites (AC9 router half, AC10) | — | opus | high | in-progress | |
+| 4 | S4 — the frame follows the file: version fan-out counter, RunView reconcile, idle-gated swap with the ready strip (AC6) | — | opus | high | in-progress | |
 | 5 | S5 — proven commit: RehearsalHost + rehearse.ts (guarded snapshot, lazy baseline, defanged reasons), sink verify seam with per-app queue and held results, tool results, server-mode hold (AC1 playground half, AC2, AC3, AC4) | 1,2,3,4 | fable | high | open | |
 | 6 | S6 — outcome contract: outcome + stopReason, tool-free repair call, routed-feature follow-up, `request_app_change` hand-over, AC8 refusal surfaced, the not-changed notice with retry (AC5, AC8, AC9) | 5 | opus | high | open | |
 | 7 | S7 — Playwright proof with an e2e-only scripted brain (AC11) + ADR-0082, architecture, code map, security delta, lessons | 6 | opus | high | open | |
