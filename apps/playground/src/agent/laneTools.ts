@@ -20,6 +20,10 @@
 //  - schedule: ONLY `schedule_propose` — no card, no data tool, nothing that writes; where the
 //    host does not schedule at all the turn runs tool-free and the model answers in words.
 //  - answer: the choice card + `access_propose` under the offer rule.
+//  - THE HAND-OVER (TASK-20261221-proven-updates AC9): data, provider and answer also hold
+//    `request_app_change` — no tool there writes code, so a change request routed to one of them
+//    is handed to the feature lane through the hook's `onAppChangeRequest`, never answered in
+//    prose that changes nothing. The schedule lane keeps its one tool (ADR-0074 §4).
 //
 // THE OFFER RULE (D-PR2-11; B-Q7) is lane-based, not brain-based: `access_propose` rides the
 // data and answer lanes for an OWNED app (a starter preview's chat may not ask what its frame
@@ -40,6 +44,7 @@ import type { AccessProposal } from './accessProposeTool.js';
 import type { AccessWriteCardState } from './accessWriteCard.js';
 import type { RoutedLane } from './chatRouter.js';
 import type { PendingWriteProposal, SharedTablesSeat } from './dataTools.js';
+import type { OnAppChangeRequest } from './requestAppChangeTool.js';
 
 /** What the lane tool selection needs from the turn — the seams, never React state. */
 export interface LaneToolDeps {
@@ -65,6 +70,11 @@ export interface LaneToolDeps {
   accessCaller?: Extract<AccessCaller, { kind: 'chat' }>;
   /** One change card per turn across own and cross-app (PR-5, D-PR5-11 (8)); `false` ⇒ not staged. */
   onAccessWriteProposal?: (card: AccessWriteCardState) => boolean;
+  /**
+   * The hand-over of a change request to the feature lane (AC9) — absent until the hook wires it
+   * (slice 6); the tool then answers that nothing was handed over and the app was not changed.
+   */
+  onAppChangeRequest?: OnAppChangeRequest;
 }
 
 /**
@@ -93,6 +103,12 @@ async function accessProposeToolFor(deps: LaneToolDeps, target: string): Promise
   ];
 }
 
+/** `request_app_change`, bound to the hook's hand-over when there is one. */
+async function requestAppChangeToolFor(deps: LaneToolDeps): Promise<AgentTool> {
+  const { buildRequestAppChangeTool } = await import('./requestAppChangeTool.js');
+  return buildRequestAppChangeTool(deps.onAppChangeRequest !== undefined ? { onRequest: deps.onAppChangeRequest } : {});
+}
+
 export async function laneToolsFor(route: RoutedLane | undefined, deps: LaneToolDeps): Promise<AgentTool[] | undefined> {
   if (route === undefined || route.lane === 'feature') return undefined;
   const target = deps.contextTarget;
@@ -113,6 +129,7 @@ export async function laneToolsFor(route: RoutedLane | undefined, deps: LaneTool
         }),
         deps.presentCardTool,
         ...(await accessProposeToolFor(deps, target)),
+        await requestAppChangeToolFor(deps),
       ];
     }
     case 'provider': {
@@ -126,6 +143,7 @@ export async function laneToolsFor(route: RoutedLane | undefined, deps: LaneTool
           onFailureCode: (code) => deps.onProviderFailureCode(target, code),
         }),
         deps.presentCardTool,
+        await requestAppChangeToolFor(deps),
       ];
     }
     case 'schedule': {
@@ -140,7 +158,7 @@ export async function laneToolsFor(route: RoutedLane | undefined, deps: LaneTool
       ];
     }
     case 'answer':
-      return [deps.presentCardTool, ...(await accessProposeToolFor(deps, target))];
+      return [deps.presentCardTool, ...(await accessProposeToolFor(deps, target)), await requestAppChangeToolFor(deps)];
     default: {
       const never: never = route;
       return never;
