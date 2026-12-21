@@ -362,7 +362,7 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 // A tool-free brain answers a change in TEXT: one whole document, or SEARCH/REPLACE edit
 // blocks, with prose and ``` fences around either. `scanReply` reads that text ONCE, line by
 // line, with one state: in prose, in a block's SEARCH part, in its REPLACE part, or in a
-// document. What counts as structure depends on that state and on nothing else:
+// document. What counts as structure is decided there, once, for every reader:
 //
 //   - A MARKER LINE — a line that holds a SEARCH or REPLACE marker, well-formed or not — is
 //     structure everywhere. It is never prose, never a block's text and never a document's
@@ -371,14 +371,17 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //     SEARCH part; in a REPLACE part and in a document it is text, in prose a markdown underline
 //     — except beside edit blocks, where it is what a block that lost both its markers leaves.
 //     A marker run with no word (`<<<<<<<`) is a fault wherever a marker is due.
-//   - A DOCUMENT starts at a doctype that markup follows and ends at its `</html>`. Between
-//     the two, the text is read as HTML reads it: inside a `<script>`, a `<style>`, a
-//     `<textarea>`, a comment or a quoted attribute value NOTHING is markup — a `</html>` or a
-//     whole inner document there is text. A document is one unit: fences and prose inside it
-//     are its text. One that never reaches its `</html>` is dropped when another unit begins
-//     after it — a later document (a draft, then its revision) or a SEARCH marker (a quoted
-//     snippet, then the edit) — and is the reply's fault when nothing does.
+//   - A DOCUMENT starts at a doctype that markup follows (in a sentence, in quotes or in a
+//     `code span` it is a mention) and ends at its `</html>`. Between the two, the text is read
+//     as HTML reads it: inside a `<script>`, a `<style>`, a `<textarea>`, a comment or a quoted
+//     attribute value NOTHING is markup — a `</html>` or a whole inner document there is text.
+//     A document is one unit: fences and prose inside it are its text. One that never reaches
+//     its `</html>` is dropped when another unit begins after it — a later document (a draft,
+//     then its revision) or a SEARCH marker (a quoted snippet, then the edit) — and is the
+//     reply's fault when nothing does.
 //   - FENCES are wrapping, not structure: a document is found fenced, plain-fenced or bare.
+//     Their labels say one thing: a fence that names another language (```js) holds that
+//     language's code, and a document only when the document is what it starts with.
 //   - THE END OF THE REPLY is a token too. A reply that ends inside a block or a document —
 //     or on the opening of one (`<`, `<<<<<<< SEAR`, `<!doctype html>`) — was cut there.
 //
