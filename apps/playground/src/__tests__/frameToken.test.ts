@@ -5,7 +5,7 @@
 // html — so no line of the app, copied into a reply, can be a marker of this turn.
 import { describe, expect, it } from 'vitest';
 
-import { frameMarkers, mintFrameToken } from '../agent/edits.js';
+import { frameEndLine, frameMarkers, mintFrameToken } from '../agent/edits.js';
 
 import { seeded } from './frameTokens.js';
 
@@ -84,7 +84,7 @@ describe('mintFrameToken', () => {
 });
 
 describe('frameMarkers', () => {
-  it('writes the six marker lines of a turn: each a stem, one space, the token', () => {
+  it('writes the five marker lines of a turn: each a stem, one space, the token', () => {
     const token = mintFrameToken('', seeded(3));
     expect(frameMarkers(token)).toEqual({
       documentOpen: `<<<<<<< DOCUMENT ${token}`,
@@ -92,8 +92,17 @@ describe('frameMarkers', () => {
       search: `<<<<<<< SEARCH ${token}`,
       divider: `======= ${token}`,
       replace: `>>>>>>> REPLACE ${token}`,
-      end: `END ${token}`,
     });
+  });
+
+  it('…and `frameEndLine` the sixth line of the frame, the END line: END, the token, and the number of units the reply sent', () => {
+    const token = mintFrameToken('', seeded(3));
+    expect(frameEndLine(token, 1)).toBe(`END ${token} 1`);
+    expect(frameEndLine(token, 12)).toBe(`END ${token} 12`);
+    expect(frameEndLine(token, 0)).toBe(`END ${token} 0`);
+    // It carries a number after the token, so it is none of the marker lines — of this turn or of another.
+    expect(Object.values(frameMarkers(token))).not.toContain(frameEndLine(token, 1));
+    expect(frameEndLine(mintFrameToken('', seeded(4)), 1)).not.toBe(frameEndLine(token, 1));
   });
 
   it('every marker line ENDS with the token, and none is a fence: a page’s own ``` lines can never be one', () => {

@@ -383,31 +383,48 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //
 //   THE TOKEN. The host mints a random token for the turn (`mintFrameToken`) that does not
 //   occur in the app's code, and teaches the grammar with it in the turn's own text. A line
-//   that ENDS with the token is a MARKER LINE — one of six (`frameMarkers`):
+//   that ENDS with the token is a MARKER LINE — one of five (`frameMarkers`) — and a reply
+//   ends with the END line, which carries the token and then a NUMBER (`frameEndLine`):
 //
 //       <<<<<<< DOCUMENT <token>        opens a whole document
 //       >>>>>>> DOCUMENT <token>        closes it
 //       <<<<<<< SEARCH <token>          opens an edit block, and its SEARCH part
 //       ======= <token>                 opens its REPLACE part
 //       >>>>>>> REPLACE <token>         closes it
-//       END <token>                     ends the reply: once, last
+//       END <token> <n>                 ends the reply: once, last — n units were sent
 //
-//   A marker line is forgiven the spaces and tabs at its edges and before its token, a CR,
-//   and a run of five to nine where seven is written — nothing more. Every other line is
-//   TEXT: a line without the token, whatever it looks like (`=======`, a fence, a doctype,
-//   the markers of the unframed grammar or of another turn), and a line that holds the token
-//   anywhere but at its end.
+//   These lines are forgiven the spaces and tabs at their edges, before the token and before
+//   the number, ONE CR, and a run of five to nine where seven is written — nothing more.
+//   Every other line is TEXT, whatever it looks like: `=======`, a fence, a doctype, the
+//   markers of the unframed grammar or of another turn, a marker line of this turn in
+//   backticks or with a full stop after it. No line refuses a reply for what it RESEMBLES —
+//   save the one the count needs: `END <token>` with no number (`no-count`).
+//
+//   THE COUNT. Text is never read, so a unit the reader does not recognise would vanish while
+//   the units beside it were installed — and the ways to mangle a marker line are an open
+//   family: recognising more of them only moves the hole. So the reply itself says how many
+//   units it sent — a whole document is 1 — and the reader checks that it read as many. Not
+//   equal: NOTHING is applied (`count-mismatch`, with both numbers). A unit lost for ANY
+//   reason is one fewer than was counted, and one the count does not include is one more:
+//   loss is detected, never guessed at. (The number is the reply's own statement, and the
+//   safeguard is as good as that: a reply that loses a block AND says one fewer is, as far as
+//   its text goes, a smaller reply that is whole — as a tooled model is that made one call
+//   fewer than it meant to.)
 //
 //   ONE STATE MACHINE OVER LINES (`readFramedReply`). Five states — outside, in a document,
 //   in a block's SEARCH part, in its REPLACE part, ended — and eight kinds of line.
 //   `FRAME_GRAMMAR` gives every pair exactly ONE outcome: the line is text, it is a step of
 //   the frame, or the reply is REFUSED by name and nothing in it is applied. Between a unit's
-//   marker lines nothing is interpreted: no fence is read, no doctype is looked for, no HTML
-//   is parsed — which is what makes a unit exact, and the reader linear.
+//   marker lines nothing is interpreted: no fence is read, no HTML is parsed — which is what
+//   makes a unit exact, and the reader linear.
 //
-//   THE RULES OF A REPLY, each a named refusal:
+//   THE RULES OF A REPLY, each a named refusal (`REPLY_FAULT_REASONS` is the closed set):
+//   - the caller says which kind of unit the turn takes — edit blocks, one document, or
+//     either — and a unit of the other kind is refused where it opens (`wrong-form`);
 //   - a document unit holds ONE complete document and nothing else: white space aside, its
-//     text starts with a doctype and ends with `</html>` (`incomplete-document`);
+//     text starts with a doctype and ends with `</html>` (`incomplete-document`), and only
+//     ONE of its lines begins with a doctype (`second-document`) — a draft and its revision
+//     between one pair of DOCUMENT lines are not a page;
 //   - one kind of unit per reply: one document (`two-documents`), or one or more blocks —
 //     never both (`blocks-and-document`). The reader does not pick;
 //   - inside a unit, a marker line the unit does not expect refuses the reply — an echoed
@@ -418,15 +435,41 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //     else it holds (`no-end-line`) — which is how a cut is seen from the text alone:
 //     between two blocks, after a whole document, at a page's inner `</html>`.
 //
-//   UNDER A TOKEN NOTHING UNFRAMED IS READ. A reply with no marker line of its turn holds no
-//   change (`nothing`) — a fenced page, a bare one, blocks of another grammar are prose there,
-//   and prose beside a unit never changes what the unit means. `extractAppChange` names such
-//   a reply for the repair call ("did not use this turn's frame").
+//   THE END LINE AT A CUT. A line ends at a line break or where the text ends, so the END
+//   line of a reply that is still streaming — or was cut by the output limit — is read from
+//   the digits that have arrived: `END <token> 1` of `END <token> 12`. That is safe by
+//   arithmetic. By then every unit of the reply has been read, and the leading digits of a
+//   number are another, smaller number: for a reply that is whole, a number cut short is
+//   always a `count-mismatch`, never a change. (A cut before the number is `no-count`; a
+//   cut anywhere before that leaves no END line.) The one cut the text cannot show is a cut
+//   inside the number of a reply that was ALREADY short of what it counted — `END <token> 1`
+//   of `…12` under ONE readable block: a caller that knows the stop reason does not install
+//   a reply the output limit cut.
+//
+//   KNOWN LIMIT of `second-document`: an app whose own text shows a document with its doctype
+//   at the START of a line (a tutorial's sample page in a <pre>, unescaped) cannot be sent
+//   as a whole document — the reply is refused by name. Edit blocks carry the same text
+//   unharmed: a block's parts are never read.
+//
+//   UNDER A TOKEN NOTHING UNFRAMED IS READ. A reply with no unit, and no END line that counts
+//   one, holds no change (`nothing`) — a fenced page, a bare one, blocks of another grammar
+//   are prose there, and prose beside a unit never changes what the unit means.
+//   `extractAppChange` names such a reply for the repair call ("did not use this turn's
+//   frame").
+//
+//   DIAGNOSTICS EXPLAIN; THEY NEVER DECIDE. Once a reply is refused or holds nothing — and
+//   only then — the lines that are NEARLY lines of the frame are collected (`NearMarker`):
+//   a line that carries the token and is not written exactly so, a line that looks like a
+//   marker and carries some other token or none. They go into the miss, for the repair call.
+//   They are read after the reading is decided, by code the decision never calls: they
+//   cannot turn a refusal into a change, and prose that merely mentions a marker or the
+//   token refuses nothing.
 
 /**
- * The stems of the six marker lines — one home, so the instruction (`renderReplyFrame`) and
- * the reader cannot drift. A stem alone is NOT a marker: a marker line is a stem, a space and
- * the turn's token (`frameMarkers`).
+ * The stems of the six lines of the frame — one home, so the instruction (`renderReplyFrame`)
+ * and the reader cannot drift. A stem alone is NOT a marker: a marker line is a stem, a space
+ * and the turn's token (`frameMarkers`), and the END line carries its number after that
+ * (`frameEndLine`).
  */
 export const EDIT_BLOCK_MARKERS = {
   documentOpen: '<<<<<<< DOCUMENT',
@@ -483,14 +526,13 @@ export function mintFrameToken(html: string, random: () => number = secureRandom
   }
 }
 
-/** The six marker lines of a turn, each exactly as a reply writes it. */
+/** The five marker lines of a turn, each exactly as a reply writes it. (The END line carries a number: `frameEndLine`.) */
 export interface FrameMarkers {
   documentOpen: string;
   documentClose: string;
   search: string;
   divider: string;
   replace: string;
-  end: string;
 }
 
 export function frameMarkers(token: FrameToken): FrameMarkers {
@@ -500,45 +542,74 @@ export function frameMarkers(token: FrameToken): FrameMarkers {
     search: `${EDIT_BLOCK_MARKERS.search} ${token}`,
     divider: `${EDIT_BLOCK_MARKERS.divider} ${token}`,
     replace: `${EDIT_BLOCK_MARKERS.replace} ${token}`,
-    end: `${EDIT_BLOCK_MARKERS.end} ${token}`,
   };
 }
+
+/**
+ * The END line of a reply that sent `units` units — edit blocks, or one whole document — in
+ * the turn `token` was minted for: END, the token, the number.
+ */
+export function frameEndLine(token: FrameToken, units: number): string {
+  return `${EDIT_BLOCK_MARKERS.end} ${token} ${units}`;
+}
+
+/**
+ * What a turn's frame lets a reply send: edit blocks, one whole document, or either. The
+ * caller says it — to `renderReplyFrame` when the turn is taught, and to the reader when its
+ * reply is read: a unit of a kind the turn does not take is refused, never installed.
+ */
+export type ReplyFrameForm = 'document' | 'blocks' | 'either';
 
 /** Where the reader stands: outside any unit, in a unit, or past the END line. */
 export type FrameState = 'outside' | 'document' | 'search' | 'replace' | 'ended';
 
 /**
- * What a line is. `text`: it does not end with the token. The six marker lines. `malformed`:
- * it ends with the token and is none of the six — a marker line the reader cannot read.
+ * What a line is: one of the five marker lines; `end`, the END line with its number;
+ * `uncounted-end`, an END line with none; or `text` — everything else.
  */
-export type FrameLineKind = 'text' | 'document-open' | 'document-close' | 'search' | 'divider' | 'replace' | 'end' | 'malformed';
+export type FrameLineKind = 'text' | 'document-open' | 'document-close' | 'search' | 'divider' | 'replace' | 'end' | 'uncounted-end';
 
-/** Why a reply is refused: nothing in it is applied. */
-export type ReplyFaultReason =
+/**
+ * Why a reply is refused — nothing in it is applied. The set is closed: every refusal the
+ * reader can answer is one of these, and each has its sentence (`describeReplyFault`).
+ */
+export const REPLY_FAULT_REASONS = [
   /** The reply used the frame and has no END line: it was cut short, or the line was left out (`line`: where the text stops). */
-  | 'no-end-line'
+  'no-end-line',
+  /** An END line without its number. */
+  'no-count',
+  /** The END line's number is not the number of units read (`line`: the END line; the fault carries both numbers). */
+  'count-mismatch',
   /** The END line came inside an edit block (`line`: the block's SEARCH line). */
-  | 'unclosed-block'
+  'unclosed-block',
   /** The END line came inside a document (`line`: the document's opening line). */
-  | 'unclosed-document'
+  'unclosed-document',
   /** A REPLACE line with no divider before it in its block. */
-  | 'missing-divider'
+  'missing-divider',
   /** A second divider in one block. */
-  | 'repeated-divider'
+  'repeated-divider',
   /** A line that opens a unit inside a unit: the one before it never closed. */
-  | 'nested-marker'
+  'nested-marker',
   /** A divider, a REPLACE line or a document's closing line with nothing open for it to continue or close. */
-  | 'stray-marker'
-  /** A line that ends with the token and is not one of the six marker lines. */
-  | 'malformed-marker'
+  'stray-marker',
   /** A marker line after the END line. */
-  | 'marker-after-end'
+  'marker-after-end',
   /** A document unit whose text is not one complete document (`line`: its opening line). */
-  | 'incomplete-document'
+  'incomplete-document',
+  /** A second line that begins with a doctype in one document unit (`line`: that line). */
+  'second-document',
   /** A second document unit (`line`: its opening line). */
-  | 'two-documents'
+  'two-documents',
   /** A document unit and edit blocks in one reply (`line`: where the second kind opens). */
-  | 'blocks-and-document';
+  'blocks-and-document',
+  /** A unit of a kind the turn does not take (`line`: its opening line). */
+  'wrong-form',
+] as const;
+
+export type ReplyFaultReason = (typeof REPLY_FAULT_REASONS)[number];
+
+/** The refusals that are cells of the table; the others are rules of a reply, applied by `readFramedReply`. */
+type CellFault = Extract<ReplyFaultReason, 'no-count' | 'unclosed-block' | 'unclosed-document' | 'missing-divider' | 'repeated-divider' | 'nested-marker' | 'stray-marker' | 'marker-after-end'>;
 
 /** What a line does where it stands: it is text, it is a step of the frame, or it refuses the reply. */
 export type FrameOutcome =
@@ -552,11 +623,12 @@ export type FrameOutcome =
   | 'divide-block'
   | 'close-block'
   | 'end-reply'
-  | ReplyFaultReason;
+  | CellFault;
 
 /**
- * THE GRAMMAR: for every state and every kind of line, the one thing that happens. (Two rules
- * sit on top, where a unit opens: one document, one kind of unit — `readFramedReply`.)
+ * THE GRAMMAR: for every state and every kind of line, the one thing that happens. (The rules
+ * of a reply sit on top — where a unit opens, where a document's text is read, where the
+ * reply ends: `readFramedReply`.)
  */
 export const FRAME_GRAMMAR: Readonly<Record<FrameState, Readonly<Record<FrameLineKind, FrameOutcome>>>> = {
   outside: {
@@ -567,7 +639,7 @@ export const FRAME_GRAMMAR: Readonly<Record<FrameState, Readonly<Record<FrameLin
     divider: 'stray-marker',
     replace: 'stray-marker',
     end: 'end-reply',
-    malformed: 'malformed-marker',
+    'uncounted-end': 'no-count',
   },
   document: {
     text: 'content',
@@ -577,7 +649,7 @@ export const FRAME_GRAMMAR: Readonly<Record<FrameState, Readonly<Record<FrameLin
     divider: 'stray-marker',
     replace: 'stray-marker',
     end: 'unclosed-document',
-    malformed: 'malformed-marker',
+    'uncounted-end': 'no-count',
   },
   search: {
     text: 'content',
@@ -587,7 +659,7 @@ export const FRAME_GRAMMAR: Readonly<Record<FrameState, Readonly<Record<FrameLin
     divider: 'divide-block',
     replace: 'missing-divider',
     end: 'unclosed-block',
-    malformed: 'malformed-marker',
+    'uncounted-end': 'no-count',
   },
   replace: {
     text: 'content',
@@ -597,7 +669,7 @@ export const FRAME_GRAMMAR: Readonly<Record<FrameState, Readonly<Record<FrameLin
     divider: 'repeated-divider',
     replace: 'close-block',
     end: 'unclosed-block',
-    malformed: 'malformed-marker',
+    'uncounted-end': 'no-count',
   },
   ended: {
     text: 'prose',
@@ -607,14 +679,27 @@ export const FRAME_GRAMMAR: Readonly<Record<FrameState, Readonly<Record<FrameLin
     divider: 'marker-after-end',
     replace: 'marker-after-end',
     end: 'marker-after-end',
-    malformed: 'malformed-marker',
+    'uncounted-end': 'no-count',
   },
 };
 
-export interface ReplyFault {
-  reason: ReplyFaultReason;
-  /** 1-based line of the reply where the fault shows. */
+/** Where a refusal shows, and — for a count that is off — what the END line said and how many units were read. */
+export type ReplyFault =
+  | { reason: Exclude<ReplyFaultReason, 'count-mismatch'>; /** 1-based line of the reply where the fault shows. */ line: number }
+  | { reason: 'count-mismatch'; /** The END line. */ line: number; /** The number on it. */ declared: number; /** The units the reader recognised before it. */ found: number };
+
+/**
+ * A line that is NEARLY a line of the frame, and was read as text — the likely reason a
+ * unit is missing. `inexact`: it carries the turn's token but is not written exactly so
+ * (something before the marker or after the token, the marker misspelled). `no-token`: it
+ * looks like a marker line and carries another token, a garbled one, or none.
+ */
+export interface NearMarker {
+  /** 1-based line of the reply. */
   line: number;
+  why: 'inexact' | 'no-token';
+  /** The line as written, edge white space aside, clipped. */
+  text: string;
 }
 
 /** What a framed reply holds. */
@@ -624,17 +709,21 @@ export type FramedReply =
   /** One or more edit blocks, in order. */
   | { kind: 'edits'; edits: EditOp[] }
   /**
-   * No marker line of this turn: the frame was not used, with an END line or without.
-   * `unframedMarkers`: the text holds lines that begin like SEARCH, REPLACE or DOCUMENT
-   * markers all the same — written without the token, or with another turn's.
+   * No unit, and no END line that counts one: the frame was not used. `unframedMarkers`: the
+   * text holds lines that are nearly lines of the frame all the same.
    */
   | { kind: 'nothing'; unframedMarkers: boolean }
-  | { kind: 'refused'; fault: ReplyFault };
+  /** Refused: nothing applies. `nearMarkers` (at most four, absent when there are none) explain it for the repair call. */
+  | { kind: 'refused'; fault: ReplyFault; nearMarkers?: NearMarker[] };
 
+/** A reading before its diagnostics: what `scanFramedReply` decides. */
+type Reading = { kind: 'document'; html: string } | { kind: 'edits'; edits: EditOp[] } | { kind: 'nothing' } | { kind: 'refused'; fault: ReplyFault };
+
+const END_STEM = /^[ \t]*END[ \t]+$/;
 /**
- * What stands before the token on each marker line. A run of five to nine is forgiven —
- * models miscount seven — and so are spaces and tabs at the line's start, between a run and
- * its word, and before the token.
+ * What stands before the token on each line that ENDS with it. A run of five to nine is
+ * forgiven — models miscount seven — and so are spaces and tabs at the line's start, between
+ * a run and its word, and before the token.
  */
 const MARKER_STEMS: readonly (readonly [FrameLineKind, RegExp])[] = [
   ['document-open', /^[ \t]*<{5,9}[ \t]*DOCUMENT[ \t]+$/],
@@ -642,24 +731,20 @@ const MARKER_STEMS: readonly (readonly [FrameLineKind, RegExp])[] = [
   ['search', /^[ \t]*<{5,9}[ \t]*SEARCH[ \t]+$/],
   ['divider', /^[ \t]*={5,9}[ \t]+$/],
   ['replace', /^[ \t]*>{5,9}[ \t]*REPLACE[ \t]+$/],
-  ['end', /^[ \t]*END[ \t]+$/],
+  ['uncounted-end', END_STEM],
 ];
-/**
- * A line that begins like a SEARCH, REPLACE or DOCUMENT marker: five or more angle brackets,
- * then the word, in any case. Asked only of a reply that holds no marker line of its turn —
- * `<<<<<<< SEARCHING for more`, `<<<<<<< HEAD`, a bare `=======` or `<<<<<<<` are prose.
- * (The run is matched whole, through a lookahead, so a megabyte of `>` is walked once.)
- */
-const UNFRAMED_MARKER = /^[ \t]*(?=(<{5,}|>{5,}))\1[ \t]*(?:SEARCH|REPLACE|DOCUMENT)(?![A-Za-z0-9_])/im;
 const NON_SPACE = /\S/g;
 const WHITE_SPACE = /\s/;
 /** A doctype, as a whole word. */
 const DOCTYPE_FIRST = /<!doctype\s+html[\s>]/iy;
+/** A line that begins with a doctype, white space aside — whatever follows the word. */
+const DOCTYPE_LINE = /[^\S\n]*<!doctype/iy;
 const HTML_CLOSE_NAME = '</html';
 const GREATER_THAN = 62;
 
-/** A space or a tab: what a marker line is forgiven at its end, before the CR of a CRLF. */
+/** A space or a tab: what a line of the frame is forgiven at its end, before the CR of a CRLF. */
 const isEdgeBlank = (code: number): boolean => code === 32 || code === 9;
+const isDigit = (code: number): boolean => code >= 48 && code <= 57;
 
 /** White space, as `\s` reads it. */
 function isSpaceAt(text: string, at: number): boolean {
@@ -667,13 +752,39 @@ function isSpaceAt(text: string, at: number): boolean {
   return code <= 32 ? code === 32 || (code >= 9 && code <= 13) : code >= 128 && WHITE_SPACE.test(text[at]!);
 }
 
+/**
+ * Where the number of the END line `reply[start, end)` begins — the line is END, the token,
+ * white space and decimal digits, and nothing else — or -1 when the line is not that.
+ */
+function endNumberAt(reply: string, start: number, end: number, token: FrameToken): number {
+  let digits = end;
+  while (digits > start && isDigit(reply.charCodeAt(digits - 1))) digits -= 1;
+  let tokenEnd = digits;
+  while (tokenEnd > start && isEdgeBlank(reply.charCodeAt(tokenEnd - 1))) tokenEnd -= 1;
+  // Digits there must be, and white space between the token and them.
+  if (digits === end || tokenEnd === digits) return -1;
+  const stemEnd = tokenEnd - token.length;
+  if (stemEnd < start || !reply.startsWith(token, stemEnd)) return -1;
+  return END_STEM.test(reply.slice(start, stemEnd)) ? digits : -1;
+}
+
 /** The kind of the line `reply[start, end)`, `end` standing before its CR and its trailing spaces and tabs. */
 function lineKindOf(reply: string, start: number, end: number, token: FrameToken): FrameLineKind {
   const stemEnd = end - token.length;
-  if (stemEnd < start || !reply.startsWith(token, stemEnd)) return 'text';
-  const stem = reply.slice(start, stemEnd);
-  for (const [kind, pattern] of MARKER_STEMS) if (pattern.test(stem)) return kind;
-  return 'malformed';
+  if (stemEnd >= start && reply.startsWith(token, stemEnd)) {
+    const stem = reply.slice(start, stemEnd);
+    for (const [kind, pattern] of MARKER_STEMS) if (pattern.test(stem)) return kind;
+    return 'text';
+  }
+  return endNumberAt(reply, start, end, token) === -1 ? 'text' : 'end';
+}
+
+/**
+ * The number on the END line `reply[start, end)`. One too long to be a count is no count of
+ * anything that was read: it is clamped, never rounded into one.
+ */
+function declaredCount(reply: string, start: number, end: number, token: FrameToken): number {
+  return Math.min(Number(reply.slice(endNumberAt(reply, start, end, token), end)), Number.MAX_SAFE_INTEGER);
 }
 
 /**
@@ -697,6 +808,12 @@ function wholeDocument(reply: string, from: number, to: number): string | undefi
   return closes ? reply.slice(start, end) : undefined;
 }
 
+/** Whether the line that starts at `start` begins, white space aside, with a doctype. */
+function beginsWithDoctype(reply: string, start: number): boolean {
+  DOCTYPE_LINE.lastIndex = start;
+  return DOCTYPE_LINE.test(reply);
+}
+
 /** The 1-based number of the last line of `text` that holds anything (1 for an empty text). */
 function lastLineOf(text: string): number {
   const held = text.trimEnd();
@@ -706,18 +823,19 @@ function lastLineOf(text: string): number {
 }
 
 /**
- * A tool-free reply, read by the frame of the turn `token` was minted for: ONE pass over its
- * lines, each line looked up in `FRAME_GRAMMAR`. Answers the reply's one document, its edit
- * blocks, nothing, or the first refusal — and then nothing in the reply may be applied.
+ * THE READING: one pass over the reply's lines, each line looked up in `FRAME_GRAMMAR`, the
+ * rules of a reply applied where they bite. Everything that is DECIDED about a reply is
+ * decided here, and nothing here looks at what a line merely resembles.
  */
-export function readFramedReply(reply: string, token: FrameToken): FramedReply {
-  const refused = (reason: ReplyFaultReason, line: number): FramedReply => ({ kind: 'refused', fault: { reason, line } });
+function scanFramedReply(reply: string, token: FrameToken, form: ReplyFrameForm): Reading {
+  const refused = (reason: Exclude<ReplyFaultReason, 'count-mismatch'>, line: number): Reading => ({ kind: 'refused', fault: { reason, line } });
   const edits: EditOp[] = [];
   let html: string | undefined;
   let state: FrameState = 'outside';
-  /** The open unit: the line it opened on; where a document's text starts; a block's two parts. */
+  /** The open unit: the line it opened on; where a document's text starts and how many of its lines begin with a doctype; a block's two parts. */
   let opened = 0;
   let contentStart = 0;
+  let doctypes = 0;
   let search: string[] = [];
   let replace: string[] = [];
 
@@ -735,16 +853,23 @@ export function readFramedReply(reply: string, token: FrameToken): FramedReply {
       case 'prose':
         break;
       case 'content':
-        // A block's part is its lines; a document's text is cut out whole when the unit closes.
+        // A block's part is its lines. A document's text is cut out whole when the unit closes
+        // — and it is ONE page: only one of its lines may begin with a doctype.
         if (state === 'search') search.push(reply.slice(start, end));
         else if (state === 'replace') replace.push(reply.slice(start, end));
+        else if (beginsWithDoctype(reply, start)) {
+          doctypes += 1;
+          if (doctypes > 1) return refused('second-document', number);
+        }
         break;
       case 'open-document':
+        if (form === 'blocks') return refused('wrong-form', number);
         if (html !== undefined) return refused('two-documents', number);
         if (edits.length > 0) return refused('blocks-and-document', number);
         state = 'document';
         opened = number;
         contentStart = newline === -1 ? reply.length : newline + 1;
+        doctypes = 0;
         break;
       case 'close-document':
         html = wholeDocument(reply, contentStart, start);
@@ -752,6 +877,7 @@ export function readFramedReply(reply: string, token: FrameToken): FramedReply {
         state = 'outside';
         break;
       case 'open-block':
+        if (form === 'document') return refused('wrong-form', number);
         if (html !== undefined) return refused('blocks-and-document', number);
         state = 'search';
         opened = number;
@@ -765,9 +891,14 @@ export function readFramedReply(reply: string, token: FrameToken): FramedReply {
         edits.push({ oldString: search.join('\n'), newString: replace.join('\n') });
         state = 'outside';
         break;
-      case 'end-reply':
+      case 'end-reply': {
+        // THE COUNT: the reply says how many units it sent; this many were read.
+        const found = edits.length + (html === undefined ? 0 : 1);
+        const declared = declaredCount(reply, start, edge, token);
+        if (declared !== found) return { kind: 'refused', fault: { reason: 'count-mismatch', line: number, declared, found } };
         state = 'ended';
         break;
+      }
       case 'unclosed-block':
       case 'unclosed-document':
         return refused(outcome, opened);
@@ -779,69 +910,192 @@ export function readFramedReply(reply: string, token: FrameToken): FramedReply {
     start = newline + 1;
   }
 
-  // No unit was ever opened: the frame was not used — with an END line or without.
+  // No unit, and no END line that counted one: the frame was not used.
   const sent = html !== undefined || edits.length > 0;
-  if (!sent && (state === 'outside' || state === 'ended')) return { kind: 'nothing', unframedMarkers: UNFRAMED_MARKER.test(reply) };
+  if (!sent && (state === 'outside' || state === 'ended')) return { kind: 'nothing' };
   // A unit, and no END line after it: the reply was cut short, or the line was left out.
   if (state !== 'ended') return refused('no-end-line', lastLineOf(reply));
   return html !== undefined ? { kind: 'document', html } : { kind: 'edits', edits };
 }
 
-const FAULT_WORDS: Record<ReplyFaultReason, (line: number, markers: FrameMarkers) => string> = {
-  'no-end-line': (line, markers) =>
-    `The reply stops on line ${line} without its END line, so it is not a complete change: the last line of a reply is ${markers.end}, on its own.`,
-  'unclosed-block': (line, markers) =>
-    `The END line comes inside the edit block that opens on line ${line}: its ${markers.divider} or ${markers.replace} line never came.`,
-  'unclosed-document': (line, markers) =>
-    `The END line comes inside the document that opens on line ${line}: its closing line ${markers.documentClose} never came.`,
-  'missing-divider': (line, markers) =>
-    `The edit block that closes on line ${line} has no ${markers.divider} line between its SEARCH part and its REPLACE part.`,
-  'repeated-divider': (line, markers) => `Line ${line} is a second ${markers.divider} line in one edit block: a block has exactly one.`,
-  'nested-marker': (line, markers) =>
-    `Line ${line} opens an edit block or a document inside one that is still open: an edit block closes with ${markers.replace}, a document with ${markers.documentClose}. (The token goes on marker lines only, never in the code itself.)`,
-  'stray-marker': (line, markers) =>
-    `Line ${line} is a marker line with nothing open for it to continue or close: ${markers.divider} and ${markers.replace} belong to an edit block opened by ${markers.search}, and ${markers.documentClose} closes a document opened by ${markers.documentOpen}.`,
-  'malformed-marker': (line, markers) =>
-    `Line ${line} ends with this turn’s token but is not one of its marker lines. They are, each exactly so and on a line of its own: ${markers.search}, ${markers.divider}, ${markers.replace}, ${markers.documentOpen}, ${markers.documentClose} and ${markers.end}.`,
-  'marker-after-end': (line, markers) =>
-    `Line ${line} is a marker line after the END line: ${markers.end} is written once, after the last edit block or the document, and nothing but plain words may follow it.`,
-  'incomplete-document': (line, markers) =>
-    `Between the ${markers.documentOpen} line on line ${line} and its ${markers.documentClose} line there must be one complete HTML document and nothing else: <!doctype html> first, </html> last, no \`\`\` fence and no words around it.`,
-  'two-documents': (line, markers) =>
-    `Line ${line} opens a second document: a reply sends ONE complete document between ${markers.documentOpen} and ${markers.documentClose}.`,
-  'blocks-and-document': (line, markers) =>
-    `The reply holds both edit blocks and a whole HTML document (the second of them opens on line ${line}): send edit blocks or one complete document, not both, then ${markers.end}.`,
-};
+/** How many near-markers a miss names: enough to show the pattern, few enough to read. */
+const NEAR_MARKER_LIMIT = 4;
+/** A line longer than this (and the token) is no marker line anyone meant: it is not looked at. */
+const NEAR_MARKER_SPAN = 160;
+const NEAR_MARKER_QUOTE = 80;
+/** Shaped like a line of the frame once the token is set aside: a run of marker characters, or a marker word. */
+const MARKER_SHAPED = /[<>=]{5,}|\b(?:SEARCH|REPLACE|DOCUMENT|END)\b/i;
+/**
+ * A line that begins like a SEARCH, REPLACE or DOCUMENT marker: five or more angle brackets,
+ * then the word, in any case — `<<<<<<< SEARCHING for more`, `<<<<<<< HEAD`, a bare `=======`
+ * or `<<<<<<<` are prose…
+ */
+const UNFRAMED_MARKER = /^[ \t]*(?:<{5,}|>{5,})[ \t]*(?:SEARCH|REPLACE|DOCUMENT)(?![A-Za-z0-9_])/i;
+/** …or is a divider or an END line with some other token on it: six or more characters of the token alphabet, which spell no word. */
+const UNFRAMED_TOKEN_LINE = new RegExp(`^[ \\t]*(?:={5,}|END)[ \\t]+[${TOKEN_ALPHABET}]{6,}(?:[ \\t]+[0-9]+)?$`);
 
 /**
- * The fault in words for the model that made it — which line, what is missing, the marker
- * lines of its turn spelled out. Names no tool (ADR-0066).
+ * THE DIAGNOSTICS: the lines of `reply` that are nearly lines of the frame and are not — those
+ * that carry the token first. A second pass, made only once a reply is refused or holds
+ * nothing; it names lines for the repair call and decides nothing.
  */
-export function describeReplyFault(fault: ReplyFault, token: FrameToken): string {
-  return `${FAULT_WORDS[fault.reason](fault.line, frameMarkers(token))} Nothing was changed.`;
+function nearMarkersOf(reply: string, token: FrameToken): NearMarker[] {
+  const inexact: NearMarker[] = [];
+  const unframed: NearMarker[] = [];
+  const near = (line: number, why: NearMarker['why'], text: string): NearMarker => {
+    const held = text.trim();
+    return { line, why, text: held.length > NEAR_MARKER_QUOTE ? `${held.slice(0, NEAR_MARKER_QUOTE)}…` : held };
+  };
+  /** The next place the token stands, at or after the line being read: the text is walked for it once. */
+  let tokenAt = reply.indexOf(token);
+  for (let start = 0, number = 1; inexact.length < NEAR_MARKER_LIMIT; number += 1) {
+    const newline = reply.indexOf('\n', start);
+    let edge = newline === -1 ? reply.length : newline;
+    if (edge > start && reply.charCodeAt(edge - 1) === 13) edge -= 1;
+    while (edge > start && isEdgeBlank(reply.charCodeAt(edge - 1))) edge -= 1;
+
+    if (tokenAt !== -1 && tokenAt < start) tokenAt = reply.indexOf(token, start);
+    const holdsToken = tokenAt !== -1 && tokenAt < edge;
+    if (edge > start && edge - start <= NEAR_MARKER_SPAN + token.length && (holdsToken || unframed.length < NEAR_MARKER_LIMIT)) {
+      const line = reply.slice(start, edge);
+      if (!holdsToken) {
+        if (UNFRAMED_MARKER.test(line) || UNFRAMED_TOKEN_LINE.test(line)) unframed.push(near(number, 'no-token', line));
+      } else if (lineKindOf(reply, start, edge, token) === 'text' && MARKER_SHAPED.test(line.split(token).join(' '))) {
+        inexact.push(near(number, 'inexact', line));
+      }
+    }
+
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+  return [...inexact, ...unframed].slice(0, NEAR_MARKER_LIMIT);
+}
+
+/**
+ * A tool-free reply, read by the frame of the turn `token` was minted for, in a turn that
+ * takes `form`: its one document, its edit blocks, nothing, or the first refusal — and then
+ * nothing in the reply may be applied.
+ */
+export function readFramedReply(reply: string, token: FrameToken, form: ReplyFrameForm): FramedReply {
+  const reading = scanFramedReply(reply, token, form);
+  if (reading.kind === 'document' || reading.kind === 'edits') return reading;
+  // The reading is decided. What follows only explains it.
+  const nearMarkers = nearMarkersOf(reply, token);
+  if (reading.kind === 'nothing') return { kind: 'nothing', unframedMarkers: nearMarkers.length > 0 };
+  return nearMarkers.length > 0 ? { ...reading, nearMarkers } : reading;
+}
+
+/** `1`, `1 and 2`, `1, 2 and 3`. */
+const listed = (numbers: readonly number[]): string => (numbers.length < 2 ? numbers.join('') : `${numbers.slice(0, -1).join(', ')} and ${numbers[numbers.length - 1]}`);
+
+/** The fault in words, for a turn that takes `form`: only what that turn takes is named. */
+function faultWords(fault: ReplyFault, token: FrameToken, form: ReplyFrameForm): string {
+  const { line } = fault;
+  const markers = frameMarkers(token);
+  /** The END line up to its number. */
+  const end = `${EDIT_BLOCK_MARKERS.end} ${token}`;
+  const byForm = (blocks: string, document: string, either: string): string => (form === 'blocks' ? blocks : form === 'document' ? document : either);
+  const endRule = byForm(
+    `The END line is ${end} and the number of edit blocks sent — ${end} 2 after two blocks — on a line of its own, last.`,
+    `The END line is ${end} 1 — one document — on a line of its own, last.`,
+    `The END line is ${end} and the number of edit blocks sent (${end} 1 for one block, and for a whole document), on a line of its own, last.`,
+  );
+  switch (fault.reason) {
+    case 'no-end-line':
+      return `The reply stops on line ${line} without its END line, so it is not a complete change. ${endRule}`;
+    case 'no-count':
+      return `Line ${line} is an END line without its number. ${endRule}`;
+    case 'count-mismatch':
+      return `The END line on line ${line} says ${fault.declared}, but ${fault.found} could be read. ${byForm(
+        `Its number must equal the edit blocks sent, and every block must be written exactly as the Reply frame shows: ${markers.search}, ${markers.divider}, ${markers.replace}.`,
+        `Its number must be 1: one document, between ${markers.documentOpen} and ${markers.documentClose}, each written exactly so.`,
+        `Its number must equal the edit blocks sent (1 for a whole document), and every marker line must be written exactly as the Reply frame shows, ending with ${token}.`,
+      )}`;
+    case 'unclosed-block':
+      return `The END line comes inside the edit block that opens on line ${line}: its ${markers.divider} or ${markers.replace} line never came.`;
+    case 'unclosed-document':
+      return `The END line comes inside the document that opens on line ${line}: its closing line ${markers.documentClose} never came.`;
+    case 'missing-divider':
+      return `The edit block that closes on line ${line} has no ${markers.divider} line between its SEARCH part and its REPLACE part.`;
+    case 'repeated-divider':
+      return `Line ${line} is a second ${markers.divider} line in one edit block: a block has exactly one.`;
+    case 'nested-marker':
+      return byForm(
+        `Line ${line} opens an edit block inside one that is still open: an edit block closes with ${markers.replace}. The token goes on marker lines only, never in the code itself.`,
+        `Line ${line} opens a document inside one that is still open: a document closes with ${markers.documentClose}. The token goes on marker lines only, never in the page itself.`,
+        `Line ${line} opens an edit block or a document inside one that is still open: an edit block closes with ${markers.replace}, a document with ${markers.documentClose}. The token goes on marker lines only, never in the code itself.`,
+      );
+    case 'stray-marker':
+      return `Line ${line} is a marker line with nothing open for it to continue or close: ${byForm(
+        `${markers.divider} and ${markers.replace} belong to an edit block opened by ${markers.search}.`,
+        `${markers.documentClose} closes a document opened by ${markers.documentOpen}.`,
+        `${markers.divider} and ${markers.replace} belong to an edit block opened by ${markers.search}, and ${markers.documentClose} closes a document opened by ${markers.documentOpen}.`,
+      )}`;
+    case 'marker-after-end':
+      return `Line ${line} is a marker line after the END line: ${end} and its number are written once, after ${byForm('the last edit block', 'the document', 'the last edit block or the document')}, and nothing but plain words may follow.`;
+    case 'incomplete-document':
+      return `Between the ${markers.documentOpen} line on line ${line} and its ${markers.documentClose} line there must be one complete HTML document and nothing else: <!doctype html> first, </html> last, no \`\`\` fence and no words around it.`;
+    case 'second-document':
+      return `Line ${line} begins a second document inside one pair of marker lines: between ${markers.documentOpen} and ${markers.documentClose} goes ONE complete HTML document, and only its first line may begin with <!doctype.${byForm(
+        '',
+        ' If the page’s own code holds another doctype, write it after other characters on its line — right after an opening quote, say.',
+        ' If the app’s own text must show such a line, send edit blocks instead.',
+      )}`;
+    case 'two-documents':
+      return `Line ${line} opens a second document: a reply sends ONE complete document between ${markers.documentOpen} and ${markers.documentClose}.`;
+    case 'blocks-and-document':
+      return `The reply holds both edit blocks and a whole HTML document (the second of them opens on line ${line}): send edit blocks or one complete document, not both, then the END line — ${end} and its number.`;
+    case 'wrong-form':
+      return byForm(
+        `Line ${line} opens a whole document, but this turn takes edit blocks only: ${markers.search}, ${markers.divider}, ${markers.replace}, then the END line.`,
+        `Line ${line} opens an edit block, but this turn takes one complete HTML document only, between ${markers.documentOpen} and ${markers.documentClose}, then the END line.`,
+        `Line ${line} opens a kind of unit this turn does not take: send what its Reply frame shows, then the END line — ${end} and its number.`,
+      );
+  }
+}
+
+/** The near-markers in words: the first one quoted, the others like it by their lines. */
+function nearMarkerWords(nearMarkers: readonly NearMarker[], token: FrameToken): string {
+  const first = nearMarkers[0]!;
+  const alike = nearMarkers.filter((near) => near.why === first.why).slice(1).map((near) => near.line);
+  const others = alike.length === 0 ? '' : ` (so ${alike.length === 1 ? 'is line' : 'are lines'} ${listed(alike)})`;
+  return first.why === 'inexact'
+    ? `Line ${first.line} carries this turn’s token but is not written exactly as the Reply frame shows: “${first.text}”${others}. Nothing may stand before a marker or after its token — or, on the END line, after its number.`
+    : `Line ${first.line} looks like a marker line but does not carry this turn’s token, ${token}: “${first.text}”${others}.`;
+}
+
+/**
+ * The fault in words for the model that made it — which line, what is missing, the lines of
+ * its turn spelled out — in a turn that takes `form`. With `nearMarkers` (those the refusal
+ * carried) it also says which lines were nearly lines of the frame. Names no tool (ADR-0066).
+ */
+export function describeReplyFault(fault: ReplyFault, token: FrameToken, form: ReplyFrameForm, nearMarkers: readonly NearMarker[] = []): string {
+  const hint = nearMarkers.length === 0 ? '' : ` ${nearMarkerWords(nearMarkers, token)}`;
+  return `${faultWords(fault, token, form)}${hint} Nothing was changed.`;
 }
 
 export interface ParsedEditBlocks {
   /** The reply's edit blocks, in order — EMPTY when the reply is `incomplete`, and when it sends a document or nothing. */
   edits: EditOp[];
   /**
-   * The reply is refused: it used the frame and has no END line, a unit is damaged (a marker
-   * line missing, repeated, out of place or misspelled), or it breaks a rule of a reply.
-   * `fault` names which, and where. The well-formed blocks around the fault are NOT offered —
-   * they are not the change the model asked for.
+   * The reply is refused: it used the frame and has no END line, its END line counts other
+   * than the units read, a unit is damaged (a marker line missing, repeated or out of place),
+   * or it breaks a rule of a reply. `fault` names which, and where. The well-formed blocks
+   * around the fault are NOT offered — they are not the change the model asked for.
    */
   incomplete: boolean;
   fault?: ReplyFault;
 }
 
 /**
- * The SEARCH/REPLACE blocks of a reply framed by `token`, in order: all of them well-formed
- * and the END line after them, or none and the fault. A reply that sends a whole document, or
- * holds no marker line of its turn, has no blocks and no fault. (Without a token there is
- * nothing to read: no line is a marker.)
+ * The SEARCH/REPLACE blocks of a reply framed by `token`, in a turn that takes `form`, in
+ * order: all of them well-formed, as many as the END line after them says — or none and the
+ * fault. A reply that sends a whole document (where the turn takes one), or holds no unit of
+ * its turn, has no blocks and no fault. (Without a token there is nothing to read: no line
+ * is a marker.)
  */
-export function parseEditBlocks(reply: string, token: FrameToken): ParsedEditBlocks {
-  const read = readFramedReply(reply, token);
+export function parseEditBlocks(reply: string, token: FrameToken, form: ReplyFrameForm): ParsedEditBlocks {
+  const read = readFramedReply(reply, token, form);
   if (read.kind === 'refused') return { edits: [], incomplete: true, fault: read.fault };
   return { edits: read.kind === 'edits' ? read.edits : [], incomplete: false };
 }

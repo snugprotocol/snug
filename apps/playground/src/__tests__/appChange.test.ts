@@ -1,12 +1,14 @@
 // appChange.test.ts — TASK-20261221-proven-updates AC7: what a TOOL-FREE reply changes.
 //
-// `extractAppChange(reply, currentHtml, token?)` answers exactly one of: a whole document, the
-// current code with the reply's edit blocks applied, or a NAMED miss — and nothing is applied
-// on a miss. Edit blocks spare a small brain re-emitting the whole file into its output cap.
+// `extractAppChange(reply, currentHtml, token?, form?)` answers exactly one of: a whole
+// document, the current code with the reply's edit blocks applied, or a NAMED miss — and
+// nothing is applied on a miss. Edit blocks spare a small brain re-emitting the whole file
+// into its output cap.
 //
-// Row 15 — WITH the turn's token the reply is read by the frame alone (framedReply.test.ts has
-// the grammar): a document is the unit between the two DOCUMENT lines, edits are the
-// SEARCH/REPLACE blocks, the END line is last, and nothing unframed is read.
+// Row 15 — WITH the turn's token (and the form the turn takes) the reply is read by the frame
+// alone (framedReply.test.ts has the grammar, replyCount.test.ts the count): a document is the
+// unit between the two DOCUMENT lines, edits are the SEARCH/REPLACE blocks, the END line is
+// last and says how many units were sent, and nothing unframed is read.
 //
 // WITHOUT a token the reader is `main`'s — the pre-task extractor, kept for a caller that
 // gives no frame — plus ONE rule: a document runs through its LAST `</html>`, so an app whose
@@ -23,12 +25,12 @@ import {
 } from '@snugprotocol/knowledge';
 import { describe, expect, it } from 'vitest';
 
-import { EDIT_BLOCK_MARKERS, frameMarkers, parseEditBlocks, type FrameToken } from '../agent/edits.js';
+import { EDIT_BLOCK_MARKERS, frameMarkers, parseEditBlocks, type FrameToken, type ReplyFrameForm } from '../agent/edits.js';
 import { HOST_BUILDER_SYSTEM_MAX_BYTES } from '../agent/promptBudget.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
 import { extractAppChange as readAppChange, extractAppHtml, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange } from '../agent/webllm/appHtml.js';
 
-import { seeded, tokenFor } from './frameTokens.js';
+import { endLine, seeded, tokenFor, unitsClosed } from './frameTokens.js';
 
 const CURRENT = [
   '<!doctype html>',
@@ -49,13 +51,18 @@ const TOOL_NAMES = [
   ARTIFACT_WRITE_TOOL_NAME,
 ];
 
-/** This turn's frame token and its marker lines; `framed` ends a reply with its END line. */
+/** This turn's frame token, its marker lines, and its END line for a reply of `units` units. */
 const T = tokenFor(CURRENT);
 const M = frameMarkers(T);
+const END = (units: number): string => endLine(T, units);
 const block = (search: string, replace: string): string => [M.search, search, M.divider, replace, M.replace].join('\n');
 /** `html` as a document unit: between this turn's two DOCUMENT lines. */
 const unit = (html: string): string => [M.documentOpen, html, M.documentClose].join('\n');
-const framed = (...parts: string[]): string => [...parts, M.end].join('\n');
+/**
+ * `framed` ends a reply with the END line of a model that counts exactly what it framed — one
+ * unit per closing line of the turn. (The count itself is under test in replyCount.test.ts.)
+ */
+const framed = (...parts: string[]): string => `${parts.join('\n')}\n${END(unitsClosed(parts.join('\n'), M))}`;
 const fenced = (html: string): string => `\`\`\`html\n${html}\n\`\`\``;
 
 /**
@@ -63,10 +70,10 @@ const fenced = (html: string): string => `\`\`\`html\n${html}\n\`\`\``;
  * adds: read WITH a token, text that does not use the frame is never a change, and a document
  * it holds is named as unframed rather than installed.
  */
-function extractAppChange(reply: string, currentHtml: string | undefined, token?: FrameToken): AppChange {
-  const got = readAppChange(reply, currentHtml, token);
-  if (token !== undefined) return got;
-  const underToken = readAppChange(reply, currentHtml, T);
+function extractAppChange(reply: string, currentHtml: string | undefined, token?: FrameToken, form: ReplyFrameForm = 'either'): AppChange {
+  if (token !== undefined) return readAppChange(reply, currentHtml, token, form);
+  const got = readAppChange(reply, currentHtml);
+  const underToken = readAppChange(reply, currentHtml, T, 'either');
   expect(underToken.kind, 'read with a token').toBe('miss');
   if (got.kind === 'document') expect(underToken, 'read with a token').toMatchObject({ reason: 'unframed' });
   return got;
@@ -324,7 +331,7 @@ describe('without a token the reader is `main`’s, plus one rule: a document ru
     expect(extractAppHtml(cutAtInnerClose)).toEqual(mainExtractAppHtml(cutAtInnerClose));
     expect(extractAppHtml(cutAtInnerClose)?.html.endsWith("</html>")).toBe(true);
     // Read with the token those turns are given, neither is a change.
-    for (const reply of [cutRevision, cutAtInnerClose]) expect(readAppChange(reply, CURRENT, T), reply).toMatchObject({ kind: 'miss', reason: 'unframed' });
+    for (const reply of [cutRevision, cutAtInnerClose]) expect(readAppChange(reply, CURRENT, T, 'either'), reply).toMatchObject({ kind: 'miss', reason: 'unframed' });
   });
 
   it('extractAppChange without a token accepts only that whole document: a document, "unchanged", or "no change found" — never edits, never a refusal', () => {
@@ -344,13 +351,13 @@ describe('without a token the reader is `main`’s, plus one rule: a document ru
 describe('extractAppChange (AC7)', () => {
   it('a whole document is still accepted, with its title — in the turn’s frame, and as before when no frame was given', () => {
     const next = CURRENT.replace('red', 'blue');
-    expect(extractAppChange(framed(unit(next)), CURRENT, T)).toEqual({ kind: 'document', html: next, title: 'Counter' });
+    expect(extractAppChange(framed(unit(next)), CURRENT, T, 'either')).toEqual({ kind: 'document', html: next, title: 'Counter' });
     expect(extractAppChange(fenced(next), CURRENT)).toEqual({ kind: 'document', html: next, title: 'Counter' });
   });
 
   it('edit blocks are applied to the current code', () => {
     const reply = framed(`Made it blue.\n\n${block('  <button style="color: red">add</button>', '  <button style="color: blue">add</button>')}`);
-    expect(extractAppChange(reply, CURRENT, T)).toEqual({
+    expect(extractAppChange(reply, CURRENT, T, 'either')).toEqual({
       kind: 'edits',
       html: CURRENT.replace('red', 'blue'),
       title: 'Counter',
@@ -360,14 +367,14 @@ describe('extractAppChange (AC7)', () => {
 
   it('edit blocks go through the same tolerant ladder as the tool (a re-indented SEARCH still lands)', () => {
     const reply = framed(block('<button style="color: red">add</button>', '<button style="color: blue">add</button>'));
-    const change = extractAppChange(reply, CURRENT, T);
+    const change = extractAppChange(reply, CURRENT, T, 'either');
     expect(change.kind).toBe('edits');
     if (change.kind === 'edits') expect(change.html).toBe(CURRENT.replace('red', 'blue'));
   });
 
   it('edit blocks win over a document-looking span they contain (the markers would otherwise ride into the app)', () => {
     const reply = framed(block('<!doctype html>', '<!doctype html>\n<!-- v2 -->'), block('</body>\n</html>', '<footer>x</footer>\n</body>\n</html>'));
-    const change = extractAppChange(reply, CURRENT, T);
+    const change = extractAppChange(reply, CURRENT, T, 'either');
     expect(change.kind).toBe('edits');
     if (change.kind === 'edits') {
       expect(change.html).not.toContain(EDIT_BLOCK_MARKERS.divider);
@@ -376,12 +383,12 @@ describe('extractAppChange (AC7)', () => {
       expect(change.html).toContain('<footer>x</footer>');
     }
     // A document is never read out of edit-block bodies.
-    expect(extractAppHtml(reply, T)).toBeUndefined();
+    expect(extractAppHtml(reply, T, 'either')).toBeUndefined();
   });
 
   it('a block that does not apply is a named miss that quotes the nearest lines — and nothing is half-applied', () => {
     const reply = framed(block('color: red', 'color: blue'), block('<button style="colour: red">add', 'x'));
-    const change = extractAppChange(reply, CURRENT, T);
+    const change = extractAppChange(reply, CURRENT, T, 'either');
     expect(change).toMatchObject({ kind: 'miss', reason: 'edits-failed' });
     if (change.kind === 'miss') {
       expect(change.message).toMatch(/^Edit block 2 did not match/);
@@ -391,39 +398,39 @@ describe('extractAppChange (AC7)', () => {
 
   it('a reply cut off mid-document is a named miss, not "no change"', () => {
     const cut = CURRENT.replace('red', 'blue').slice(0, CURRENT.indexOf('</body>'));
-    expect(extractAppChange(`${M.documentOpen}\n${cut}`, CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'no-end-line' } });
+    expect(extractAppChange(`${M.documentOpen}\n${cut}`, CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'no-end-line' } });
     // …nor a document when the END line comes inside the open unit, or the unit closes on half a page.
-    expect(extractAppChange(framed(M.documentOpen, cut), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'unclosed-document' } });
-    expect(extractAppChange(framed(unit(cut)), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'incomplete-document' } });
+    expect(extractAppChange([M.documentOpen, cut, END(1)].join('\n'), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'unclosed-document' } });
+    expect(extractAppChange(framed(unit(cut)), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'incomplete-document' } });
   });
 
   it('a reply cut off mid-block is a named miss, and the complete blocks before it are NOT applied', () => {
     const reply = `${block('color: red', 'color: blue')}\n${M.search}\nadd\n${M.divider}\nplu`;
-    expect(extractAppChange(reply, CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange(reply, CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
     // …nor when the END line comes inside the open block.
-    expect(extractAppChange(framed(reply), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange([reply, END(2)].join('\n'), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'unclosed-block' } });
   });
 
   it('a block that lost its closing marker refuses the reply — the next block’s markers never ride into the app (verify slice 2, finding 1)', () => {
     const { search, divider, replace } = M;
     const current = 'const a = 1;\nconst b = 1;';
     const reply = framed(search, 'const a = 1;', divider, 'const a = 2;', search, 'const b = 1;', divider, 'const b = 2;', replace);
-    expect(extractAppChange(reply, current, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange(reply, current, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
   });
 
   it('a reply cut inside the next block’s opening marker is cut-off, and the complete blocks before it are NOT applied (finding 5)', () => {
     const reply = `${block('color: red', 'color: blue')}\n\n${M.search.slice(0, 12)}`;
-    expect(extractAppChange(reply, CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppChange(reply, CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
   });
 
   it('prose and snippets are "no change found"', () => {
     expect(extractAppChange('Sure, I can do that.', CURRENT)).toMatchObject({ kind: 'miss', reason: 'none' });
     expect(extractAppChange('```html\n<button>snippet</button>\n```', CURRENT)).toMatchObject({ kind: 'miss', reason: 'none' });
-    // Under a token the same, with the END line or without: a reply that never used the frame
-    // and holds no code is not a change that went wrong.
+    // Under a token the same, with no END line or with one that counts nothing: a reply that
+    // never used the frame and holds no code is not a change that went wrong.
     for (const reply of ['Sure, I can do that.', '```html\n<button>snippet</button>\n```']) {
-      expect(extractAppChange(reply, CURRENT, T), reply).toMatchObject({ kind: 'miss', reason: 'none' });
-      expect(extractAppChange(framed(reply), CURRENT, T), reply).toMatchObject({ kind: 'miss', reason: 'none' });
+      expect(extractAppChange(reply, CURRENT, T, 'either'), reply).toMatchObject({ kind: 'miss', reason: 'none' });
+      expect(extractAppChange(framed(reply), CURRENT, T, 'either'), reply).toMatchObject({ kind: 'miss', reason: 'none' });
     }
   });
 
@@ -431,25 +438,29 @@ describe('extractAppChange (AC7)', () => {
     const next = CURRENT.replace('red', 'blue');
     const bare = [EDIT_BLOCK_MARKERS.search, 'color: red', EDIT_BLOCK_MARKERS.divider, 'color: blue', EDIT_BLOCK_MARKERS.replace].join('\n');
     for (const reply of [fenced(next), next, framed(fenced(next)), bare, framed(bare)]) {
-      const change = extractAppChange(reply, CURRENT, T);
+      const change = extractAppChange(reply, CURRENT, T, 'either');
       expect(change, reply).toMatchObject({ kind: 'miss', reason: 'unframed' });
       if (change.kind === 'miss') expect(change.message, reply).toMatch(/^The reply did not use this turn’s frame/);
+    }
+    // …and when the END line counts what was sent — one unit — none of it could be read: a mismatch, nothing installed.
+    for (const text of [fenced(next), bare]) {
+      expect(extractAppChange([text, END(1)].join('\n'), CURRENT, T, 'either'), text).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'count-mismatch', declared: 1, found: 0 } });
     }
   });
 
   it('a change that leaves the code byte-identical is named, not saved as a new version', () => {
-    expect(extractAppChange(framed(block('color: red', 'color: red')), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'unchanged' });
+    expect(extractAppChange(framed(block('color: red', 'color: red')), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'unchanged' });
     expect(extractAppChange(fenced(CURRENT), CURRENT)).toMatchObject({ kind: 'miss', reason: 'unchanged' });
-    expect(extractAppChange(framed(unit(CURRENT)), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'unchanged' });
+    expect(extractAppChange(framed(unit(CURRENT)), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'unchanged' });
   });
 
   it('edit blocks on a first build (no current code) are a named miss asking for the whole document', () => {
-    expect(extractAppChange(framed(block('a', 'b')), undefined, T)).toMatchObject({ kind: 'miss', reason: 'no-current' });
+    expect(extractAppChange(framed(block('a', 'b')), undefined, T, 'either')).toMatchObject({ kind: 'miss', reason: 'no-current' });
   });
 
   it('a first build with a whole document is accepted', () => {
     expect(extractAppChange(fenced(CURRENT), undefined)).toMatchObject({ kind: 'document', html: CURRENT });
-    expect(extractAppChange(framed(unit(CURRENT)), undefined, T)).toMatchObject({ kind: 'document', html: CURRENT });
+    expect(extractAppChange(framed(unit(CURRENT)), undefined, T, 'either')).toMatchObject({ kind: 'document', html: CURRENT });
   });
 
   it('every miss message is one plain sentence or quote that names no tool (ADR-0066: tool-free brains)', () => {
@@ -485,30 +496,39 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
   const B = [search, 'const b = 1;', divider, 'const b = 2;', replace];
 
   it('a block that lost its opening line: nothing is applied, and the miss names the line (the verifier’s two probes)', () => {
-    const first = extractAppChange(framed(...A.slice(1), ...B), current, T);
+    const first = extractAppChange(framed(...A.slice(1), ...B), current, T, 'either');
     expect(first).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'stray-marker', line: 2 } });
-    // Under a frame the fault shows on the divider: a line that ends with the token cannot be prose.
+    // Under a frame the fault shows on the divider: a marker line of the turn, with no block open for it.
     if (first.kind === 'miss') expect(first.message).toMatch(/^Line 2 is a marker line with nothing open/);
 
     // An opener with a file name after its token is text (the token is in the middle of the
     // line), so its block has no opening line either: the divider under it is the stray one.
-    const second = extractAppChange(framed(...A, `${search} index.html`, ...B.slice(1)), current, T);
+    const second = extractAppChange(framed(...A, `${search} index.html`, ...B.slice(1)), current, T, 'either');
     expect(second).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'stray-marker', line: 8 } });
-    // …and with the name before the token, the line ends with the token and is no marker line.
-    const third = extractAppChange(framed(...A, `${EDIT_BLOCK_MARKERS.search} index.html ${T}`, ...B.slice(1)), current, T);
-    expect(third).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'malformed-marker', line: 6 } });
-    if (third.kind === 'miss') expect(third.message).toMatch(/^Line 6 ends with this turn’s token but is not one of its marker lines/);
+    // …and with the name before the token the line is text just the same — no line refuses
+    // for what it looks like — and the miss quotes it, so the repair call can say which line it was.
+    const named = `${EDIT_BLOCK_MARKERS.search} index.html ${T}`;
+    const third = extractAppChange(framed(...A, named, ...B.slice(1)), current, T, 'either');
+    expect(third).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'stray-marker', line: 8 }, nearMarkers: [{ line: 6, why: 'inexact', text: named }] });
+    if (third.kind === 'miss') {
+      expect(third.message).toMatch(/^Line 8 is a marker line with nothing open/);
+      expect(third.message).toMatch(/\bLine 6\b/);
+      expect(third.message).toContain(named);
+    }
+    if (second.kind === 'miss') expect(second.nearMarkers).toEqual([{ line: 6, why: 'inexact', text: `${search} index.html` }]);
   });
 
   it('complete blocks, then an unframed document that is cut off: the reply is cut off, the blocks are not applied', () => {
     const reply = [...A, ...B, '', '```html', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
-    expect(extractAppChange(reply, current, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-    expect(extractAppHtml(reply, T)).toBeUndefined();
-    // With its END line the reply is WHOLE, and what stands under the blocks is prose —
-    // unfinished or not: under a token nothing unframed is read.
-    expect(extractAppChange(framed(reply), current, T)).toMatchObject({ kind: 'edits', html: 'const a = 2;\nconst b = 2;', count: 2 });
-    expect(extractAppChange(framed(reply, '</body></html>', '```'), current, T)).toMatchObject({ kind: 'edits', html: 'const a = 2;\nconst b = 2;', count: 2 });
-    expect(extractAppHtml(framed(reply), T)).toBeUndefined();
+    expect(extractAppChange(reply, current, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(reply, T, 'either')).toBeUndefined();
+    // With its END line — two blocks were sent — the reply is WHOLE, and what stands under the
+    // blocks is prose, unfinished or not: under a token nothing unframed is read.
+    expect(extractAppChange(framed(reply), current, T, 'either')).toMatchObject({ kind: 'edits', html: 'const a = 2;\nconst b = 2;', count: 2 });
+    // (An END line that counts the page as a third unit is a mismatch: nothing is applied.)
+    expect(extractAppChange([reply, END(3)].join('\n'), current, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'count-mismatch', declared: 3, found: 2 } });
+    expect(extractAppChange(framed(reply, '</body></html>', '```'), current, T, 'either')).toMatchObject({ kind: 'edits', html: 'const a = 2;\nconst b = 2;', count: 2 });
+    expect(extractAppHtml(framed(reply), T, 'either')).toBeUndefined();
   });
 
   it('a complete document, then a damaged block: nothing is installed', () => {
@@ -516,8 +536,8 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
     for (const page of [fenced(next), unit(next)]) {
       const reply = [page, ...A.slice(0, 4)].join('\n');
       for (const text of [reply, framed(reply)]) {
-        expect(extractAppChange(text, CURRENT, T), text).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-        expect(extractAppHtml(text, T), text).toBeUndefined();
+        expect(extractAppChange(text, CURRENT, T, 'either'), text).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+        expect(extractAppHtml(text, T, 'either'), text).toBeUndefined();
       }
     }
   });
@@ -528,29 +548,29 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
     const reply = [...lines.slice(0, 3), ...inner, ...lines.slice(3)].join('\n');
     // Unframed around the block, the page is prose: the block is the change.
     for (const text of [framed(reply), framed(fenced(reply))]) {
-      expect(extractAppChange(text, CURRENT, T)).toEqual({ kind: 'edits', html: CURRENT.replace('red', 'blue'), title: 'Counter', count: 1 });
-      expect(extractAppHtml(text, T)).toBeUndefined();
+      expect(extractAppChange(text, CURRENT, T, 'either')).toEqual({ kind: 'edits', html: CURRENT.replace('red', 'blue'), title: 'Counter', count: 1 });
+      expect(extractAppHtml(text, T, 'either')).toBeUndefined();
     }
     // In a document unit, a block's marker line refuses the reply: a unit is never split.
-    expect(extractAppChange(framed(unit(reply)), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'nested-marker', line: 5 } });
-    expect(extractAppHtml(framed(unit(reply)), T)).toBeUndefined();
+    expect(extractAppChange(framed(unit(reply)), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off', fault: { reason: 'nested-marker', line: 5 } });
+    expect(extractAppHtml(framed(unit(reply)), T, 'either')).toBeUndefined();
     // …and with the block damaged, nothing at all is installed.
     const damaged = framed(...lines.slice(0, 3), ...inner.slice(1), ...lines.slice(3));
-    expect(extractAppChange(damaged, CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-    expect(extractAppHtml(damaged, T)).toBeUndefined();
+    expect(extractAppChange(damaged, CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(damaged, T, 'either')).toBeUndefined();
   });
 
   it('a snippet of the file quoted before the edit — doctype and all — does not swallow the edit', () => {
     const quoted = '```html\n<!doctype html>\n<html><head><title>Counter</title></head>\n```';
     const edit = block('<title>Counter</title>', '<title>Tally</title>');
-    expect(extractAppChange(framed(`The title sits in the head:\n${quoted}\nSo:\n${edit}\n`), CURRENT, T)).toEqual({
+    expect(extractAppChange(framed(`The title sits in the head:\n${quoted}\nSo:\n${edit}\n`), CURRENT, T, 'either')).toEqual({
       kind: 'edits',
       html: CURRENT.replace('Counter', 'Tally'),
       title: 'Tally',
       count: 1,
     });
     // Quoted and then nothing: prose that holds no whole document — no change found.
-    expect(extractAppChange(framed(`The title sits in the head:\n${quoted}`), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'none' });
+    expect(extractAppChange(framed(`The title sits in the head:\n${quoted}`), CURRENT, T, 'either')).toMatchObject({ kind: 'miss', reason: 'none' });
   });
 
   it('a mention of the doctype or the closing tag beside a unit is prose: it refuses nothing and adds nothing', () => {
@@ -563,34 +583,39 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
       'Better: <!doctype html>',
     ];
     for (const mention of MENTIONS) {
-      expect(extractAppChange(framed(block('color: red', 'color: blue'), '', mention), CURRENT, T), mention).toMatchObject({ kind: 'edits', html: next, count: 1 });
-      expect(extractAppChange(framed(mention, unit(next), mention), CURRENT, T), mention).toEqual({ kind: 'document', html: next, title: 'Counter' });
+      expect(extractAppChange(framed(block('color: red', 'color: blue'), '', mention), CURRENT, T, 'either'), mention).toMatchObject({ kind: 'edits', html: next, count: 1 });
+      expect(extractAppChange(framed(mention, unit(next), mention), CURRENT, T, 'either'), mention).toEqual({ kind: 'document', html: next, title: 'Counter' });
     }
   });
 
   it('every such miss is plain words for the model’s repair turn: no tool name, nothing applied', () => {
     const next = CURRENT.replace('red', 'blue');
     const replies = [
-      [...A.slice(1), ...B, M.end],
-      [...A.slice(0, 4), ...B, M.end],
-      [search, 'const a = 1;', 'const a = 2;', replace, M.end],
-      [...A, ...B.slice(0, 3), M.end],
+      [...A.slice(1), ...B, END(2)],
+      [...A.slice(0, 4), ...B, END(2)],
+      [search, 'const a = 1;', 'const a = 2;', replace, END(1)],
+      [...A, ...B.slice(0, 3), END(2)],
       // Cut inside the next block's opening marker, and cut right after a whole block: no END line.
       [...A, '<<<<<<< SEAR'],
       [...A],
-      [...A, `${search} index.html`, ...B.slice(1), M.end],
-      [...A, `${EDIT_BLOCK_MARKERS.search} index.html ${T}`, ...B.slice(1), M.end],
-      ['<!doctype html>', '<html>', ...A.slice(1), '</html>', M.end],
-      // The rules of a reply: one document, one kind of unit, a whole document, the END line last.
-      [unit(next), unit(next), M.end],
-      [...A, unit(next), M.end],
-      [M.documentOpen, '<button>snippet</button>', M.documentClose, M.end],
-      [M.documentOpen, next, M.end],
-      [...A, M.end, ...B, M.end],
+      [...A, `${search} index.html`, ...B.slice(1), END(2)],
+      [...A, `${EDIT_BLOCK_MARKERS.search} index.html ${T}`, ...B.slice(1), END(2)],
+      ['<!doctype html>', '<html>', ...A.slice(1), '</html>', END(1)],
+      // The rules of a reply: one document, one kind of unit, a whole document that is one page, the END line last.
+      [unit(next), unit(next), END(2)],
+      [...A, unit(next), END(2)],
+      [M.documentOpen, '<button>snippet</button>', M.documentClose, END(1)],
+      [M.documentOpen, next, END(1)],
+      [M.documentOpen, next, next, M.documentClose, END(1)],
+      [...A, END(1), ...B, END(1)],
+      // …and its number the number of units sent: a block that could not be read, one too many, no number at all.
+      [...A, ...B.map((line) => `\`${line}\``), END(2)],
+      [...A, ...B, END(1)],
+      [...A, ...B, `END ${T}`],
     ];
     const faults = new Set<string>();
     for (const lines of replies) {
-      const change = extractAppChange(lines.join('\n'), current, T);
+      const change = extractAppChange(lines.join('\n'), current, T, 'either');
       expect(change, lines.join(' / ')).toMatchObject({ kind: 'miss', reason: 'cut-off' });
       if (change.kind !== 'miss') continue;
       for (const name of TOOL_NAMES) expect(change.message, name).not.toContain(name);
@@ -598,14 +623,17 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
       expect(change.message).toMatch(/Nothing was changed\.$/);
       if (change.fault !== undefined) faults.add(change.fault.reason);
     }
+    // Every refusal of the frame a turn that takes either form can earn (`wrong-form` needs a turn that takes one: replyCount.test.ts).
     expect([...faults].sort()).toEqual([
       'blocks-and-document',
+      'count-mismatch',
       'incomplete-document',
-      'malformed-marker',
       'marker-after-end',
       'missing-divider',
       'nested-marker',
+      'no-count',
       'no-end-line',
+      'second-document',
       'stray-marker',
       'two-documents',
       'unclosed-block',
@@ -615,14 +643,22 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
 });
 
 describe('the reply grammar is taught per turn; WEBLLM_BUILD_SUFFIX defers to it (AC7, row 15)', () => {
-  it('the worked example a turn is given parses to exactly one edit — the instruction and the parser cannot drift', () => {
-    // The example lives in `renderReplyFrame`, rendered for one turn with the token it carries
-    // (more on it in framedReply.test.ts): a frame that teaches blocks reads, whole, as one edit.
-    const parsed = parseEditBlocks(renderReplyFrame(T, 'blocks'), T);
-    expect(parsed.incomplete).toBe(false);
-    expect(parsed.edits).toHaveLength(1);
+  it('the worked examples a turn is given parse to exactly the edits they show — one, then two — so the instruction and the parser cannot drift', () => {
+    // The examples live in `renderReplyFrame`, rendered for one turn with the token it carries
+    // (more on them in framedReply.test.ts): each runs from its SEARCH line through its END
+    // line, and the END line says how many blocks stand above it.
+    const lines = renderReplyFrame(T, 'blocks').split('\n');
+    const ends = lines.flatMap((line, index) => (line.startsWith(`END ${T} `) ? [index] : []));
+    expect(ends).toHaveLength(2);
+    const examples = ends.map((end, index) => lines.slice(lines.indexOf(M.search, index === 0 ? 0 : ends[index - 1]!), end + 1).join('\n'));
+    for (const [index, example] of examples.entries()) {
+      const parsed = parseEditBlocks(example, T, 'blocks');
+      expect(parsed.incomplete, example).toBe(false);
+      expect(parsed.edits, example).toHaveLength(index + 1);
+      expect(example.split('\n').at(-1)).toBe(END(index + 1));
+    }
     // The suffix itself holds no block and no END line — it is the same text on every turn.
-    expect(parseEditBlocks(framed(WEBLLM_BUILD_SUFFIX), T)).toEqual({ edits: [], incomplete: false });
+    expect(parseEditBlocks(framed(WEBLLM_BUILD_SUFFIX), T, 'either')).toEqual({ edits: [], incomplete: false });
     expect(WEBLLM_BUILD_SUFFIX).not.toContain(EDIT_BLOCK_MARKERS.search);
   });
 

@@ -17,3 +17,17 @@ export function seeded(seed: number): () => number {
 
 /** The token a turn on `html` gets under seed `seed` — a different seed is another turn's token. */
 export const tokenFor = (html: string, seed = 1): FrameToken => mintFrameToken(html, seeded(seed));
+
+/**
+ * The END line of a reply that sent `units` units, spelled HERE from the grammar and not taken
+ * from the reader: END, the turn's token, the number (rulings 8–11).
+ */
+export const endLine = (token: FrameToken, units: number): string => `END ${token} ${units}`;
+
+/**
+ * How many units the lines of `text` close: one per closing line of the turn, written exactly
+ * — the number a model that counts what it framed writes on its END line.
+ */
+export function unitsClosed(text: string, closing: { replace: string; documentClose: string }): number {
+  return text.split('\n').filter((line) => line.trim() === closing.replace || line.trim() === closing.documentClose).length;
+}
