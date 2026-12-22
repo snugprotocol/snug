@@ -106,7 +106,12 @@ export function buildByokTools(
 ): AgentTool[] {
   const getDb = options.getDb ?? getUserDb;
   const draft = options.draft;
-  const workspace = draft !== undefined ? options.workspace : undefined;
+  // Workspace mode needs a file to read: the two read tools over this turn's draft (the getter
+  // takes no argument — C1, AC15), or nothing at all for a turn that creates the app.
+  const readTools =
+    draft !== undefined && options.workspace !== undefined
+      ? buildWorkspaceTools({ getHtml: () => draft.html(), maxResultChars: options.workspace.maxResultChars })
+      : undefined;
   const artifactWrite: AgentTool = {
     def: {
       name: ARTIFACT_WRITE_TOOL_NAME,
@@ -153,8 +158,8 @@ export function buildByokTools(
       },
     },
     // The file tool beside `artifact_edit`: the whole-file write, or — in workspace mode — the
-    // two tools that read the draft the edits land on (the getter takes no argument: C1, AC15).
-    ...(workspace !== undefined && draft !== undefined ? buildWorkspaceTools({ getHtml: () => draft.html(), maxResultChars: workspace.maxResultChars }) : [artifactWrite]),
+    // two tools that read the draft the edits land on.
+    ...(readTools ?? [artifactWrite]),
     {
       def: {
         name: ARTIFACT_EDIT_TOOL_NAME,
@@ -213,7 +218,7 @@ export function buildByokTools(
           const result = `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} to this turn's draft of "${draft.displayName}" — ${DRAFT_NOTE}.`;
           // In workspace mode the model works by line numbers it read earlier: say where the
           // change sits and how far the lines after it moved, so its next read is current.
-          return workspace !== undefined ? `${result} ${describeEditEffect(current, applied.html)}` : result;
+          return readTools !== undefined ? `${result} ${describeEditEffect(current, applied.html)}` : result;
         }
         // The SAME sink path artifact_write uses, so the result is a version like any
         // other: same pinning, same reload, same contract copy-forward.
