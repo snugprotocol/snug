@@ -423,6 +423,24 @@ describe('a caution, not a wall, for numbers too small to work with (ruling 4)',
     expect(field('local-max-output')?.getAttribute('aria-invalid')).not.toBe('true');
   });
 
+  it('the budget’s own rule: the reply never takes more than half the window, so the same number in both fields can work (fix 2, ruling 2)', async () => {
+    await render();
+    await typeInto('local-context-window', '18000');
+    await typeInto('local-max-output', '18000');
+    await leave('local-max-output');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 18_000, maxOutputTokens: 18_000 });
+    expect(caution()).toBeNull();
+    await typeInto('local-context-window', '17998');
+    await typeInto('local-max-output', '17998');
+    await leave('local-max-output');
+    expect(caution()).not.toBeNull();
+    // The caution and the hint say the rule as the budget works it.
+    expect(caution()?.textContent ?? '').toMatch(/never more than half the window/i);
+    const hint = container?.querySelector('#local-context-window-hint')?.textContent ?? '';
+    expect(hint).toMatch(/never more than half the window/i);
+    expect(hint).toMatch(/9,000/);
+  });
+
   it('room enough (65,536 / 16,384, or exactly 9,000 left): no caution', async () => {
     await declared(65_536, 16_384);
     await render();
@@ -434,5 +452,123 @@ describe('a caution, not a wall, for numbers too small to work with (ruling 4)',
     await typeInto('local-max-output', '4097');
     await leave('local-max-output');
     expect(caution()).not.toBeNull();
+  });
+});
+
+describe('the caution never vanishes while a small pair is in use (fix 2, ruling 3)', () => {
+  it('a valid typed pair is what the caution describes, even over a roomy stored pair', async () => {
+    await declared(65_536, 16_384);
+    await render();
+    expect(caution()).toBeNull();
+    await typeInto('local-context-window', '16384');
+    await typeInto('local-max-output', '8192');
+    // Not left yet: the roomy pair is stored and in use, the typed pair is cautioned.
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 65_536, maxOutputTokens: 16_384 });
+    expect(caution()?.textContent ?? '').toMatch(/with these numbers/i);
+  });
+
+  it('a wrong character over a small pair in use: the caution stays, about the numbers in use', async () => {
+    await declared(16_384, 8192);
+    await render();
+    expect(caution()?.textContent ?? '').toMatch(/with these numbers/i);
+    await typeInto('local-context-window', '16384x');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 16_384, maxOutputTokens: 8192 });
+    expect(caution()).not.toBeNull();
+    expect(caution()?.textContent ?? '').toMatch(/with the numbers in use/i);
+  });
+
+  it('a half-filled draft over a small pair in use: the caution stays', async () => {
+    await declared(16_384, 8192);
+    await render();
+    await typeInto('local-max-output', '');
+    await leave('local-max-output');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 16_384, maxOutputTokens: 8192 });
+    expect(caution()?.textContent ?? '').toMatch(/with the numbers in use/i);
+  });
+
+  it('both fields cleared but not yet left: the small pair is still in use, and so is the caution', async () => {
+    await declared(16_384, 8192);
+    await render();
+    await typeInto('local-context-window', '');
+    await typeInto('local-max-output', '');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 16_384, maxOutputTokens: 8192 });
+    expect(caution()?.textContent ?? '').toMatch(/with the numbers in use/i);
+    await leave('local-max-output');
+    // Withdrawn: the defaults are in use and leave room — no caution.
+    expect(localLimitsStore.get()).toBeUndefined();
+    expect(caution()).toBeNull();
+  });
+});
+
+describe('the in-use line claims no provenance (fix 2, ruling 1)', () => {
+  it('numbers typed while an imported file awaits confirmation: not used until it is confirmed — and not said to have come with it', async () => {
+    db.setSetting('needsEndpointConfirm', true);
+    hydrateSettings(db);
+    modeStore.set('local');
+    await render();
+    await typeInto('local-context-window', '65536');
+    await typeInto('local-max-output', '16384');
+    await pressEnter('local-max-output');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 65_536, maxOutputTokens: 16_384 });
+    expect(turnLimits('local', 'llama3.2')?.limits).toEqual({ outputTokens: 8192, source: 'default' });
+    const line = inUse()?.textContent ?? '';
+    expect(line).toMatch(/In use: Snug’s cautious defaults — 32,768 window \/ 8,192 max output/);
+    expect(line).toMatch(/the numbers in these fields are not used until you confirm the imported file’s settings above/i);
+    expect(line).not.toMatch(/came with/i);
+  });
+
+  it('numbers that did arrive with the file: the same sentence', async () => {
+    db.setSetting('localContextTokens', 65_536);
+    db.setSetting('localMaxOutputTokens', 16_384);
+    db.setSetting('needsEndpointConfirm', true);
+    hydrateSettings(db);
+    modeStore.set('local');
+    await render();
+    const line = inUse()?.textContent ?? '';
+    expect(line).toMatch(/the numbers in these fields are not used until you confirm the imported file’s settings above/i);
+    expect(line).not.toMatch(/came with/i);
+  });
+});
+
+describe('two pins the verifier found missing (fix 2, ruling 4)', () => {
+  it('a pair hydrated while Settings is open replaces the fields; leaving a field then keeps it, not the stale draft', async () => {
+    await declared(65_536, 16_384);
+    await render();
+    expect(field('local-context-window')?.value).toBe('65536');
+    await act(async () => {
+      db.setSetting('localContextTokens', 32_768);
+      db.setSetting('localMaxOutputTokens', 4096);
+      hydrateSettings(db);
+      modeStore.set('local');
+      await flush();
+    });
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 32_768, maxOutputTokens: 4096 });
+    expect(field('local-context-window')?.value).toBe('32768');
+    expect(field('local-max-output')?.value).toBe('4096');
+    await leave('local-context-window');
+    await leave('local-max-output');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 32_768, maxOutputTokens: 4096 });
+    expect(db.getSetting('localContextTokens')).toBe(32_768);
+    expect(db.getSetting('localMaxOutputTokens')).toBe(4096);
+  });
+
+  it('leaving the WINDOW field saves a valid pair', async () => {
+    await declared(65_536, 16_384);
+    await render();
+    await typeInto('local-context-window', '131072');
+    expect(localLimitsStore.get()?.contextTokens).toBe(65_536);
+    await leave('local-context-window');
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 131_072, maxOutputTokens: 16_384 });
+    expect(db.getSetting('localContextTokens')).toBe(131_072);
+    expect(turnLimits('local', 'llama3.2')?.limits).toEqual({ inputTokens: 131_072, outputTokens: 16_384, source: 'known' });
+  });
+});
+
+describe('the hint’s words (fix 2, ruling 5)', () => {
+  it('says to declare the smallest of each, and that a number is saved only when the two make a valid pair', async () => {
+    await render();
+    const hint = container?.querySelector('#local-context-window-hint')?.textContent ?? '';
+    expect(hint).toMatch(/declare the smallest of each/i);
+    expect(hint).toMatch(/a number is saved when you leave its field or press Enter and the two make a valid pair/i);
   });
 });

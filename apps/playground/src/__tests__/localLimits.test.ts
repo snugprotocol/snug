@@ -14,6 +14,8 @@ import {
   declaredLocalLimits,
   endpointsNeedConfirmStore,
   hydrateSettings,
+  leavesTooLittleRoom,
+  LOCAL_WORKING_ROOM_TOKENS,
   localLimitsStore,
   markEndpointsNeedConfirm,
   setLocalLimits,
@@ -202,6 +204,62 @@ describe('a declared pair reaches turnLimits as KNOWN, the budget and the adapte
     expect(turnLimits('openai', 'gpt-next')?.limits.source).toBe('default');
     expect(turnLimits('anthropic', 'claude-haiku-4-5')?.limits.source).toBe('table');
     expect(turnLimits('chatgpt', undefined)?.limits.source).toBe('default');
+  });
+});
+
+describe('the caution uses the budget’s own arithmetic (fix 2, ruling 2)', () => {
+  /** What the budget leaves for input with this pair declared — through the real store, `turnLimits` and `contextBudgetFor`. */
+  const budgetRoomFor = (contextTokens: number, maxOutputTokens: number): number => {
+    setLocalLimits({ contextTokens, maxOutputTokens });
+    const room = contextBudgetFor(turnLimits('local', 'llama3.2')).inputTokens;
+    if (room === undefined) throw new Error('a declared pair has a known window');
+    return room;
+  };
+
+  it('over a grid of pairs, the caution shows exactly when the budget leaves under 9,000 tokens of input', () => {
+    const windows = [1, 2, 4096, 8999, 9000, 9001, 12_000, 13_095, 13_096, 16_384, 17_997, 17_998, 17_999, 18_000, 18_001, 18_002, 24_576, 32_768, 65_536, 131_072, 1_000_000];
+    let compared = 0;
+    for (const w of windows) {
+      const half = Math.floor(w / 2);
+      const outputs = [1, 2, 4096, 4097, 8192, 8998, 8999, 9000, 9001, 16_384, half - 1, half, half + 1, w - 9001, w - 9000, w - 8999, w - 1, w];
+      for (const m of new Set(outputs)) {
+        if (m < 1 || m > w) continue;
+        const pair = { contextTokens: w, maxOutputTokens: m };
+        expect({ pair, cautioned: leavesTooLittleRoom(pair) }).toEqual({ pair, cautioned: budgetRoomFor(w, m) < LOCAL_WORKING_ROOM_TOKENS });
+        compared += 1;
+      }
+    }
+    expect(compared).toBeGreaterThan(250);
+  });
+
+  it('under the half-window line the reserve is the max output: ±1 around 9,000 left', () => {
+    expect(leavesTooLittleRoom({ contextTokens: 13_096, maxOutputTokens: 4096 })).toBe(false); // 9,000 left
+    expect(leavesTooLittleRoom({ contextTokens: 13_096, maxOutputTokens: 4097 })).toBe(true); // 8,999
+    expect(leavesTooLittleRoom({ contextTokens: 13_095, maxOutputTokens: 4096 })).toBe(true); // 8,999
+    expect(leavesTooLittleRoom({ contextTokens: 13_097, maxOutputTokens: 4096 })).toBe(false); // 9,001
+    expect(leavesTooLittleRoom({ contextTokens: 9001, maxOutputTokens: 1 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 9000, maxOutputTokens: 1 })).toBe(true);
+    expect(leavesTooLittleRoom({ contextTokens: 16_384, maxOutputTokens: 8192 })).toBe(true); // 8,192 left
+  });
+
+  it('over the half-window line the reserve is half the window, rounded down as the budget rounds it', () => {
+    // The same number in both fields works once the window is big enough: half of it is set aside, not all.
+    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 18_000 })).toBe(false); // 9,000 left
+    expect(leavesTooLittleRoom({ contextTokens: 65_536, maxOutputTokens: 65_536 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 65_536, maxOutputTokens: 60_000 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 32_768, maxOutputTokens: 32_768 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 20_000, maxOutputTokens: 20_000 })).toBe(false);
+    // 17,999: half is 8,999.5, the budget sets aside 8,999 and leaves 9,000 — no caution.
+    expect(leavesTooLittleRoom({ contextTokens: 17_999, maxOutputTokens: 17_999 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 17_998 })).toBe(true); // 8,999 left
+    // Across the line at 18,000 (half 9,000): 8,999 / 9,000 / 9,001 out all leave at least 9,000.
+    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 8999 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 9000 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 9001 })).toBe(false);
+    // Across the line at 17,998 (half 8,999): 8,998 out leaves 9,000; 8,999 and 9,000 leave 8,999.
+    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 8998 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 8999 })).toBe(true);
+    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 9000 })).toBe(true);
   });
 });
 
