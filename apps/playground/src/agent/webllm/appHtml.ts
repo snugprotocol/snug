@@ -55,9 +55,16 @@ export type ReplyFrameForm = 'document' | 'blocks' | 'either';
  */
 export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): string {
   const markers = frameMarkers(token);
-  const closing = 'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on a marker line.';
   if (accepts === 'document') {
-    return ['## Reply frame', '', 'After the closing fence of your HTML document, end the reply with this line, on its own:', '', markers.end, '', closing].join('\n');
+    return [
+      '## Reply frame',
+      '',
+      'After the closing fence of your HTML document, end the reply with this line, on its own:',
+      '',
+      markers.end,
+      '',
+      'A reply without that line counts as cut off, and nothing is installed. Write it once, and its token nowhere else.',
+    ].join('\n');
   }
   const document =
     accepts === 'either' ? ' Or send the complete document in one ```html fence, with the END line after its closing fence. Blocks or a document, never both.' : '';
@@ -74,7 +81,7 @@ export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): st
     markers.end,
     '',
     `Each SEARCH part must match exactly one place; blocks apply in order, all or none. The END line comes after the last block.${document}`,
-    closing,
+    'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on these marker lines.',
   ].join('\n');
 }
 
