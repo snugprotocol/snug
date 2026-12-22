@@ -115,8 +115,8 @@ const exampleOf = (request: AdapterRequest): string => {
  */
 const EXAMPLE_REMINDER =
   'The read block in your earlier reply was the instructions’ own example, so it was not answered and used no round. If a round is left, ask in your own block, by a name the app’s map shows or by line numbers; otherwise send the change now.';
-/** …and what joins it to the frame’s own words, where the same reply sent a change that could not be read. */
-const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
+/** …and what joins it to the frame’s own words, where the same reply was also read as sending a change. It claims nothing itself. */
+const ALSO_FOUND = 'Also found in the same reply:';
 
 /** A reply that asks to see parts of the app, in the grammar the prompt taught. */
 const asks = (...lines: string[]): MockTurn => ({ text: ['Let me look first.', `${FENCE}${READ_REQUEST_FENCE}`, ...lines, FENCE].join('\n') });
@@ -555,7 +555,7 @@ describe('a parroted example is not a request (as a parroted frame is never inst
     expect(lastUserText(requests[1]!)).toContain('The END line on line'); // told what was wrong with its frame…
     expect(lastUserText(requests[1]!)).toContain(tokenOf(requests[1]!)); // …in this call’s token
     // …after what the block beside it was (fix 2): one call carries both findings.
-    expect(lastError(requests[1]!).startsWith(`${EXAMPLE_REMINDER} ${CHANGE_BESIDE_EXAMPLE} The END line on line `)).toBe(true);
+    expect(lastError(requests[1]!).startsWith(`${EXAMPLE_REMINDER} ${ALSO_FOUND} The END line on line `)).toBe(true);
     expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
     expect(requests[1]!.system).not.toContain('<code_read>');
     // A real request, made next, is the FIRST round.
@@ -662,6 +662,33 @@ describe('a parroted example is answered with a reminder — not with silence, a
     // Neither reply is the turn's answer: the notice is what the turn says.
     expect(result.ok && result.text).toBe('');
     for (const request of requests) expect(ruler(request.system, request.messages)).toBeLessThanOrEqual(SEAT);
+  });
+
+  it('(b) …and a reminder answered with NOTHING is no answer: the turn is still asking and says so — it does not end on the copied block with no notice', async () => {
+    for (const nothing of ['', ' \n\t ']) {
+      const { requests, result, db, appId } = await run([parrot, { text: nothing }, { text: 'never' }]);
+      expect(requests, JSON.stringify(nothing)).toHaveLength(2);
+      expect(lastError(requests[1]!)).toBe(EXAMPLE_REMINDER);
+      expect(db.getAppHtml(appId)).toBe(BIG);
+      expect(result, JSON.stringify(nothing)).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'incomplete-reply', attempted: true, retryable: true, message: STILL_ASKING } });
+      expect(noticeForOutcome(result.outcome), JSON.stringify(nothing)).toMatchObject({ kind: 'not-changed', retryable: true });
+    }
+    // …nor after a real request the reminder led to: the act was told its block was the example, and has answered nothing.
+    const later = await run([parrot, asks('read step3'), { text: '' }, { text: 'never' }]);
+    expect(later.requests).toHaveLength(3);
+    expect(codeRead(later.requests[2]!)).toContain(NEED);
+    expect(later.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'incomplete-reply', attempted: true, message: STILL_ASKING } });
+    expect(noticeForOutcome(later.result.outcome)).toMatchObject({ kind: 'not-changed' });
+  });
+
+  it('(b) …controls: a reply the output limit cut to nothing is named by its stop, as every cut reply is; and with no copied example in the act, nothing said after a real request is as it was', async () => {
+    const cut = await run([parrot, { text: '', stopReason: 'max_tokens' }, { text: 'never' }]);
+    expect(cut.requests).toHaveLength(2);
+    expect(cut.result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true } });
+    // Not this fix's (a next-steps line): a real request, answered, then a reply that says nothing — no attempt is recorded.
+    const real = await run([asks('read step3'), { text: '' }, { text: 'never' }]);
+    expect(real.requests).toHaveLength(2);
+    expect(real.result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
   });
 
   it('(c) with the extra call already spent on a refused frame, a parroted example ends the turn as still asking: two calls, no third, no reminder', async () => {
@@ -794,6 +821,20 @@ describe('a read block’s own requests are never a change (slice 12 fix 2, ruli
     const copied = await run([parrotAndWords, ANSWER, { text: 'never' }], QUESTION);
     expect(copied.requests).toHaveLength(2);
     expect(lastError(copied.requests[1]!)).toBe(EXAMPLE_REMINDER); // no change was sent beside it: the reminder alone
+    expect(copied.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(copied.result.outcome)).toBeUndefined();
+  });
+
+  it('…and words that also NAME the tags between — a <head>, a <body> — are still words: beside a request, and beside the copied example, which is told the reminder alone', async () => {
+    const words = 'The page is <!DOCTYPE html>, a <head>, a <body> and </html>; let me look.';
+    const real = await run([{ text: `${words}\n${FENCE}${READ_REQUEST_FENCE}\nread step9\n${FENCE}` }, ANSWER, { text: 'never' }], QUESTION);
+    expect(real.requests).toHaveLength(2);
+    expect(codeRead(real.requests[1]!)).toContain('const next = value + 9;');
+    expect(real.result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(real.result.outcome)).toBeUndefined();
+    const copied = await run([(request) => ({ text: `${words}\n${exampleOf(request)}` }), ANSWER, { text: 'never' }], QUESTION);
+    expect(copied.requests).toHaveLength(2);
+    expect(lastError(copied.requests[1]!)).toBe(EXAMPLE_REMINDER); // nothing "also found": the host says of the reply only what is true of it
     expect(copied.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
     expect(noticeForOutcome(copied.result.outcome)).toBeUndefined();
   });

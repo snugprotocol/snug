@@ -230,22 +230,28 @@ describe('withoutReadRequests — what a read block ASKS is set aside before a r
 
 describe('holdsPage — a page, or only the words that name one', () => {
   // Asked of what stands BESIDE a read block (never of a reply without one, which is counted as
-  // it always was). It errs toward a page: whatever holds a doctype, the opening of ANY tag after
-  // it, and a `</html>` after that, is one — so no page a model sent is ever missed.
-  it('a doctype, markup and the closing tag is a page: on lines of its own, fenced, on one line after words, in any case', () => {
+  // it always was). A page is a doctype with MARKUP STRAIGHT AFTER IT — white space aside, the
+  // opening of a tag or of a comment — and a `</html>` further on. Words that name a page's parts
+  // put their own words after the doctype; a page a model sends puts its first tag there.
+  it('a doctype, markup straight after it and the closing tag is a page: on lines of its own, fenced, on one line after words, in any case, under an old doctype, behind a comment', () => {
     expect(holdsPage(appOf(3))).toBe(true);
     expect(holdsPage(`Here is the app:\n\n${FENCE}html\n${appOf(1)}\n${FENCE}\nDone.`)).toBe(true);
     expect(holdsPage('Here it is: <!doctype html><title>x</title><p>hi</p></html> — done.')).toBe(true);
     expect(holdsPage('<!DOCTYPE   HTML>\n<HTML><BODY></BODY></HTML >')).toBe(true);
+    expect(holdsPage('<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">\r\n\r\n<html><body></body></html>')).toBe(true);
+    expect(holdsPage('<!doctype html>\n<!-- the ledger -->\n<html><body></body></html>')).toBe(true);
   });
 
-  it('words that name its two ends hold no tag between them: not a page', () => {
+  it('words that name a page’s parts are not a page: its two ends alone, or with the tags between them named too', () => {
     expect(holdsPage('The file opens with <!DOCTYPE html> and closes with </html>; let me look.')).toBe(false);
     expect(holdsPage('search <!DOCTYPE html>\nsearch </html>')).toBe(false);
     expect(holdsPage('It starts with `<!doctype html>`.\n\nIt ends with `</html>`.')).toBe(false);
+    expect(holdsPage('The page is <!DOCTYPE html>, a <head>, a <body> and </html>.')).toBe(false);
+    expect(holdsPage('It opens with <!DOCTYPE html>, then <html>, and closes with </html>.')).toBe(false);
+    expect(holdsPage('The file starts with <!DOCTYPE html> and has a <script> block before </html>.')).toBe(false);
   });
 
-  it('with no doctype, or no closing tag after it, there is no page: a snippet, a mention of one end, the two in the wrong order', () => {
+  it('with no doctype, no closing tag after it, or nothing of a page between the two, there is no page', () => {
     expect(holdsPage('')).toBe(false);
     expect(holdsPage('<div>a snippet</div>')).toBe(false);
     expect(holdsPage('<html><body></body></html>')).toBe(false);
@@ -253,19 +259,27 @@ describe('holdsPage — a page, or only the words that name one', () => {
     expect(holdsPage('It closes with </html> and opens with <!DOCTYPE html>.')).toBe(false);
     expect(holdsPage('<p>before</p> … <!DOCTYPE html> then </html>')).toBe(false); // the tag stands before the doctype, not inside the page
     expect(holdsPage('<!DOCTYPE html> then </html>, and after it a <p>')).toBe(false); // …or after its end
+    expect(holdsPage('<!DOCTYPE html></html>')).toBe(false); // the closing tag is no markup of the page
+    expect(holdsPage('<!doctype html </html>')).toBe(false); // a doctype that is never ended before the close
+    expect(holdsPage('</html>\n<!DOCTYPE html>\n<html>')).toBe(false); // the page opens after the last close
   });
 
-  it('it errs toward a page: words that name a tag between the two ends are counted, and so is a mention after a real page', () => {
-    expect(holdsPage('It opens with <!DOCTYPE html>, then <html>, and closes with </html>.')).toBe(true);
+  it('a mention does not hide a page — before it or after it — and a doctype with markup straight after it is one even inside a sentence', () => {
     expect(holdsPage(`${appOf(1)}\n\nThe page above opens with <!DOCTYPE html> and closes with </html>.`)).toBe(true);
     expect(holdsPage(`The page below opens with <!DOCTYPE html> and closes with </html>:\n\n${appOf(1)}`)).toBe(true);
+    expect(holdsPage('It looks like <!DOCTYPE html><html><body></body></html> to me.')).toBe(true);
+    expect(holdsPage('Roughly: <!DOCTYPE html> <html> … </html>')).toBe(true); // white space aside
   });
 
-  it('is one pass over the text: a megabyte that never closes costs nothing a reader would notice', () => {
+  it('is one pass over the text: a megabyte of doctypes, of white space or of closing tags costs nothing a reader would notice', () => {
     const started = Date.now();
     expect(holdsPage(`<!doctype${' '.repeat(1_000_000)}`)).toBe(false);
     expect(holdsPage(`<!doctype html>${'</html '.repeat(150_000)}`)).toBe(false);
-    expect(holdsPage(`${'<!doctype html> '.repeat(60_000)}</html>`)).toBe(false);
+    expect(holdsPage(`${'<!doctype html> '.repeat(60_000)}</html>`)).toBe(false); // each ended, none followed by markup
+    expect(holdsPage(`${'<!doctype html '.repeat(60_000)}></html>`)).toBe(false); // all ended by ONE `>`: it is read once
+    expect(holdsPage(`${'<!doctype html '.repeat(60_000)}</html>`)).toBe(false); // none ended before the close
+    expect(holdsPage(`<!doctype html>${' '.repeat(1_000_000)}x</html>`)).toBe(false);
+    expect(holdsPage(`<!doctype html>${' '.repeat(1_000_000)}<html></html>`)).toBe(true);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
