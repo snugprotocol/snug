@@ -14,7 +14,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { UpdateVerdict, VerifyUpdateInput } from '../agent/artifactSink.js';
-import { APP_UPDATE_HELD_CODE, useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
+import { useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
 import { byokKeyPresenceStore, endpointsNeedConfirmStore, modeStore, providerStore, setByokKey } from '../state/mode.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
@@ -194,8 +194,14 @@ describe('subscription mode: the hub’s artifacts for an app that exists go int
     const message = lastAgent(chat);
     expect(message.displayText).toBe('I updated the total.');
     expect(message.artifact).toBeUndefined();
-    expect(message.error).toMatchObject({ code: APP_UPDATE_HELD_CODE, retryable: true });
-    expect(message.error?.message).toMatch(/^not installed — the new version failed its start-up check: Uncaught TypeError: x is undefined \(line 233\)$/);
+    // Slice 6 (AC5): a held change is the not-changed NOTICE — the reason by name, a retry — not an error line.
+    expect(message.error).toBeUndefined();
+    expect(message.notice).toEqual({
+      kind: 'not-changed',
+      reason: 'held',
+      message: 'your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined (line 233)',
+      retryable: true,
+    });
     expect(chat().lastArtifact).toBeUndefined();
   });
 
@@ -237,7 +243,8 @@ describe('direct mode: the builder’s typed hold reaches the message', () => {
   });
 
   it('a held draft: the reply text stays, no artifact card, the app untouched, and the reason on the message', async () => {
-    h.script = editTurn;
+    // Slice 6 (AC5): a held draft earns repair rounds; this one's first round edits nothing, which ends them.
+    h.script = [...editTurn, { text: 'I cannot see what is wrong.' }];
     h.verdict = FAILS;
     const app = db.installApp({ displayName: 'Ledger', html: V1 });
     const chat = renderChat('thr-direct-2', app.appId);
@@ -247,9 +254,10 @@ describe('direct mode: the builder’s typed hold reaches the message', () => {
     expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
     expect(db.getAppHtml(app.appId)).toBe(V1);
     const message = lastAgent(chat);
-    expect(message.displayText).toBe('I changed the total.');
+    expect(message.displayText).toBe('I changed the total.\n\nI cannot see what is wrong.');
     expect(message.artifact).toBeUndefined();
-    expect(message.error).toMatchObject({ code: APP_UPDATE_HELD_CODE, retryable: true });
-    expect(message.error?.message).toContain('Uncaught TypeError: x is undefined (line 233)');
+    expect(message.error).toBeUndefined();
+    expect(message.notice).toMatchObject({ kind: 'not-changed', reason: 'held', retryable: true });
+    expect(message.notice?.message).toContain('Uncaught TypeError: x is undefined (line 233)');
   });
 });

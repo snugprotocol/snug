@@ -139,6 +139,46 @@ describe('one request, one version', () => {
   });
 });
 
+describe('a hold the model can repair leaves the draft open (slice 6, AC5)', () => {
+  const FAILS: UpdateVerdict = { verdict: 'fails', reasons: ['TypeError: x is undefined'], warnings: [], report: '```\nTypeError: x is undefined\n```' };
+
+  it('after a `start-up` hold the turn edits again and commits again: ONE version, holding every edit', async () => {
+    let calls = 0;
+    const { db, appId, draft, verify } = await fresh(async () => (calls++ === 0 ? FAILS : BOOTS));
+    edit(draft, 'increment', 'add one');
+    expect(await draft.commit()).toMatchObject({ status: 'held', hold: { kind: 'start-up' } });
+    expect(versions(db, appId)).toEqual([1]);
+
+    edit(draft, '<p id="total">0</p>', '<p id="total">zero</p>');
+    expect(await draft.commit()).toMatchObject({ status: 'committed', artifact: { version: 2 } });
+    expect(versions(db, appId)).toEqual([2, 1]);
+    expect(db.getAppHtml(appId)).toContain('add one');
+    expect(db.getAppHtml(appId)).toContain('zero');
+    expect(verify).toHaveBeenCalledTimes(2);
+    // …and once it has saved, it is closed like any draft.
+    expect(await draft.commit()).toEqual({ status: 'unchanged' });
+  });
+
+  it('a static hold reopens it too: a script origin taken out again commits', async () => {
+    const { db, appId, draft } = await fresh();
+    edit(draft, '</body>', '<script src="https://evil.example/lib.js"></script></body>');
+    expect(await draft.commit()).toMatchObject({ status: 'held', hold: { kind: 'script-origin' } });
+    draft.apply(draft.html().replace('<script src="https://evil.example/lib.js"></script>', '<p>no script</p>'));
+    expect(await draft.commit()).toMatchObject({ status: 'committed' });
+    expect(db.getAppHtml(appId)).toContain('<p>no script</p>');
+  });
+
+  it('a hold nothing in the code can repair closes it: an app deleted mid-turn takes no further commit', async () => {
+    const { db, appId, draft } = await fresh();
+    edit(draft, 'increment', 'add one');
+    await db.deleteApp(appId);
+    expect(await draft.commit()).toMatchObject({ status: 'held', hold: { kind: 'app-deleted' } });
+    expect(() => edit(draft, 'add one', 'add two')).toThrow(/closed/);
+    expect(await draft.commit()).toEqual({ status: 'unchanged' });
+    expect(db.getApp(appId)).toBeUndefined();
+  });
+});
+
 describe('the start-up check decides', () => {
   it('`fails` saves nothing and returns the draft HELD, with the reasons and the fenced report', async () => {
     const { db, appId, draft } = await fresh({

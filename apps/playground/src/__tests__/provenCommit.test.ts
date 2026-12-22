@@ -4,7 +4,7 @@
 // start-up check holds comes back ON THE TURN as a typed result with nothing saved; a stopped
 // turn discards its draft; a turn that CREATES the app writes every version as before.
 
-import { mockAdapter, type MockTurn } from '@snugprotocol/adapters';
+import { mockAdapter, type MockScriptEntry, type MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 import { ARTIFACT_EDIT_TOOL_NAME } from '@snugprotocol/knowledge';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +22,7 @@ vi.mock('../agent/adapter.js', async (importOriginal) => {
   return {
     ...actual,
     createTurnAdapter: () => {
-      const inner = scripted(h.script as MockTurn[]);
+      const inner = scripted(h.script as MockScriptEntry[]);
       return {
         ...inner,
         complete: (...args: Parameters<typeof inner.complete>) => {
@@ -62,8 +62,18 @@ interface Run {
   versionsDuringTurn: number[];
 }
 
+/**
+ * A tool-free model that answers in the frame its turn was given (slice 6: every tool-free call is
+ * framed, and a reply is read by the frame alone): the whole document between the DOCUMENT lines
+ * of the call's own token, then the END line that counts it.
+ */
+const framedDocument = (html: string, lead = ''): MockScriptEntry => (request) => {
+  const token = /^END (\S+) \d+$/m.exec(request.system.slice(request.system.lastIndexOf('## Reply frame')))?.[1] ?? 'no-frame-given';
+  return { text: `${lead}<<<<<<< DOCUMENT ${token}\n${html}\n>>>>>>> DOCUMENT ${token}\nEND ${token} 1` };
+};
+
 async function run(
-  script: MockTurn[],
+  script: MockScriptEntry[],
   options: { verdict?: UpdateVerdict; existing?: boolean; mode?: 'byok' | 'webllm'; controller?: AbortController } = {},
 ): Promise<Run> {
   const db = await installTestUserDb();
@@ -106,7 +116,8 @@ describe('a tooled turn on an app that exists', () => {
       { text: 'done — three changes' },
     ]);
 
-    expect(result).toEqual({ ok: true, text: 'done — three changes' });
+    // Slice 6 (AC5): the turn states its outcome and its stop reason.
+    expect(result).toEqual({ ok: true, text: 'done — three changes', stopReason: 'end', outcome: { status: 'changed', appId, displayName: 'Counter', version: 2, edits: 3 } });
     expect(db.listAppVersions(appId).map((v) => v.version)).toEqual([2, 1]);
     expect(versionsDuringTurn).toEqual([1, 1, 1, 1]); // the file never moved while the model worked
     expect(db.getAppHtml(appId)).toContain('add one');
@@ -133,10 +144,12 @@ describe('a tooled turn on an app that exists', () => {
       verdict: { verdict: 'fails', reasons: ['TypeError: x is undefined (line 233)'], warnings: [], report: '```\nTypeError: x is undefined (line 233)\n```' },
     });
 
+    // Slice 6 (AC5): the hold rides the turn's OUTCOME. (This turn gave the builder no context
+    // parts to rebuild a block from, so it earns no repair round — those are turnOutcome.test.ts's.)
     expect(result).toMatchObject({
       ok: true,
       text: 'I changed the label.',
-      held: { kind: 'start-up', reasons: ['TypeError: x is undefined (line 233)'] },
+      outcome: { status: 'unchanged', reason: 'held', attempted: true, hold: { kind: 'start-up', reasons: ['TypeError: x is undefined (line 233)'] } },
     });
     expect(db.listAppVersions(appId).map((v) => v.version)).toEqual([1]);
     expect(db.getAppHtml(appId)).toBe(V1);
@@ -145,7 +158,8 @@ describe('a tooled turn on an app that exists', () => {
 
   it('a turn that changes nothing carries no hold and no card', async () => {
     const { db, appId, result, artifacts, verify } = await run([{ text: 'it already does that' }]);
-    expect(result).toEqual({ ok: true, text: 'it already does that' });
+    expect(result).toMatchObject({ ok: true, text: 'it already does that', stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(result.outcome).not.toHaveProperty('hold');
     expect(artifacts).toEqual([]);
     expect(verify).not.toHaveBeenCalled();
     expect(db.listAppVersions(appId)).toHaveLength(1);
@@ -197,7 +211,7 @@ describe('a turn that CREATES the app', () => {
       ],
       { existing: false },
     );
-    expect(result).toEqual({ ok: true, text: 'built' });
+    expect(result).toMatchObject({ ok: true, text: 'built', stopReason: 'end', outcome: { status: 'changed', appId, version: 2, edits: 2 } });
     expect(versionsDuringTurn).toEqual([0, 1, 2]); // installed at the write, versioned at the edit
     expect(db.listAppVersions(appId).map((v) => v.version)).toEqual([2, 1]);
     expect(artifacts.map((a) => a.version)).toEqual([1, 2]);
@@ -208,7 +222,7 @@ describe('a turn that CREATES the app', () => {
 describe('a tool-free brain on an app that exists', () => {
   it('the document in its reply goes to the draft and is committed once, proven', async () => {
     const next = V1.replace('increment', 'add one');
-    const { db, appId, result, artifacts, verify } = await run([{ text: `here you go\n\n\`\`\`html\n${next}\n\`\`\`` }], { mode: 'webllm' });
+    const { db, appId, result, artifacts, verify } = await run([framedDocument(next, 'here you go\n\n')], { mode: 'webllm' });
     expect(result.ok).toBe(true);
     expect(verify).toHaveBeenCalledTimes(1);
     expect(verify.mock.calls[0]![0]).toMatchObject({ candidateHtml: next, baselineHtml: V1 });
@@ -218,11 +232,11 @@ describe('a tool-free brain on an app that exists', () => {
 
   it('a held document is returned on the turn and the reply text survives', async () => {
     const next = V1.replace('increment', 'add one');
-    const { db, appId, result, artifacts } = await run([{ text: `\`\`\`html\n${next}\n\`\`\`` }], {
+    const { db, appId, result, artifacts } = await run([framedDocument(next)], {
       mode: 'webllm',
       verdict: { verdict: 'fails', reasons: ['boom'], warnings: [], report: 'boom' },
     });
-    expect(result).toMatchObject({ ok: true, held: { kind: 'start-up' } });
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'held', hold: { kind: 'start-up' } } });
     expect(result.ok && result.text).toContain('add one');
     expect(db.getAppHtml(appId)).toBe(V1);
     expect(artifacts).toEqual([]);

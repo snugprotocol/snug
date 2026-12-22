@@ -25,15 +25,17 @@ import { installTestUserDb } from './userdbTestHelper.js';
 
 const APP_HTML = '<!doctype html>\n<html><head><title>Tiny Timer</title></head><body>app</body></html>';
 
-function scriptedEngine(reply: string): { engine: WebllmEngineLike; requests: WebllmChatRequest[] } {
+/** `reply` is the text, or — for a model that answers in the frame its turn was given — a function of the request. */
+function scriptedEngine(reply: string | ((request: WebllmChatRequest) => string)): { engine: WebllmEngineLike; requests: WebllmChatRequest[] } {
   const requests: WebllmChatRequest[] = [];
   const engine: WebllmEngineLike = {
     chat: {
       completions: {
         create(request) {
           requests.push(request);
+          const text = typeof reply === 'function' ? reply(request) : reply;
           async function* generate(): AsyncGenerator<WebllmChunk> {
-            yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: { content: reply }, finish_reason: null }] };
+            yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: { content: text }, finish_reason: null }] };
             yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: {}, finish_reason: 'stop' }] };
           }
           return Promise.resolve(generate());
@@ -132,8 +134,16 @@ describe('createDirectBuilder in webllm mode (AC6)', () => {
     expect(requests[0]).not.toHaveProperty('tools');
   });
 
-  it('a reply containing a complete single-file app lands in the sink and fires onArtifact', async () => {
-    const { engine } = scriptedEngine(`writing your app now.\n\`\`\`html\n${APP_HTML}\n\`\`\`\ndone!`);
+  // TASK-20261221-proven-updates (AC7, slice 6): the app is sent in the turn's Reply frame — the
+  // per-turn block of the system text teaches it, with the call's own token — and is read by the
+  // frame alone. (A page in a plain ```html fence is no longer installed: it earns one retry, in
+  // the frame — pinned in toolFreeOutcome.test.ts.)
+  it('a reply containing a complete single-file app, in the turn’s frame, lands in the sink and fires onArtifact', async () => {
+    const { engine } = scriptedEngine((request) => {
+      const system = String(request.messages[0]?.content ?? '');
+      const token = /^END (\S+) \d+$/m.exec(system.slice(system.lastIndexOf('## Reply frame')))?.[1] ?? 'no-frame-given';
+      return `writing your app now.\n<<<<<<< DOCUMENT ${token}\n${APP_HTML}\n>>>>>>> DOCUMENT ${token}\nEND ${token} 1\ndone!`;
+    });
     setWebllmEngineLoaderForTests(() => Promise.resolve(engine));
     const { sink, writes } = recordingSink();
     const artifacts: { artifactId: string; displayName: string; version?: number }[] = [];

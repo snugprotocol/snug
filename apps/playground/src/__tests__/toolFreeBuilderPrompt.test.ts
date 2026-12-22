@@ -48,6 +48,20 @@ function fakeAdapter(): { adapter: AgentAdapter; calls: AdapterRequest[] } {
   };
 }
 
+/**
+ * TASK-20261221-proven-updates (AC7, slice 6): every tool-free call is FRAMED. The stable system
+ * text is exactly what it was — the assembly, then the suffix — and after ONE more separator
+ * comes the per-turn block: this call's Reply frame, byte for byte, with the call's own token.
+ */
+function expectStableThenFrame(system: string, stable: string, form: 'document' | 'either', g: Graph): void {
+  expect(system.startsWith(`${stable}${SYSTEM_BLOCK_SEPARATOR}`)).toBe(true);
+  const frame = system.slice(stable.length + SYSTEM_BLOCK_SEPARATOR.length);
+  const token = /^END (\S+) \d+$/m.exec(frame)?.[1] ?? '';
+  expect(token).not.toBe('');
+  expect(stable).not.toContain(token);
+  expect(frame).toBe(g.appHtml.renderReplyFrame(token as Parameters<Graph['appHtml']['renderReplyFrame']>[0], form));
+}
+
 const hostPlatform = (brain: PlatformBrain): SnugPlatform => hostFixture({ brain, userdbBackend: createMemoryBackend() });
 
 async function fresh(install?: (platform: Graph['platform']) => void): Promise<Graph> {
@@ -90,8 +104,11 @@ describe('AC4 — the tool-free arms carry knowledge the brain can actually use'
     // Exactly the assembly the knowledge package produces for this arm + the suffix — the
     // assembly's CONTENT (template, hooks, persistence rule, no tool name) is pinned once,
     // in the knowledge package's tool-free-assembly.test.ts; this pins the call site.
-    expect(fake.calls[0]!.system).toBe(
+    expectStableThenFrame(
+      fake.calls[0]!.system,
       `${buildHostSystemPrompt({ appBuilder: true, artifacts: false, platform: 'host', knowledge: 'inline' })}${SYSTEM_BLOCK_SEPARATOR}${g.appHtml.WEBLLM_BUILD_SUFFIX}`,
+      'document',
+      g,
     );
   });
 
@@ -108,9 +125,12 @@ describe('AC4 — the tool-free arms carry knowledge the brain can actually use'
     expect(fake.calls).toHaveLength(1);
     const system = fake.calls[0]!.system;
     expect(system).toContain('### Current app code');
-    expect(system).toContain('reply with the ENTIRE updated file as one complete HTML document');
-    // TASK-20261221-proven-updates AC7: the same sentence offers the tool-free edit blocks.
-    expect(system).toContain('or with edit blocks against the code above');
+    // TASK-20261221-proven-updates AC7 (slice 6): HOW a change is sent is the turn's Reply frame,
+    // which follows the block — the unframed "whole file, or edit blocks against the code above"
+    // offer is gone (a reply is read by the frame alone).
+    expect(system).toContain('When changing the app, answer in this turn’s Reply frame, below');
+    expect(system.indexOf('## Reply frame')).toBeGreaterThan(system.indexOf('### Current app code'));
+    expect(system).not.toContain('edit blocks against the code above');
     for (const phrase of CONTEXT_TOOL_PHRASES) expect(system, phrase).not.toContain(phrase);
     // The tooled wording is what the same block says for a brain that has the tools.
     const tooled = await g.appContext.buildAppTurnContext(db, appId, 'thread-1');
@@ -146,8 +166,11 @@ describe('AC4 — the tool-free arms carry knowledge the brain can actually use'
     expect(requests).toHaveLength(1);
     const system = requests[0]!.messages[0]!;
     expect(system.role).toBe('system');
-    expect(system.content).toBe(
+    expectStableThenFrame(
+      system.content,
       `${buildHostSystemPrompt({ appBuilder: true, artifacts: false, platform: 'web', knowledge: 'none' })}${SYSTEM_BLOCK_SEPARATOR}${g.appHtml.WEBLLM_BUILD_SUFFIX}`,
+      'document',
+      g,
     );
     g.engine.setWebllmEngineLoaderForTests(undefined);
     g.engine.resetWebllmEngineForTests();
@@ -164,8 +187,11 @@ describe('AC4 — the tool-free arms carry knowledge the brain can actually use'
     const result = await agent.send('build me a tiny app', {}, new AbortController().signal);
     expect(result.ok).toBe(true);
     expect(fake.calls).toHaveLength(1);
-    expect(fake.calls[0]!.system).toBe(
+    expectStableThenFrame(
+      fake.calls[0]!.system,
       `${buildHostSystemPrompt({ appBuilder: true, artifacts: false, platform: 'host', knowledge: 'none' })}${SYSTEM_BLOCK_SEPARATOR}${g.appHtml.WEBLLM_BUILD_SUFFIX}`,
+      'document',
+      g,
     );
   });
 
