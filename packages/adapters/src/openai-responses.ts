@@ -20,6 +20,7 @@ import {
   redactThenCap,
   responsesLimit,
   streamDroppedResult,
+  thrownMessage,
   withLimit,
 } from './errors.js';
 import { outputCeiling } from './model-limits.js';
@@ -96,8 +97,13 @@ export function openaiResponsesAdapter(options: OpenAiResponsesAdapterOptions): 
             signal: controller.signal,
           });
         } catch (err) {
-          const result = isAbortError(err) || controller.signal.aborted ? cancelledResult() : networkErrorResult(err);
-          return { kind: 'settled', result };
+          if (isAbortError(err) || controller.signal.aborted) return { kind: 'settled', result: cancelledResult() };
+          // A transport's own text can carry the bearer (an invalid-header error quotes the value):
+          // redacted then capped like every other detail on this route, as its two sibling routes
+          // do — and a thrown value with no words reads as any other network failure.
+          const failure = networkErrorResult(undefined);
+          const message = redactThenCap(thrownMessage(err) ?? '', bearer.redact) || failure.message;
+          return { kind: 'settled', result: { ...failure, message } };
         }
         if (response.status === 401) return { kind: 'unauthorized' };
         if (!response.ok) return { kind: 'settled', result: await preStreamError(response, bearer) };
