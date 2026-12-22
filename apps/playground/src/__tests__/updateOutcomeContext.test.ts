@@ -294,6 +294,22 @@ describe('AC22 — a change kept from an act that ran out of its allowance offer
 });
 
 describe('a first build that saved nothing is told as a FIRST BUILD (slice 14, carried item 4)', () => {
+  // TASK-20261221-proven-updates slice 19, rule 6. The start-up check counts lines in the frame it
+  // runs the app in — the browser proof showed "(line 15)" for a statement on line 17 of the file.
+  it('a held draft’s sentence names the error and NOT the check’s line number, which is the rehearsal frame’s and not the file’s', () => {
+    for (const where of ['(line 15)', '(line 12, column 3)', '(column 7)', '(LINE 233)']) {
+      const hold = { kind: 'start-up' as const, message: `not installed — the new version failed its start-up check: Uncaught ReferenceError: startUp is not defined ${where}`, reasons: [`Uncaught ReferenceError: startUp is not defined ${where}`] };
+      const outcome = unchangedOutcome({ reason: 'held', attempted: true, existing: true, hold });
+      expect(outcome.message).toBe('your app was not changed — the new version failed its start-up check: Uncaught ReferenceError: startUp is not defined');
+      expect(noticeForOutcome(outcome)?.message).toBe(outcome.message);
+      // The hold itself is kept as the check reported it: only what a person reads leaves the number out.
+      expect(outcome.hold).toBe(hold);
+    }
+    // Words in brackets that are not a position stay.
+    const plain = unchangedOutcome({ reason: 'held', attempted: true, existing: true, hold: { kind: 'start-up', message: 'not installed — the new version failed its start-up check: x is undefined (reading "total")' } });
+    expect(plain.message).toContain('(reading "total")');
+  });
+
   it('the outcome carries that no app existed — and only then', () => {
     expect(unchangedOutcome({ reason: 'failed', attempted: true, existing: false })).toMatchObject({ noApp: true, message: 'no app was saved — the turn did not finish' });
     expect('noApp' in unchangedOutcome({ reason: 'failed', attempted: true, existing: true })).toBe(false);

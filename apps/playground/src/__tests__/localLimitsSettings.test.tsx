@@ -411,7 +411,8 @@ describe('the line that says what is in use (ruling 3)', () => {
 });
 
 describe('a caution, not a wall, for numbers too small to work with (ruling 4)', () => {
-  it('window less max output under about 9,000: a polite caution, and the pair is still declared', async () => {
+  // (Slice 19, rule 5: the room is 11,000 where slice 13 had 9,000, and the words say what is true of it.)
+  it('window less max output under about 11,000: a polite caution, and the pair is still declared', async () => {
     await render();
     await typeInto('local-context-window', '16384');
     await typeInto('local-max-output', '8192');
@@ -419,33 +420,45 @@ describe('a caution, not a wall, for numbers too small to work with (ruling 4)',
     expect(localLimitsStore.get()).toEqual({ contextTokens: 16_384, maxOutputTokens: 8192 });
     const note = caution();
     expect(note?.getAttribute('role')).toBe('status');
-    expect(note?.textContent ?? '').toMatch(/cannot work on an existing app/i);
+    const words = (note?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(words).toMatch(/too little room to change an existing app/i);
+    // The number, why, what may happen, and the smallest window that works with THIS max output.
+    expect(words).toContain('leaves under about 11,000 tokens');
+    expect(words).toContain('its own instructions and tools take about 9,000 of them');
+    expect(words).toContain('a change may stop part-way or be refused');
+    expect(words).toContain('with this max output the smallest window that gives it room is 19,192 tokens');
     expect(field('local-max-output')?.getAttribute('aria-invalid')).not.toBe('true');
   });
 
   it('the budget’s own rule: the reply never takes more than half the window, so the same number in both fields can work (fix 2, ruling 2)', async () => {
     await render();
-    await typeInto('local-context-window', '18000');
-    await typeInto('local-max-output', '18000');
+    // (Slice 19, rule 5: 22,000 and 21,998 where 18,000 and 17,998 stood — half of each is the new room, ±1.)
+    await typeInto('local-context-window', '22000');
+    await typeInto('local-max-output', '22000');
     await leave('local-max-output');
-    expect(localLimitsStore.get()).toEqual({ contextTokens: 18_000, maxOutputTokens: 18_000 });
+    expect(localLimitsStore.get()).toEqual({ contextTokens: 22_000, maxOutputTokens: 22_000 });
     expect(caution()).toBeNull();
-    await typeInto('local-context-window', '17998');
-    await typeInto('local-max-output', '17998');
+    await typeInto('local-context-window', '21998');
+    await typeInto('local-max-output', '21998');
     await leave('local-max-output');
     expect(caution()).not.toBeNull();
     // The caution and the hint say the rule as the budget works it.
     expect(caution()?.textContent ?? '').toMatch(/never more than half the window/i);
     const hint = container?.querySelector('#local-context-window-hint')?.textContent ?? '';
     expect(hint).toMatch(/never more than half the window/i);
-    expect(hint).toMatch(/9,000/);
+    const said = hint.replace(/\s+/g, ' ');
+    expect(said).toContain('what is left should be at least about 11,000 tokens');
+    expect(said).toContain('Snug’s own instructions and tools take about 9,000 of them whatever the app');
+    // The smallest workable window, said plainly beside the fields — for the default max output and for a small one.
+    expect(said).toContain('the smallest window Snug can change an existing app in is 19,192 tokens with a max output of 8,192, or 15,096 with a max output of 4,096');
   });
 
-  it('room enough (65,536 / 16,384, or exactly 9,000 left): no caution', async () => {
+  // (Slice 19, rule 5: 15,096 / 4,096 leaves exactly the new room, as 13,096 / 4,096 left the old.)
+  it('room enough (65,536 / 16,384, or exactly 11,000 left): no caution', async () => {
     await declared(65_536, 16_384);
     await render();
     expect(caution()).toBeNull();
-    await typeInto('local-context-window', '13096');
+    await typeInto('local-context-window', '15096');
     await typeInto('local-max-output', '4096');
     await leave('local-max-output');
     expect(caution()).toBeNull();

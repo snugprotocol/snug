@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildAppTurnContext } from '../agent/appContext.js';
 import { createAppTargetSink, type UpdateVerdict, type VerifyUpdate } from '../agent/artifactSink.js';
-import { createDirectBuilder, type BuildResult, type BuilderTurn, type DirectBuilderOptions } from '../agent/builder.js';
+import { CONTEXT_WINDOW_TOO_SMALL_CODE, createDirectBuilder, type BuildResult, type BuilderTurn, type DirectBuilderOptions } from '../agent/builder.js';
 import { contextBudgetFor, estimateTokens, type TurnLimits } from '../agent/contextBudget.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
 import { ACT_PINS, HARNESS_LIMITS, createActAllowance, requestChars, type ActAllowance } from '../agent/turnHarness.js';
@@ -79,6 +79,13 @@ const FAILS: UpdateVerdict = {
 /** A model with a KNOWN window like `gpt-4o`'s: whole-file share 36,864 characters, handoff line 66,969 tokens. */
 const KNOWN: TurnLimits = { kind: 'openai', model: 'known-model', limits: { inputTokens: 128_000, outputTokens: 16_384, source: 'known' } };
 const KNOWN_LINE = contextBudgetFor(KNOWN).handoffTokens!;
+/**
+ * (Slice 19, rule 1.) A count at which the NEXT request no longer fits KNOWN's window. A
+ * conversation that has made one round trip is no longer ended by the line — it always makes a
+ * second, and one that starts over the line runs while its requests fit — so the rows below that
+ * need a handoff after a conversation's FIRST request are given a count that does not fit.
+ */
+const KNOWN_FULL = contextBudgetFor(KNOWN).inputTokens!;
 
 interface Run {
   db: UserDb;
@@ -310,7 +317,8 @@ describe('at the handoff line the next call is a fresh conversation seeded with 
     expect(db.getAppHtml(appId)).toContain('const next = value - 3;');
     expect(db.getAppHtml(appId)).toContain('const next = value - 5;');
     expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'changed', version: 2, edits: 2 } });
-    expect(result.ok && result.text).toBe('Plan: change step3, then step5.Applying the first change.\n\nBoth steps are changed.');
+    // (Slice 19, rule 6: each round trip's words are a paragraph apart — they ran together before.)
+    expect(result.ok && result.text).toBe('Plan: change step3, then step5.\n\nApplying the first change.\n\nBoth steps are changed.');
     expect(noticeForOutcome(result.outcome)).toBeUndefined();
     // The user is told what is happening (AC21).
     expect(activities.filter((label) => label === FRESH_CONTEXT_ACTIVITY)).toHaveLength(1);
@@ -383,7 +391,7 @@ describe('at the handoff line the next call is a fresh conversation seeded with 
     // More history than the note's room, inside the model's history share (33,483 characters).
     const history: NonNullable<BuilderTurn['history']> = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 === 0 ? ('user' as const) : ('assistant' as const), content: `turn ${i} ${'h'.repeat(1_000)}` }));
     const big = `${'r'.repeat(30_000)} please`;
-    const { requests } = await run([bump(1, over(KNOWN_LINE)), says('ok')], { limits: KNOWN, history, message: big });
+    const { requests } = await run([bump(1, over(KNOWN_FULL)), says('ok')], { limits: KNOWN, history, message: big });
     const note = lastText(requests[1]!);
     expect(note.length).toBeLessThanOrEqual(cap);
     expect(block(note, 'user_request')).toBe(big);
@@ -396,7 +404,7 @@ describe('at the handoff line the next call is a fresh conversation seeded with 
   });
 
   it('whole mode hands off too: the fresh block carries the DRAFT whole, and the note no read window', async () => {
-    const { requests, result } = await run([edit('increment', 'add one', over(KNOWN_LINE)), says('Renamed.')], { html: V1, limits: KNOWN });
+    const { requests, result } = await run([edit('increment', 'add one', over(KNOWN_FULL)), says('Renamed.')], { html: V1, limits: KNOWN });
     expect(requests).toHaveLength(2);
     expect(isHandoff(requests[1]!)).toBe(true);
     expect(requests[1]!.system).toContain('<button id="inc">add one</button>');
@@ -476,8 +484,12 @@ describe('a provider limit is classified, the budget lowered, and the turn hande
     expect(isHandoff(requests[1]!)).toBe(true);
     expect(toolNames(requests[1]!)).not.toContain(ARTIFACT_WRITE_TOOL_NAME);
     for (let i = 1; i < requests.length; i++) expect(requestChars(requests[i]!)).toBeLessThan(requestChars(requests[i - 1]!));
-    expect(result).toMatchObject({ ok: false, code: 'PROVIDER_ERROR', stopReason: 'error', outcome: { status: 'unchanged', reason: 'failed' } });
-    expect(result.ok === false && result.message).toContain('prompt is too long'); // by name: the provider's own classified error, as the adapter scrubbed it
+    // BY NAME, IN THE HOST'S WORDS (slice 19, rule 4; C1): what the provider refused and what the
+    // builder needs — before, the provider's own error text was the turn's message.
+    expect(result).toMatchObject({ ok: false, code: CONTEXT_WINDOW_TOO_SMALL_CODE, retryable: false, stopReason: 'error', outcome: { status: 'unchanged', reason: 'failed' } });
+    const message = result.ok === false ? result.message : '';
+    expect(message).toMatch(/^the model’s provider refused the request as too large for its context window, and the builder could not make a request small enough to send: its own instructions and tools take about [\d,]+ tokens before the app’s outline, the conversation and the reply\. Nothing was changed\. Choose a model with a larger context window$/);
+    expect(message).not.toMatch(/prompt is too long|SECRETBODY|sk-ant|200000|40000/);
     expect(versions(db, appId)).toEqual([1]);
   });
 
@@ -543,11 +555,11 @@ describe('a reply cut by the output cap ends its segment and is never replayed (
   // cut reply back (8 requests for the first script, 3 for the second).
   it('…nor in the act’s LAST segment: five handoffs, then a reply cut after one whole call in the sixth — no request after it carries it, the draft is committed, and the turn says it stopped early, with continue', async () => {
     const script: MockScriptEntry[] = [
-      bump(1, over(KNOWN_LINE)),
-      bump(2, over(KNOWN_LINE)),
-      bump(3, over(KNOWN_LINE)),
-      bump(4, over(KNOWN_LINE)),
-      bump(5, over(KNOWN_LINE)),
+      bump(1, over(KNOWN_FULL)),
+      bump(2, over(KNOWN_FULL)),
+      bump(3, over(KNOWN_FULL)),
+      bump(4, over(KNOWN_FULL)),
+      bump(5, over(KNOWN_FULL)),
       { ...bump(6, { text: 'Now the sixth, and then I will rena' }), truncated: {} },
       bump(7),
       says('Done.'),
@@ -605,7 +617,7 @@ describe('a reply cut by the output cap ends its segment and is never replayed (
 
   it('a cut reply handed to a fresh segment is not in it either: the contents of every later request, through two cuts and a handoff', async () => {
     const ran = await run(
-      [{ ...bump(1, { text: 'First, and th' }), truncated: {} }, bump(2, over(KNOWN_LINE)), { ...bump(3, { text: 'Third, then I wi' }), truncated: {} }, bump(4), says('All four.')],
+      [{ ...bump(1, { text: 'First, and th' }), truncated: {} }, bump(2, over(KNOWN_FULL)), { ...bump(3, { text: 'Third, then I wi' }), truncated: {} }, bump(4), says('All four.')],
       { limits: KNOWN },
     );
     expect(cutAt(ran.events)).toEqual([0, 2]);
@@ -664,7 +676,7 @@ describe('ONE allowance per user act (AC17)', () => {
   });
 
   it('segments ≤ 6: a conversation that crosses the line on every round is handed off five times, then the host stops it — and a fresh segment always makes a call', async () => {
-    const forever: MockScriptEntry = (_request, index) => bump(index, over(KNOWN_LINE));
+    const forever: MockScriptEntry = (_request, index) => bump(index, over(KNOWN_FULL));
     const { requests, result, db, appId } = await run(Array.from({ length: 40 }, () => forever), { limits: KNOWN });
     expect(requests).toHaveLength(ACT_PINS.segments);
     expect(requests.filter(isHandoff)).toHaveLength(ACT_PINS.segments - 1);
@@ -731,7 +743,7 @@ describe('ONE allowance per user act (AC17)', () => {
     allowance.beginSegment();
     allowance.noteRoundTrip(100);
     allowance.noteRoundTrip(100); // a lane's turn of the same act made two
-    const { events } = await run([read('step1', over(KNOWN_LINE)), bump(1), says('ok')], { limits: KNOWN, allowance });
+    const { events } = await run([read('step1', over(KNOWN_FULL)), bump(1), says('ok')], { limits: KNOWN, allowance });
     expect(events.filter((e) => e.type === 'round_trip_start').map((e) => (e.type === 'round_trip_start' ? e.index : -1))).toEqual([2, 3, 4]);
     expect(events.filter((e) => e.type === 'tool_call').map((e) => (e.type === 'tool_call' ? e.roundTripIndex : -1))).toEqual([2, 3]);
   });
@@ -764,7 +776,7 @@ describe('no path loops: every way a segment can end leads to another segment of
       },
     ],
     ['every reply stops at the context window', () => ({ text: 'x', truncated: { kind: 'context' } }), {}],
-    ['every round crosses the handoff line', (_r, i) => bump(i, over(KNOWN_LINE)), {}],
+    ['every round crosses the handoff line', (_r, i) => bump(i, over(KNOWN_FULL)), {}],
     ['every round costs more tokens than the act may spend', (_r, i) => bump(i, over(ACT_PINS.promptTokens)), {}],
     ['the model never stops reading', (_r, i) => readLines(1 + i, 20 + i), {}],
     ['the model never stops searching the knowledge base', () => ({ text: '', toolCalls: [{ name: APP_BUILDER_TOOL_NAME, input: { query: 'persistence' } }] }), {}],

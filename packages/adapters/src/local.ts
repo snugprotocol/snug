@@ -41,6 +41,9 @@ const SETUP_HINT =
 export function localAdapter(options: LocalAdapterOptions = {}): AgentAdapter {
   const inner = openaiAdapter({
     apiKey: options.apiKey ?? 'local',
+    // The word above is this adapter's own, not a credential; a key the caller GAVE (the kit
+    // hands over its runner's token) is one, and is scrubbed from every failure as any bearer.
+    ...(options.apiKey === undefined ? { placeholderKey: true } : {}),
     baseUrl: options.baseUrl ?? LOCAL_DEFAULT_BASE_URL,
     ...(options.model !== undefined ? { model: options.model } : {}),
     maxTokens: options.maxTokens ?? LOCAL_DEFAULT_MAX_TOKENS,

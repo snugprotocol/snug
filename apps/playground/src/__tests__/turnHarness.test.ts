@@ -10,6 +10,7 @@ import { mockAdapter, type AdapterRequest, type AgentTool, type MockScriptEntry,
 import { APP_DOC_WRITE_TOOL_NAME, RUNTIME_CONTRACT_WRITE_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
 import { describe, expect, it } from 'vitest';
 
+import { contextBudgetFor, endsSegment, segmentLimitsFor, type SegmentLimits } from '../agent/contextBudget.js';
 import {
   ACT_PINS,
   createActAllowance,
@@ -24,7 +25,7 @@ import {
   type RunBuilderTurnOptions,
   type TurnSegment,
 } from '../agent/turnHarness.js';
-import { APP_READ_TOOL_NAME } from '../agent/workspaceTools.js';
+import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME } from '../agent/workspaceTools.js';
 
 describe('the allowance of one user act', () => {
   it('a segment may begin while a segment, a round trip and tokens are left — and is drawn only then', () => {
@@ -119,33 +120,38 @@ async function drive(script: MockScriptEntry[], options: Partial<RunBuilderTurnO
 }
 
 describe('when a segment ends at the handoff line', () => {
+  // (Slice 19, rule 1: a conversation that has made ONE round trip always makes a second, so the
+  // line is met here by the second request's count — before, the first's.)
   it('the provider’s count: prompt + reply + the tool results since, at the line → the next round is a fresh segment; one token under → it goes on', async () => {
     // The tool result is 30 characters: 10 tokens at three characters a token.
     const result = 'r'.repeat(30);
-    const at = await drive([call(result, { usage: { promptTokens: 980, outputTokens: 10 } }), { text: 'done' }]);
-    expect(at.requests).toHaveLength(2);
+    const opening = call('', { usage: { promptTokens: 100, outputTokens: 1 } });
+    const at = await drive([opening, call(result, { usage: { promptTokens: 980, outputTokens: 10 } }), { text: 'done' }]);
+    expect(at.requests).toHaveLength(3);
     expect(at.handoffs).toEqual([{ cause: 'budget', lastError: '', said: '' }]);
-    expect(at.requests[1]!.messages).toEqual([{ role: 'user', content: 'note 1: budget' }]);
+    expect(at.requests[2]!.messages).toEqual([{ role: 'user', content: 'note 1: budget' }]);
 
-    const under = await drive([call(result, { usage: { promptTokens: 979, outputTokens: 10 } }), { text: 'done' }]);
+    const under = await drive([opening, call(result, { usage: { promptTokens: 979, outputTokens: 10 } }), { text: 'done' }]);
     expect(under.handoffs).toEqual([]);
-    expect(under.requests[1]!.messages.length).toBeGreaterThan(1); // the same conversation went on
+    expect(under.requests[2]!.messages.length).toBeGreaterThan(1); // the same conversation went on
     expect(under.run).toMatchObject({ ended: 'final', segments: 1, result: { ok: true, text: 'done', stopReason: 'end' } });
   });
 
   it('no count: the estimate of the request as sent, its reply and the results — at the characters-per-token the caller states', async () => {
+    // (Slice 19, rule 1: the line is met by the conversation's SECOND request — see the row above.)
     const turn = call('r'.repeat(300));
-    const probe = await drive([turn, { text: 'done' }], { numbers: () => ({ handoffTokens: 1_000_000, charsPerToken: 3, maxOutputTokens: undefined }) });
-    const sent = requestChars(probe.requests[0]!);
+    const opening = call('');
+    const probe = await drive([opening, turn, { text: 'done' }], { numbers: () => ({ handoffTokens: 1_000_000, charsPerToken: 3, maxOutputTokens: undefined }) });
+    const sent = requestChars(probe.requests[1]!);
     const reply = 'echo'.length + JSON.stringify({ text: 'r'.repeat(300) }).length;
     const estimate = (cpt: number): number => Math.ceil(sent / cpt) + Math.ceil(reply / cpt) + Math.ceil(300 / cpt);
 
-    const at = await drive([turn, { text: 'done' }], { numbers: () => ({ handoffTokens: estimate(3), charsPerToken: 3, maxOutputTokens: undefined }) });
+    const at = await drive([opening, turn, { text: 'done' }], { numbers: () => ({ handoffTokens: estimate(3), charsPerToken: 3, maxOutputTokens: undefined }) });
     expect(at.handoffs).toHaveLength(1);
-    const under = await drive([turn, { text: 'done' }], { numbers: () => ({ handoffTokens: estimate(3) + 1, charsPerToken: 3, maxOutputTokens: undefined }) });
+    const under = await drive([opening, turn, { text: 'done' }], { numbers: () => ({ handoffTokens: estimate(3) + 1, charsPerToken: 3, maxOutputTokens: undefined }) });
     expect(under.handoffs).toHaveLength(0);
     // A calibrated ratio moves the estimate: at five characters a token the same conversation is smaller.
-    const calibrated = await drive([turn, { text: 'done' }], { numbers: () => ({ handoffTokens: estimate(5), charsPerToken: 5, maxOutputTokens: undefined }) });
+    const calibrated = await drive([opening, turn, { text: 'done' }], { numbers: () => ({ handoffTokens: estimate(5), charsPerToken: 5, maxOutputTokens: undefined }) });
     expect(calibrated.handoffs).toHaveLength(1);
     expect(estimate(5)).toBeLessThan(estimate(3));
   });
@@ -157,8 +163,10 @@ describe('when a segment ends at the handoff line', () => {
   });
 
   it('a fresh segment always makes at least one call, however far over the line it starts', async () => {
+    // (Slice 19, rule 1: over the LINE a conversation now goes on while its next request fits; what
+    // ends each of these after its one call is a window their requests do not fit — 4,000 tokens.)
     const heavy = (_request: AdapterRequest, index: number): MockTurn => call(`step ${index}`, { usage: { promptTokens: 5_000, outputTokens: 1 } });
-    const { requests, run } = await drive(Array.from({ length: 30 }, () => heavy));
+    const { requests, run } = await drive(Array.from({ length: 30 }, () => heavy), { numbers: () => ({ handoffTokens: 1_000, fitTokens: 4_000, charsPerToken: 3, maxOutputTokens: undefined }) });
     expect(requests).toHaveLength(ACT_PINS.segments); // one call per segment, then the pool is empty
     expect(run).toMatchObject({ ended: 'allowance', segments: ACT_PINS.segments, result: { ok: true, stopReason: 'end' } });
   });
@@ -177,7 +185,8 @@ describe('when a segment ends at the handoff line', () => {
   it('every request of every segment carries the cache split, asks for usage, and the lowered reply size once one is set', async () => {
     let max: number | undefined;
     const { requests } = await drive([call('a', { usage: { promptTokens: 5_000 } }), { text: 'done' }], {
-      numbers: () => ({ handoffTokens: 1_000, charsPerToken: 3, maxOutputTokens: max }),
+      // (Slice 19, rule 1: the second request is a fresh segment's because the first does not FIT — a window of 4,000 tokens.)
+      numbers: () => ({ handoffTokens: 1_000, fitTokens: 4_000, charsPerToken: 3, maxOutputTokens: max }),
       onEvent: (event) => {
         if (event.type === 'round_trip') max = 2_048;
       },
@@ -197,6 +206,137 @@ describe('when a segment ends at the handoff line', () => {
     });
     expect(run.result).toMatchObject({ ok: true, text: 'First.\n\nSecond.' });
     expect(offsets).toEqual([0, 1]);
+  });
+});
+
+// ───────────────────────────────────────────── slice 19 — the line is about what a conversation ADDS
+
+describe('where a conversation ends: past the line AND past its own first request, or when it would not fit (slice 19, rule 1)', () => {
+  const limits: SegmentLimits = { handoffTokens: 1_000, growthTokens: 670, fitTokens: 2_000 };
+
+  it('the rule, at ±1 token', () => {
+    const ends = (firstTokens: number, nextTokens: number, roundTrips = 2, over = limits): boolean => endsSegment(over, { firstTokens, nextTokens, roundTrips });
+    // A first request well under the line: the line itself ends it, as it always did.
+    expect(ends(100, 999)).toBe(false);
+    expect(ends(100, 1_000)).toBe(true);
+    // A first request near the line: the conversation gets its margin first.
+    expect(ends(600, 1_269)).toBe(false);
+    expect(ends(600, 1_270)).toBe(true);
+    // A first request OVER the line: it goes on until first + margin…
+    expect(ends(1_200, 1_869)).toBe(false);
+    expect(ends(1_200, 1_870)).toBe(true);
+    // …or until the next request would not fit, whichever is first.
+    expect(ends(1_500, 2_000)).toBe(false);
+    expect(ends(1_500, 2_001)).toBe(true);
+    // One round trip: only a request that does not FIT ends it.
+    expect(ends(100, 1_999, 1)).toBe(false);
+    expect(ends(100, 2_000, 1)).toBe(false);
+    expect(ends(100, 2_001, 1)).toBe(true);
+    // No margin stated: the line alone. No line and no window: nothing ends it.
+    expect(ends(900, 1_000, 2, { handoffTokens: 1_000, growthTokens: undefined, fitTokens: undefined })).toBe(true);
+    expect(ends(900, 9_999_999, 9, { handoffTokens: undefined, growthTokens: undefined, fitTokens: undefined })).toBe(false);
+    expect(ends(900, 2_001, 1, { handoffTokens: undefined, growthTokens: undefined, fitTokens: 2_000 })).toBe(true);
+  });
+
+  it('the numbers follow the budget: the line, two thirds of it for the margin, and the window less the smallest result', () => {
+    const local = (window: number, output: number): ReturnType<typeof segmentLimitsFor> =>
+      segmentLimitsFor(contextBudgetFor({ kind: 'local', model: 'm', limits: { inputTokens: window, outputTokens: output, source: 'known' } }));
+    // 24,000 / 8,192 — the window of the browser proof's finding: 15,808 tokens for a request.
+    expect(local(24_000, 8_192)).toEqual({ handoffTokens: 9_484, growthTokens: 6_354, fitTokens: 15_608 });
+    expect(local(16_384, 4_096)).toEqual({ handoffTokens: 7_372, growthTokens: 4_939, fitTokens: 12_088 });
+    // A conversation that starts AT the line may grow to the edge of the window: line + margin is past what fits.
+    for (const [window, output] of [[16_384, 4_096], [24_000, 8_192], [32_768, 8_192], [128_000, 16_384], [200_000, 64_000]] as const) {
+      const at = local(window, output);
+      expect(at.handoffTokens! + at.growthTokens!).toBeGreaterThanOrEqual(at.fitTokens!);
+    }
+    // A window so large the line is the table's cap: the margin is two thirds of THAT, not of the window.
+    expect(local(1_000_000, 128_000)).toEqual({ handoffTokens: 160_000, growthTokens: 107_200, fitTokens: 871_800 });
+    // No limits seam: no line and no window.
+    expect(segmentLimitsFor(contextBudgetFor(undefined))).toEqual({ handoffTokens: undefined, growthTokens: undefined, fitTokens: undefined });
+  });
+
+  it('NO budget handoff while a segment holds only its first request and one round trip, as long as the next request fits — however far over the line it started', async () => {
+    // The first request counts 5,000 tokens against a line of 1,000; the window fits 10,000.
+    const numbers = (): HarnessNumbers => ({ handoffTokens: 1_000, growthTokens: 670, fitTokens: 10_000, charsPerToken: 3, maxOutputTokens: undefined });
+    const { requests, handoffs, run } = await drive([call('a', { usage: { promptTokens: 5_000, outputTokens: 1 } }), { text: 'done' }], { numbers });
+    expect(handoffs).toEqual([]);
+    expect(requests[1]!.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']); // the model reads what its tool returned
+    expect(run).toMatchObject({ ended: 'final', segments: 1, result: { ok: true, text: 'done' } });
+    // Even a first round trip that adds MORE than the margin — a 3,000-character result, 1,000 tokens,
+    // on a first request under the line — does not end it: a fresh context would gain nothing yet.
+    const large = await drive([call('r'.repeat(3_000), { usage: { promptTokens: 500, outputTokens: 10 } }), { text: 'done' }], { numbers });
+    expect(large.handoffs).toEqual([]);
+    expect(large.requests[1]!.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+    // (The same growth after a SECOND round trip is past the line and the margin, and ends it.)
+    const second = await drive([call('a', { usage: { promptTokens: 500, outputTokens: 10 } }), call('r'.repeat(3_000), { usage: { promptTokens: 520, outputTokens: 10 } }), { text: 'done' }], { numbers });
+    expect(second.handoffs.map((h) => h.cause)).toEqual(['budget']);
+    // …and a next request that would NOT fit ends it even then: the same reply against a window of 5,001.
+    const tight = await drive([call('a', { usage: { promptTokens: 5_000, outputTokens: 1 } }), { text: 'done' }], { numbers: () => ({ ...numbers(), fitTokens: 5_001 }) });
+    expect(tight.handoffs.map((h) => h.cause)).toEqual(['budget']);
+    expect(tight.requests[1]!.messages).toHaveLength(1);
+  });
+
+  it('a segment whose first request is over the line goes on, round after round, until it has added the margin — then hands off', async () => {
+    // Each round adds 100 tokens to a first request of 1,200 (the line is 1,000, the margin 670).
+    const grows = (_request: AdapterRequest, index: number): MockTurn => call('x', { usage: { promptTokens: 1_200 + index * 100, outputTokens: 0 } });
+    const numbers = (): HarnessNumbers => ({ handoffTokens: 1_000, growthTokens: 670, fitTokens: 10_000, charsPerToken: 3, maxOutputTokens: undefined });
+    const asked: string[] = [];
+    const { requests } = await drive([...Array.from({ length: 12 }, () => grows), { text: 'done' }], { numbers, next: (handoff) => (asked.push(handoff.cause), undefined) });
+    // 1,200 + 670 = 1,870. The requests counted 1,200 … 1,900 are sent — eight, each extending the
+    // one before; after the eighth the next would be 1,901: past the margin, and the segment ends.
+    expect(requests.map((r) => r.messages.length)).toEqual([1, 3, 5, 7, 9, 11, 13, 15]);
+    expect(asked).toEqual(['budget']);
+  });
+
+  it('the first request is measured by the estimate when the provider counts nothing — and by the ratio as it stands at the check', async () => {
+    const probe = await drive([call('a'), call('b'), { text: 'done' }], { numbers: () => ({ handoffTokens: 1_000_000, charsPerToken: 3, maxOutputTokens: undefined }) });
+    const first = Math.ceil(requestChars(probe.requests[0]!) / 3);
+    const next = Math.ceil(requestChars(probe.requests[1]!) / 3) + Math.ceil(('echo'.length + JSON.stringify({ text: 'b' }).length) / 3) + 1;
+    // A line of 1: only the margin decides. With a margin of exactly what was added it ends; one more and it goes on.
+    const at = await drive([call('a'), call('b'), { text: 'done' }], { numbers: () => ({ handoffTokens: 1, growthTokens: next - first, charsPerToken: 3, maxOutputTokens: undefined }) });
+    expect(at.handoffs).toHaveLength(1);
+    const under = await drive([call('a'), call('b'), { text: 'done' }], { numbers: () => ({ handoffTokens: 1, growthTokens: next - first + 1, charsPerToken: 3, maxOutputTokens: undefined }) });
+    expect(under.handoffs).toHaveLength(0);
+  });
+
+  it('nothing as large as a refused request is sent again: over the ceiling a refusal left, the segment ends whatever the line says', async () => {
+    const probe = await drive([call('a'), { text: 'done' }]);
+    const next = requestChars(probe.requests[0]!) + 'echo'.length + JSON.stringify({ text: 'a' }).length + 1;
+    const numbers = (ceilingChars: number) => (): HarnessNumbers => ({ handoffTokens: 1_000_000, ceilingChars, charsPerToken: 3, maxOutputTokens: undefined });
+    const at = await drive([call('a'), { text: 'done' }], { numbers: numbers(next) });
+    expect(at.handoffs).toHaveLength(0); // exactly at the ceiling: it is sent
+    const over = await drive([call('a'), { text: 'done' }], { numbers: numbers(next - 1) });
+    expect(over.handoffs.map((h) => h.cause)).toEqual(['budget']);
+  });
+
+  it('a refusal hands the caller what was sent, in characters — what the refusal shows about the estimate', async () => {
+    const seen: [string, number | undefined, number, number][] = [];
+    const refused: MockTurn = { text: '', error: { code: 'E', message: 'body', retryable: false, limit: { kind: 'context', max: 9_000 } } };
+    const { requests } = await drive([refused, { text: 'done' }], { onLimit: (limit, filledTokens, sentChars) => seen.push([limit.kind, limit.max, filledTokens, sentChars]) });
+    const sent = requestChars(requests[0]!);
+    expect(seen).toEqual([['context', 9_000, Math.ceil(sent / 3), sent]]);
+  });
+});
+
+describe('what a turn SAID is each round trip’s text, a paragraph apart (slice 19, rule 6)', () => {
+  it('in the result and in what streams: no round trip’s words run into the next one’s', async () => {
+    const deltas: string[] = [];
+    const { run } = await drive([call('a', { text: 'Making the change.' }), call('b'), { text: 'The heading now reads Tally two.' }], {
+      numbers: () => ({ handoffTokens: undefined, charsPerToken: 3, maxOutputTokens: undefined }),
+      onDelta: (delta) => deltas.push(delta),
+    });
+    expect(run.result).toMatchObject({ ok: true, text: 'Making the change.\n\nThe heading now reads Tally two.' });
+    expect(deltas.join('')).toBe('Making the change.\n\nThe heading now reads Tally two.');
+  });
+
+  it('across segments too, once — and a failed round keeps what was said before it', async () => {
+    const twoSegments = await drive([call('a', { text: 'First.', usage: { promptTokens: 5_000 } }), call('b', { text: 'Second.' }), { text: 'Third.' }], {
+      numbers: () => ({ handoffTokens: 1_000, fitTokens: 4_000, charsPerToken: 3, maxOutputTokens: undefined }),
+    });
+    expect(twoSegments.run.segments).toBe(2);
+    expect(twoSegments.run.result).toMatchObject({ ok: true, text: 'First.\n\nSecond.\n\nThird.' });
+    const failed = await drive([call('a', { text: 'One.' }), call('b', { text: 'Two.' }), { text: '', error: { code: 'E', message: 'down', retryable: true } }], { noNext: true });
+    expect(failed.run.result).toMatchObject({ ok: false, partialText: 'One.Two.' }); // the loop's own partial text, untouched
   });
 });
 
@@ -282,7 +422,11 @@ describe('what each ending leads to', () => {
   });
 
   it('the next segment cannot be built: the run ends where it is, with what it has', async () => {
-    const { run, requests } = await drive([call('a', { text: 'So far.', usage: { promptTokens: 5_000 } }), { text: 'never' }], { next: () => undefined });
+    // (Slice 19, rule 1: the segment ends after its one call because its next request does not fit — a window of 4,000 tokens.)
+    const { run, requests } = await drive([call('a', { text: 'So far.', usage: { promptTokens: 5_000 } }), { text: 'never' }], {
+      next: () => undefined,
+      numbers: () => ({ handoffTokens: 1_000, fitTokens: 4_000, charsPerToken: 3, maxOutputTokens: undefined }),
+    });
     expect(requests).toHaveLength(1);
     expect(run).toMatchObject({ ended: 'allowance', result: { ok: true, text: 'So far.', stopReason: 'end' } });
   });
@@ -359,6 +503,51 @@ describe('the act’s ledger is built from tool inputs', () => {
     expect(text.indexOf('lines 2–4')).toBeLessThan(text.indexOf('lines 32–34')); // oldest first
     ledger.noteChange(after, 'x\ny', { title: 't' });
     expect(ledger.reads('x\ny', { maxChars: 10_000, maxResultChars: 2_000 })).toBe('');
+  });
+
+  // Slice 19, rule 2: the browser proof's model searched, was handed to a fresh context, and was shown nothing.
+  it('a SEARCH survives too: it is run again on the file as it is, so its places are at current line numbers — bounded like a read, and never the old result', () => {
+    const ledger = createActLedger();
+    ledger.noteToolCall(APP_SEARCH_TOOL_NAME, { pattern: 'line 30', contextLines: 5, maxHits: 50 });
+    const first = ledger.reads(FILE, { maxChars: 10_000, maxResultChars: 2_000 });
+    expect(first).toBe('[app search · "line 30" · 1 match]\n— line 30 · match on line 30 —\nline 30');
+    // Two lines are added above it: the same search now names line 32.
+    const after = FILE.replace('line 10', 'line 10\nadded a\nadded b');
+    ledger.noteChange(FILE, after, { edits: [{ oldString: 'line 10', newString: 'line 10\nadded a\nadded b' }] });
+    expect(ledger.reads(after, { maxChars: 10_000, maxResultChars: 2_000 })).toContain('— line 32 · match on line 32 —\nline 30');
+    // In order with the reads, oldest first; the same search asked twice is kept once.
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 2, endLine: 3 });
+    ledger.noteToolCall(APP_SEARCH_TOOL_NAME, { pattern: 'line 30' });
+    const both = ledger.reads(after, { maxChars: 10_000, maxResultChars: 2_000 });
+    expect(both.match(/\[app search · /g)).toHaveLength(1);
+    expect(both.indexOf('[app code · ')).toBeLessThan(both.indexOf('[app search · '));
+    // A whole-file write keeps a search (its text may still be there) as it keeps a read by name.
+    ledger.noteChange(after, 'x\nline 30\ny', { title: 't' });
+    expect(ledger.reads('x\nline 30\ny', { maxChars: 10_000, maxResultChars: 2_000 })).toBe('[app search · "line 30" · 1 match]\n— line 2 · match on line 2 —\nline 30');
+  });
+
+  it('a search in a note says WHERE, briefly: eight places at most, no lines around them, inside the room it is given — and an input the tool refuses is not shown', () => {
+    // Two hundred places, each two lines from the next (places on neighbouring lines are shown as one).
+    const many = Array.from({ length: 600 }, (_, i) => (i % 3 === 0 ? `row ${i} says hello ${'·'.repeat(150)}` : `quiet ${i}`)).join('\n');
+    const ledger = createActLedger();
+    ledger.noteToolCall(APP_SEARCH_TOOL_NAME, { pattern: 'hello', contextLines: 5, maxHits: 50 });
+    const text = ledger.reads(many, { maxChars: 10_000, maxResultChars: 2_000 });
+    expect(text.split('\n')[0]).toBe('[app search · "hello" · 200 matches · showing 8]');
+    expect(text).toContain('⟦192 more matches not shown');
+    expect(text.split('\n').filter((line) => line.startsWith('row '))).toHaveLength(8);
+    expect(text).not.toContain('quiet '); // the matching lines alone: none around them, whatever the call had asked for
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    // Inside a smaller room: fewer places, never more characters than it was given.
+    const tight = ledger.reads(many, { maxChars: 700, maxResultChars: 2_000 });
+    expect(tight.length).toBeLessThanOrEqual(700);
+    expect(tight).toMatch(/^\[app search · "hello" · 200 matches · showing [1-3]\]/);
+    // With no room for the smallest result, nothing is shown.
+    expect(ledger.reads(many, { maxChars: 500, maxResultChars: 2_000 })).toBe('');
+    const refused = createActLedger();
+    refused.noteToolCall(APP_SEARCH_TOOL_NAME, { pattern: 'x'.repeat(500) });
+    refused.noteToolCall(APP_SEARCH_TOOL_NAME, { pattern: '' });
+    refused.noteToolCall(APP_SEARCH_TOOL_NAME, { pattern: 42 });
+    expect(refused.reads(many, { maxChars: 10_000, maxResultChars: 2_000 })).toBe('');
   });
 
   it('reads that do not fit their room are left out whole, newest kept', () => {

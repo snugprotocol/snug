@@ -16,7 +16,19 @@ import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type Dire
 import { APP_HTML_TOO_LARGE_CODE, renderAppContextBlock, renderAppWorkspaceBlock, type AppContextSource } from './appContext.js';
 import { buildAppMap, renderAppMap } from './appMap.js';
 import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
-import { BUDGET_TABLE, appViewFor, calibrateCharsPerToken, contextBudgetFor, fitHistory, messagesChars, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
+import {
+  BUDGET_TABLE,
+  appViewFor,
+  calibrateCharsPerToken,
+  contextBudgetFor,
+  estimateTokens,
+  fitHistory,
+  messagesChars,
+  refusalCharsPerToken,
+  segmentLimitsFor,
+  workspaceRoomChars,
+  type TurnLimits,
+} from './contextBudget.js';
 import { describeReplyFault, mintFrameToken, parseEditBlocks, readFramedReply, type EditOp, type FrameToken } from './edits.js';
 import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
@@ -24,6 +36,7 @@ import { HARNESS_LIMITS, LANE_SEGMENT_ROUND_TRIPS, createActAllowance, createAct
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, appTooLargeForSeatMessage, fitHostTurn, promptTooLargeMessage, webllmSeat, type HostBudget, type HostTurnRung } from './promptBudget.js';
 import {
+  REPORTED_POSITION,
   CHECKING_UPDATE_ACTIVITY,
   FRESH_CONTEXT_ACTIVITY,
   READING_APP_ACTIVITY,
@@ -222,9 +235,6 @@ export interface BuilderAgent {
 
 const asTurn = (turn: string | BuilderTurn): BuilderTurn => (typeof turn === 'string' ? { message: turn } : turn);
 
-/** `(line 12)`, `(line 12, column 3)` — a position the start-up check reported. */
-const REPORTED_POSITION = /[ \t]*\((?:line|col(?:umn)?)\b[^)\n]{0,40}\)/gi;
-
 /**
  * What a repair round is told of a hold: the checks' own report, fenced as data by the sink's
  * `verify` (never re-derived here), else the hold's sentence. Reported line numbers are LEFT OUT:
@@ -368,6 +378,17 @@ const formatCount = (n: number): string => n.toLocaleString('en-US');
 
 /** A direct turn that was asked for after its act had spent everything one act may spend (AC17). */
 export const ACT_ALLOWANCE_SPENT_CODE = 'ACT_ALLOWANCE_SPENT';
+
+/**
+ * A direct turn that ENDED because the provider refused a request as too large for the model's
+ * context window and the builder could not make one small enough to send (AC18; slice 19, rule
+ * 4). The message beside it is the host's own — the window the provider named, and what the
+ * builder needs — never the provider's error body.
+ */
+export const CONTEXT_WINDOW_TOO_SMALL_CODE = 'CONTEXT_WINDOW_TOO_SMALL';
+
+/** A count said to a person as "about": to the nearest thousand. */
+const aboutCount = (n: number): string => formatCount(Math.max(1_000, Math.round(n / 1_000) * 1_000));
 
 /** What a tool-free brain is told when it asks to see more of the app and no round of requests is left (AC20). */
 const NO_ROUNDS_LEFT = 'Your reply asked to see more of the app, and this turn has no rounds of requests left: nothing more can be shown. Make the change now with what you were shown, in this turn’s reply frame — or say plainly why it cannot be made.';
@@ -543,8 +564,11 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       //
       // The budget can be LOWERED mid-act (AC18): a provider that refuses a request for its size
       // names the limit that was met, and the act goes on inside it. It can also be CALIBRATED: a
-      // provider that counts a request says how many characters a token really is. Both take
-      // effect where a fresh conversation is built — never inside a running one.
+      // provider that counts a request says how many characters a token really is. What a REQUEST
+      // is built from — the view, the map's share, the note — follows it where a fresh conversation
+      // is built, never inside a running one (its system text and tool list do not move). What is
+      // not part of any request's prefix follows it at once: where the conversation ends, and the
+      // cap of the next read or search (slice 19, rule 3).
       let limitsNow = readLimits(brainKind, model);
       let charsPerToken: number | undefined;
       let maxOutputTokens: number | undefined;
@@ -552,20 +576,57 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const rebudget = (): void => {
         budget = contextBudgetFor(limitsNow, charsPerToken !== undefined ? { charsPerToken } : {});
       };
-      const lowerBudget = (limit: LimitHit, filledTokens: number): void => {
+      /**
+       * THE MOST CHARACTERS A REQUEST MAY HOLD ONCE A PROVIDER HAS REFUSED ONE FOR ITS SIZE (slice
+       * 19, rule 4) — what the refusal itself shows would fit. A request of C characters that did
+       * not fit a window of N tokens was more than N tokens, so a request that is to fit N less
+       * the reply's reserve may be at most that share of C: `C × (N − reserve) / N`. Where the
+       * estimate already says as much this adds nothing; where the table's floor holds the
+       * estimate up it is the only thing that does. Always under C: nothing as large as a refused
+       * request is sent again — not a fresh conversation's first request (`roomFor`), not a later
+       * one (the harness's own check).
+       */
+      let ceilingChars: number | undefined;
+      /** The act's latest context refusal, for the words of a turn that ends on it: the window the provider named, when it named one. */
+      let refusedWindow: { named: number | undefined } | undefined;
+      const lowerBudget = (limit: LimitHit, filledTokens: number, sentChars: number): void => {
         if (limit.kind === 'output') {
           // The reply size asked for: every further request of the act asks for less.
           maxOutputTokens = loweredTokens(maxOutputTokens ?? budget.outputTokens ?? HARNESS_LIMITS.fallbackOutputTokens, limit.max);
           if (limitsNow !== undefined) limitsNow = { ...limitsNow, limits: { ...limitsNow.limits, outputTokens: maxOutputTokens } };
-        } else if (limitsNow !== undefined) {
+          rebudget();
+          return;
+        }
+        refusedWindow = { named: limit.max };
+        let window: number | undefined;
+        if (limitsNow !== undefined) {
+          // AN OVERFLOW IS EVIDENCE ABOUT THE ESTIMATE (slice 19, rule 4): the request measured under
+          // the window the provider names, and was refused — so a token is fewer characters than
+          // was assumed. The estimate is lowered to what that shows, within the table's floor.
+          const shown = refusalCharsPerToken(sentChars, limit.max, budget.charsPerToken);
+          if (shown < budget.charsPerToken) charsPerToken = shown;
           // The window: the provider's number; else half of what was stated or assumed — and never
           // more than the request it just refused, which is the one thing known about its size.
           const assumed = limitsNow.kind === 'local' ? BUDGET_TABLE.localUndeclaredWindowTokens.value : BUDGET_TABLE.unknownWindowTokens.value;
           const lowered = loweredTokens(limitsNow.limits.inputTokens ?? assumed, limit.max);
-          const inputTokens = limit.max === undefined && filledTokens > 0 ? Math.max(1, Math.min(lowered, Math.floor(filledTokens))) : lowered;
-          limitsNow = { ...limitsNow, limits: { ...limitsNow.limits, inputTokens } };
+          window = limit.max === undefined && filledTokens > 0 ? Math.max(1, Math.min(lowered, Math.floor(filledTokens))) : lowered;
+          limitsNow = { ...limitsNow, limits: { ...limitsNow.limits, inputTokens: window } };
         }
         rebudget();
+        if (sentChars > 0) {
+          const fits = window !== undefined && budget.inputTokens !== undefined ? Math.floor((sentChars * budget.inputTokens) / window) : sentChars;
+          ceilingChars = Math.max(0, Math.min(ceilingChars ?? Number.POSITIVE_INFINITY, sentChars - 1, fits));
+        }
+      };
+      /**
+       * What a request has left beside `fixedChars` (and one read window): the window's room, where
+       * the window is known — and never more than a refusal has shown to fit. `undefined`: neither
+       * is known, and nothing is refused on an assumption.
+       */
+      const roomFor = (parts: { fixedChars: number; windowChars: number }): number | undefined => {
+        const inWindow = workspaceRoomChars(budget, parts);
+        const underCeiling = ceilingChars !== undefined ? ceilingChars - parts.fixedChars : undefined;
+        return inWindow === undefined ? underCeiling : underCeiling === undefined ? inWindow : Math.min(inWindow, underCeiling);
       };
       // ONE ALLOWANCE PER USER ACT (AC17): the surface's, when this turn is one of several it sends
       // for the act (a lane's turn, then the hand-over); else this turn is the act.
@@ -631,7 +692,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const builderTools = (workspace: boolean): AgentTool[] =>
         buildByokTools(options.sink, toolHooks, {
           ...(tracked !== undefined ? { draft: tracked } : {}),
-          ...(workspace ? { workspace: { maxResultChars: budget.toolResultChars } } : {}),
+          // The cap is ASKED AT EVERY CALL (slice 19, rule 3): the list is built once per act, and a
+          // budget that a refusal lowers or a count recalibrates mid-act is the next read's cap.
+          ...(workspace ? { workspace: { maxResultChars: () => budget.toolResultChars } } : {}),
         });
       // Tool-free in webllm mode: `runAgentTurn` treats an empty list as JSON-only
       // mode and offers the adapter NO tools (which would refuse them anyway).
@@ -797,7 +860,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           // at the END of `system`, after the byte-stable base layers: the split is where they end,
           // so the layers are cached apart from the block and survive every handoff.
           cachePrefixChars: system.length,
-          numbers: () => ({ handoffTokens: budget.handoffTokens, charsPerToken: budget.charsPerToken, maxOutputTokens }),
+          // Read at every check, never captured: where the conversation ends follows the budget as it stands.
+          numbers: () => ({ ...segmentLimitsFor(budget), ceilingChars, charsPerToken: budget.charsPerToken, maxOutputTokens }),
           onLimit: lowerBudget,
           onCounted: (sentChars, promptTokens) => {
             charsPerToken = calibrateCharsPerToken(sentChars, promptTokens);
@@ -1094,6 +1158,12 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
        * last. A fresh conversation seeded with a note — a repair, a handoff — replays NONE: the
        * thread's history rides inside the note's text, and is counted there, once.
        */
+      /** What a workspace request holds before its map and its messages: the layers, the workspace tools, the app's head, and the block's own words around the map. */
+      const workspaceFixedChars = (asDraft: boolean): number => {
+        if (tracked === undefined || appNow === undefined) return 0;
+        const blockWords = renderAppWorkspaceBlock(appNow, tracked.html(), MAP_SLOT, { draft: asDraft }).length - MAP_SLOT.length - appNow.head.length + CONTEXT_SEPARATOR.length;
+        return system.length + toolDefsChars(workspaceTools()) + appNow.head.length + blockWords;
+      };
       const showApp = (when: 'first' | 'later' | 'repair' | 'handoff', lastMessage: string, replayed: readonly AdapterMessage[]): Shown | undefined => {
         if (tracked === undefined || appNow === undefined) return { context: contextBlock, workspace: false };
         const html = tracked.html();
@@ -1114,7 +1184,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           // makes — the layers, the tool definitions, the block, every message — does not fit.
           // It is then worked on through its map, or refused by name, like any file too large.
           const block = wholeBlock();
-          const room = workspaceRoomChars(budget, {
+          const room = roomFor({
             fixedChars: system.length + toolDefsChars(tools) + (block !== undefined ? CONTEXT_SEPARATOR.length + block.length : 0) + messagesChars(replayed) + lastMessage.length,
             windowChars: 0,
           });
@@ -1127,11 +1197,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           // block's own words around the map (its heading, the size line, the instructions, the
           // separator before the block), and every message of the call — the replayed ones too,
           // which are up to a tenth of the window (the history share).
-          const blockWords = renderAppWorkspaceBlock(appNow, html, MAP_SLOT, { draft: asDraft }).length - MAP_SLOT.length - appNow.head.length + CONTEXT_SEPARATOR.length;
-          const room = workspaceRoomChars(budget, {
-            fixedChars: system.length + toolDefsChars(workspaceTools()) + appNow.head.length + blockWords + messagesChars(replayed) + lastMessage.length,
-            windowChars: WORKSPACE_CAPS.minResultChars,
-          });
+          const room = roomFor({ fixedChars: workspaceFixedChars(asDraft) + messagesChars(replayed) + lastMessage.length, windowChars: WORKSPACE_CAPS.minResultChars });
           const mapText = renderAppMap(buildAppMap(html), room === undefined ? budget.mapChars : Math.min(budget.mapChars, room));
           if (mapText === '') return undefined;
           return { context: renderAppWorkspaceBlock(appNow, html, mapText, { draft: asDraft }), workspace: true };
@@ -1189,14 +1255,23 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           maxResultChars: noteResultChars(),
         });
       };
+      /** A budget handoff's fresh conversation could not be built for lack of room in the window: the run ended there, and its outcome says that — not that the act ran out of calls. */
+      let noRoomToGoOn = false;
       const handoffSegment = async (handoff: Handoff): Promise<TurnSegment | undefined> => {
         if (tracked === undefined) return undefined;
         await refreshHead();
+        // AFTER A REFUSAL THE RETRY IS REBUILT SMALLER (slice 19, rule 4), and every part of it follows
+        // the budget the refusal lowered: the note's cap and its history (a share of the lowered
+        // line, at the lowered estimate), the windows cut again inside it, and the map's share in
+        // the block below — which also gets no more than what the refusal showed would fit.
         const note = handoffNote(handoff.cause, handoff.lastError, true);
         // Chosen again, from the draft as it stands and the budget as it stands — lowered, when
         // that is why the segment ended. No room for it → the work cannot go on, and says so.
         const view = showApp('handoff', note, []);
-        if (view === undefined) return undefined;
+        if (view === undefined) {
+          noRoomToGoOn = handoff.cause === 'budget';
+          return undefined;
+        }
         handlers.onActivity?.(FRESH_CONTEXT_ACTIVITY);
         lead = texts.length > 0 || handoff.said !== '' ? '\n\n' : '';
         return {
@@ -1204,6 +1279,24 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           messages: [{ role: 'user', content: note }],
           tools: view.workspace ? workspaceTools() : tools,
         };
+      };
+
+      /** The host's words for a turn that ended on a context refusal: the provider's NUMBER, and what the builder needs — nothing of its text. */
+      const windowTooSmallWords = (): string => {
+        // The builder's OWN part of every request: the layers, the tool definitions, and — where the
+        // app is worked on through its map — the workspace instructions around that map.
+        const ownChars = canWorkspace && appNow !== undefined ? workspaceFixedChars(act.edits > 0) - appNow.head.length : system.length + toolDefsChars(tools);
+        const own = estimateTokens(ownChars, budget.charsPerToken);
+        const named = refusedWindow?.named;
+        const local = limitsNow?.kind === 'local';
+        const refusal =
+          named !== undefined
+            ? `the model’s ${local ? 'server' : 'provider'} refused the request as too large for its context window, which it gave as ${formatCount(named)} tokens`
+            : `the model’s ${local ? 'server' : 'provider'} refused the request as too large for its context window`;
+        const remedy = local
+          ? `Load the model with a context window that leaves about ${formatCount(BUDGET_TABLE.workingRoomTokens.value)} tokens beside its reply, and declare that window in Settings`
+          : 'Choose a model with a larger context window';
+        return `${refusal}, and the builder could not make a request small enough to send: its own instructions and tools take about ${aboutCount(own)} tokens before the app’s outline, the conversation and the reply. ${act.edits > 0 ? '' : 'Nothing was changed. '}${remedy}`;
       };
 
       // ---- the turn's first call
@@ -1416,16 +1509,30 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
                 ? // "Cut off" is said because the stop reason says so.
                   unchangedOutcome({ reason: 'cut-off', attempted, existing: appThere, schemaChanged })
                 : spent
-                  ? // The host's own stop, in the host's words: nothing was changed before the allowance ran out.
-                    unchangedOutcome({ reason: 'no-change', attempted, existing: appThere, schemaChanged, detail: 'the turn reached the most model calls one request may make before the change was made' })
+                  ? // The host's own stop, in the host's words: nothing was changed before the allowance ran
+                    // out — or before the window did (a conversation that could not be carried on for lack of room).
+                    unchangedOutcome({
+                      reason: 'no-change',
+                      attempted,
+                      existing: appThere,
+                      schemaChanged,
+                      detail: noRoomToGoOn
+                        ? `the model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''} filled up before the change was made, and has no room to carry it on beside the builder’s own instructions — a larger window is needed`
+                        : 'the turn reached the most model calls one request may make before the change was made',
+                      ...(noRoomToGoOn ? { retryable: false } : {}),
+                    })
                   : // A SCHEMA-ONLY TURN IS NOT A FAILURE (ruling 3): the database changed and no file
                   // call was made at all, beside code that exists and was left alone.
                   unchangedOutcome({ reason: 'no-change', attempted, existing: appThere, schemaChanged, schemaOnly: schemaChanged && act.fileCalls === 0 && existing });
       }
       const text = texts.join('\n\n');
-      return failure === undefined
-        ? { ok: true, text, stopReason, outcome }
-        : { ok: false, code: failure.code, message: failure.message, retryable: failure.retryable, stopReason, outcome };
+      if (failure === undefined) return { ok: true, text, stopReason, outcome };
+      // A TURN THAT ENDS ON A CONTEXT REFUSAL SAYS SO IN THE HOST'S WORDS (slice 19, rule 4; C1). The
+      // provider refused a request as too large and no smaller one could be sent — or the act had
+      // no conversation left to send it in. What a person is shown is the window the provider
+      // NAMED and what the builder needs; the provider's error body is in none of it.
+      if (failure.limit?.kind === 'context') return { ok: false, code: CONTEXT_WINDOW_TOO_SMALL_CODE, message: windowTooSmallWords(), retryable: false, stopReason, outcome };
+      return { ok: false, code: failure.code, message: failure.message, retryable: failure.retryable, stopReason, outcome };
     },
   };
 }

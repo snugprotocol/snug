@@ -493,7 +493,8 @@ describe('a held draft earns repair rounds — fresh conversations, at most two'
     expect(artifacts).toEqual([]);
     expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'held', attempted: true, retryable: true, hold: { kind: 'start-up' } } });
     if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
-    expect(result.outcome.message).toBe('your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined (line 233)');
+    // (Slice 19, rule 6: the check's line number is the rehearsal frame's, not the file's — it is not said.)
+    expect(result.outcome.message).toBe('your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined');
   });
 
   it('a repair round that edits nothing ends the rounds: the same draft is not rehearsed again', async () => {

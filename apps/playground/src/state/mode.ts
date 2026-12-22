@@ -186,21 +186,38 @@ function pairOf(contextTokens: unknown, maxOutputTokens: unknown): LocalLimits |
 }
 
 /**
- * What the builder needs left of the window once the reply's room is set aside before it can work on
- * an existing app: measured at about 9,000 tokens (slice 13's verification — 8,090 with no history,
- * 8,981 with a full history share). Under it Settings CAUTIONS; it never refuses the numbers — the
- * builder refuses a turn that does not fit, by name.
+ * What must be left of the window, once the reply's room is set aside, for the builder to change an
+ * existing app — the budget table's own row (`workingRoomTokens`), MEASURED in slice 19 on the
+ * browser proof's two apps: with this much left each is changed in one conversation; the builder's
+ * own instructions and tools take about `BUILDER_OWN_TOKENS` of it whatever the app. Under it
+ * Settings CAUTIONS; it never refuses the numbers — the builder refuses a turn that does not fit,
+ * by name. (Slice 13 had 9,000 here: the size of the builder's first request alone, with no room
+ * for a conversation — the browser proof showed a window that passed it and could change nothing.)
  */
-export const LOCAL_WORKING_ROOM_TOKENS = 9000;
+export const LOCAL_WORKING_ROOM_TOKENS = BUDGET_TABLE.workingRoomTokens.value;
+
+/** About what the builder's own instructions and tool definitions take of any window (the budget table's `builderOwnTokens`). */
+export const BUILDER_OWN_TOKENS = BUDGET_TABLE.builderOwnTokens.value;
+
+/** What a pair leaves for a request: the budget's own arithmetic (`contextBudgetFor`'s reply reserve) — the max output set aside, never more than half the window, rounded down as the budget rounds it. */
+const roomLeftBy = (limits: LocalLimits): number => limits.contextTokens - Math.min(limits.maxOutputTokens, Math.floor((limits.contextTokens * BUDGET_TABLE.replyReservePct.value) / 100));
 
 /**
  * True when a pair leaves the builder too little room to work on an existing app (a caution only).
- * The budget's own arithmetic (`contextBudgetFor`'s reply reserve): the declared max output is set
- * aside, but never more than half the window, rounded down as the budget rounds it.
+ * The budget's own arithmetic, against the budget's own row.
  */
 export function leavesTooLittleRoom(limits: LocalLimits): boolean {
-  const mostReserved = Math.floor((limits.contextTokens * BUDGET_TABLE.replyReservePct.value) / 100);
-  return limits.contextTokens - Math.min(limits.maxOutputTokens, mostReserved) < LOCAL_WORKING_ROOM_TOKENS;
+  return roomLeftBy(limits) < LOCAL_WORKING_ROOM_TOKENS;
+}
+
+/**
+ * The smallest context window that is NOT cautioned with this max output — what Settings says
+ * beside the two fields, so the number a person reads is the caution's own boundary.
+ */
+export function smallestWorkableWindow(maxOutputTokens: number): number {
+  // The reply's reserve is the max output while that is at most half the window; past that, half
+  // of it rounded down — which a window of twice the room less one already leaves the room beside.
+  return Math.min(LOCAL_WORKING_ROOM_TOKENS + maxOutputTokens, 2 * LOCAL_WORKING_ROOM_TOKENS - 1);
 }
 /**
  * The ChatGPT plan's default model and thinking level — its own rows, never the keyed providers'

@@ -14,9 +14,11 @@ import {
   estimateTokens,
   fitHistory,
   messagesChars,
+  refusalCharsPerToken,
   workspaceRoomChars,
   type TurnLimits,
 } from '../agent/contextBudget.js';
+import { WORKSPACE_CAPS } from '../agent/workspaceTools.js';
 
 const known = (kind: TurnLimits['kind'], inputTokens: number | undefined, outputTokens: number | undefined): TurnLimits => ({
   kind,
@@ -36,6 +38,30 @@ describe('the budget table — every fixed number has its reason beside it (AC19
     }
   });
 
+  // Slice 19: what the browser proof measured replaces a number nobody had measured since slice 11.
+  it('the undeclared local window’s reason states what the builder’s own instructions and tools measure now — about 9,000 tokens, not 5,500', () => {
+    const reason = BUDGET_TABLE.localUndeclaredWindowTokens.reason;
+    expect(reason).toContain('about 9,000 tokens of builder instructions and tool definitions');
+    expect(reason).not.toMatch(/5,500|19,000/);
+    // …and the smallest request is what `nextResultChars` says it is: the read tools' own floor.
+    expect(BUDGET_TABLE.nextResultChars.value).toBe(WORKSPACE_CAPS.minResultChars);
+  });
+
+  it('what a refusal shows about the estimate: a request of C characters that did not fit N tokens was more than N tokens (slice 19, rule 4)', () => {
+    // 30,000 characters refused at 12,000 tokens: no more than 2.5 characters a token.
+    expect(refusalCharsPerToken(30_000, 12_000, 3)).toBe(2.5);
+    // A refusal the estimate already explains shows nothing new: 29,595 characters is 9,865 tokens at three, over a window of 8,192.
+    expect(refusalCharsPerToken(29_595, 8_192, 3)).toBe(3);
+    // Never raised by a refusal, and never under the table's floor (0.98 characters a token is not a tokenizer).
+    expect(refusalCharsPerToken(30_000, 12_000, 2.2)).toBe(2.2);
+    expect(refusalCharsPerToken(30_237, 30_000, 3)).toBe(2);
+    expect(refusalCharsPerToken(30_237, 30_000, 5)).toBe(2);
+    // A refusal that names no number, or one that is no count, says nothing about the ratio.
+    for (const named of [undefined, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(refusalCharsPerToken(30_000, named, 3)).toBe(3);
+    expect(refusalCharsPerToken(0, 12_000, 3)).toBe(3);
+    expect(refusalCharsPerToken(Number.NaN, 12_000, 3)).toBe(3);
+  });
+
   it('pins the numbers (a change here is a decision, not a refactor)', () => {
     expect(Object.fromEntries(Object.entries(BUDGET_TABLE).map(([name, row]) => [name, row.value]))).toEqual({
       charsPerToken: 3,
@@ -52,12 +78,17 @@ describe('the budget table — every fixed number has its reason beside it (AC19
       mapMaxChars: 40_000,
       handoffPct: 60,
       handoffMaxTokens: 160_000,
+      // Slice 19: the growth margin, the room a request must leave, and the two numbers Settings says.
+      handoffGrowthPct: 67,
+      nextResultChars: 600,
       unknownWindowTokens: 128_000,
       unknownWholeFileChars: 140_000,
       unknownHistoryChars: 10_000,
       unknownToolResultChars: 12_000,
       unknownMapChars: 12_000,
       localUndeclaredWindowTokens: 32_768,
+      builderOwnTokens: 9_000,
+      workingRoomTokens: 11_000,
       subscriptionHtmlChars: 140_000,
       schemaChars: 10_000,
       docsChars: 20_000,

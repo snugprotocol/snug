@@ -250,7 +250,8 @@ describe('a table-less app’s change goes through the REAL start-up check (no m
     expect(message.notice).toEqual({
       kind: 'not-changed',
       reason: 'held',
-      message: `your app was not changed — the new version failed its start-up check: ${THROWN} (line 9)`,
+      // (Slice 19, rule 6: the check's line number is the rehearsal frame's, not the file's — the notice names the error and no line.)
+      message: `your app was not changed — the new version failed its start-up check: ${THROWN}`,
       retryable: true,
     });
 

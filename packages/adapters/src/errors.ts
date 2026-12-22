@@ -200,6 +200,60 @@ export function anthropicKeyFailure(status: number): AdapterError | undefined {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The Chat Completions route (TASK-20261221-proven-updates S20; closes R-129)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The named results of the Chat Completions route — the OpenAI key, a local model, the hub
+ * server and the kit's runner all build that one adapter. Strings on the wire that apps
+ * classify as `HOST_ERROR` honouring `retryable` (R5) — no protocol change. Two pairs, because
+ * the route serves two kinds of endpoint and a sentence must be true of the one that answered:
+ * `KEY_*` are `api.openai.com`'s 401 and 403; `ENDPOINT_*` are any other server's — a local
+ * model, a proxy, the kit's runner — which may expect no key at all and has no OpenAI account
+ * to check. Pinned by value in the adapter test — surfaces may have learned them.
+ */
+export const CHAT_COMPLETIONS_ERROR_CODES = {
+  KEY_REJECTED: 'OPENAI_KEY_REJECTED',
+  KEY_NOT_PERMITTED: 'OPENAI_KEY_NOT_PERMITTED',
+  ENDPOINT_UNAUTHORIZED: 'MODEL_ENDPOINT_UNAUTHORIZED',
+  ENDPOINT_FORBIDDEN: 'MODEL_ENDPOINT_FORBIDDEN',
+} as const;
+
+export type ChatCompletionsErrorCode = (typeof CHAT_COMPLETIONS_ERROR_CODES)[keyof typeof CHAT_COMPLETIONS_ERROR_CODES];
+
+/**
+ * One fixed sentence per named code — the ONLY prose these results carry. The provider's 401
+ * repeats the bearer it was sent (measured on `api.openai.com`, 2026-10-23), sometimes masked
+ * to its first characters and its last four, which no value scrub can recognise — so no
+ * provider text is forwarded at all (the ChatGPT-plan and Claude-key rule, C1). A person reads
+ * what happened and what to check, never a fragment of a key. OpenAI answers 401 for a key it
+ * does not know AND for one without the permission a request needs, and 403 for a key or a
+ * region it does not serve: the sentences say no more than that.
+ */
+export const CHAT_COMPLETIONS_ERROR_SENTENCES: Record<ChatCompletionsErrorCode, string> = {
+  [CHAT_COMPLETIONS_ERROR_CODES.KEY_REJECTED]: 'OpenAI refused this API key — check it in Settings, and its permissions in your OpenAI account.',
+  [CHAT_COMPLETIONS_ERROR_CODES.KEY_NOT_PERMITTED]:
+    "OpenAI refused this request (HTTP 403) — it does that for a key or a region it doesn't allow. Check the key's access in your OpenAI account.",
+  [CHAT_COMPLETIONS_ERROR_CODES.ENDPOINT_UNAUTHORIZED]:
+    "The model endpoint refused this request as not authorized (HTTP 401) — it may expect a key this request didn't carry, or doesn't accept the one it did.",
+  [CHAT_COMPLETIONS_ERROR_CODES.ENDPOINT_FORBIDDEN]:
+    'The model endpoint refused this request (HTTP 403) — it may not allow requests from this page (for Ollama: set OLLAMA_ORIGINS).',
+};
+
+/**
+ * A 401 or a 403 from a Chat Completions endpoint, named — neither retryable, neither carrying
+ * a word of the provider's: the caller leaves the body unread. `openai` is whether the endpoint
+ * is `api.openai.com` itself (the caller's exact-hostname check). Any other status is not about
+ * the credential: `undefined`.
+ */
+export function chatCompletionsAuthFailure(status: number, openai: boolean): AdapterError | undefined {
+  if (status !== 401 && status !== 403) return undefined;
+  const codes = CHAT_COMPLETIONS_ERROR_CODES;
+  const code = status === 401 ? (openai ? codes.KEY_REJECTED : codes.ENDPOINT_UNAUTHORIZED) : openai ? codes.KEY_NOT_PERMITTED : codes.ENDPOINT_FORBIDDEN;
+  return { ok: false, code, message: CHAT_COMPLETIONS_ERROR_SENTENCES[code], retryable: false };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Limit classification (TASK-20261221-proven-updates S9, AC18)
 // ---------------------------------------------------------------------------------------------
 //

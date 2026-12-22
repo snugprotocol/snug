@@ -514,8 +514,12 @@ export interface WorkspaceToolsOptions {
    * tools cannot name a target.
    */
   getHtml: () => string | undefined | Promise<string | undefined>;
-  /** The most characters one result may hold (the model's tool-result budget); the table's caps when absent. */
-  maxResultChars?: number;
+  /**
+   * The most characters one result may hold (the model's tool-result budget); the table's caps
+   * when absent. A function is asked at EVERY call — the cap is not part of a tool's definition,
+   * so a budget that moves mid-act moves the next result and no byte of any request's prefix.
+   */
+  maxResultChars?: number | (() => number);
 }
 
 /** `app_read` and `app_search`, over the one file `getHtml` answers. */
@@ -538,7 +542,7 @@ export function buildWorkspaceTools(options: WorkspaceToolsOptions): AgentTool[]
     const file = await open();
     if (typeof file === 'string') return file;
     try {
-      return answer(file, input ?? {}, resultCap(options.maxResultChars, fallback));
+      return answer(file, input ?? {}, resultCap(typeof options.maxResultChars === 'function' ? options.maxResultChars() : options.maxResultChars, fallback));
     } catch {
       return "Error: the app's file could not be read with that input — nothing was read.";
     }

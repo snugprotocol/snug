@@ -36,6 +36,8 @@ import {
   setAnthropicEffort,
   setByokKey,
   leavesTooLittleRoom,
+  smallestWorkableWindow,
+  BUILDER_OWN_TOKENS,
   setLocalLimits,
   setLocalUrl,
   useLocalLimits,
@@ -832,9 +834,11 @@ function LocalLimitsFields(): ReactElement {
       </span>
       {cautioned !== undefined && leavesTooLittleRoom(cautioned) ? (
         <span className="hint" role="status" data-testid="local-limits-caution">
-          with {draft.declared !== undefined ? 'these numbers' : 'the numbers in use'} Snug cannot work on an existing app: it sets aside the max
-          output for its reply, but never more than half the window, and that leaves under about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens.
-          a larger window gives it room, or a max output small enough to leave that much.
+          with {draft.declared !== undefined ? 'these numbers' : 'the numbers in use'} Snug has too little room to change an existing app: it sets
+          aside the max output for its reply, but never more than half the window, and that leaves under about{' '}
+          {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens. its own instructions and tools take about {formatTokens(BUILDER_OWN_TOKENS)} of them before
+          the app or the conversation, so a change may stop part-way or be refused. with this max output the smallest window that gives it room
+          is {formatTokens(smallestWorkableWindow(cautioned.maxOutputTokens))} tokens; a smaller max output leaves more of the window.
         </span>
       ) : null}
       <span className="hint" id="local-context-window-hint">
@@ -845,7 +849,11 @@ function LocalLimitsFields(): ReactElement {
         {formatTokens(LOCAL_UNDECLARED_WINDOW_TOKENS)}-token window, asks for at most {formatTokens(LOCAL_UNDECLARED_OUTPUT_TOKENS)} tokens back,
         and works on an existing app through a map instead of sending its code whole. declare them and Snug uses what you say, so a small app
         is sent whole again and a bigger model gets bigger shares. Snug sets aside the max output for its reply, but never more than half the
-        window; what is left should be at least about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens, or Snug cannot work on an existing app.
+        window; what is left should be at least about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens, because Snug’s own instructions and tools
+        take about {formatTokens(BUILDER_OWN_TOKENS)} of them whatever the app, and the rest is what it reads and changes the app in. so the
+        smallest window Snug can change an existing app in is {formatTokens(smallestWorkableWindow(LOCAL_UNDECLARED_OUTPUT_TOKENS))} tokens with a max
+        output of {formatTokens(LOCAL_UNDECLARED_OUTPUT_TOKENS)}, or {formatTokens(smallestWorkableWindow(SMALL_REPLY_EXAMPLE_TOKENS))} with a max output
+        of {formatTokens(SMALL_REPLY_EXAMPLE_TOKENS)}; under that a change may stop part-way or be refused.
         a number is saved when you leave its field or press Enter and the two make a valid pair.
       </span>
     </div>
@@ -855,6 +863,8 @@ function LocalLimitsFields(): ReactElement {
 /** Snug's cautious local defaults, by their numbers: the budget's assumed window and the local brain's output cap. */
 const LOCAL_UNDECLARED_WINDOW_TOKENS = BUDGET_TABLE.localUndeclaredWindowTokens.value;
 const LOCAL_UNDECLARED_OUTPUT_TOKENS = modelLimits('local', '').outputTokens ?? 8192;
+/** A max output a person might declare to leave more of a small window: the example the hint gives beside the default. */
+const SMALL_REPLY_EXAMPLE_TOKENS = 4096;
 
 const formatTokens = (n: number): string => n.toLocaleString('en-US');
 

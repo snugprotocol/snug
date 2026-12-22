@@ -243,7 +243,8 @@ describe('AC5 — a change that did not land is a notice, and the stored row say
     expect(message.notice).toEqual({
       kind: 'not-changed',
       reason: 'held',
-      message: 'your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined (line 233)',
+      // (Slice 19, rule 6: the check's line number is the rehearsal frame's, not the file's — it is not said.)
+      message: 'your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined',
       retryable: true,
     });
     const stored = rows('thr-held', 'assistant');
