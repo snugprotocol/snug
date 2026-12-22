@@ -26,6 +26,7 @@ import { createAppTargetSink, type UpdateVerdict, type VerifyUpdate } from '../a
 import { createDirectBuilder, type BuildResult, type BuilderTurn, type DirectBuilderOptions } from '../agent/builder.js';
 import { buildAppMap, renderAppMap } from '../agent/appMap.js';
 import { contextBudgetFor, workspaceRoomChars, type TurnLimits } from '../agent/contextBudget.js';
+import { frameEndLine, frameMarkers, type FrameToken } from '../agent/edits.js';
 import { turnLimits } from '../agent/modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
 import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt } from '../agent/workspaceTools.js';
@@ -523,8 +524,9 @@ describe('the choice is made per call from the DRAFT as it stands — never from
 
   // A BRAIN WITH NO TOOLS has no later call that chooses: it cannot work through a map
   // (`canWorkspace` is false), so every call after its first is sent the draft whole whatever the
-  // draft's size — the mutation above cannot change one. Its ONE choice is the first call's — whole,
-  // or refused by name — and that one is the draft's as well.
+  // draft's size — the mutation above cannot change one (the last test of this block shows what
+  // such a call is, and passes under it). Its ONE choice is the first call's — whole, or refused
+  // by name — and that one is the draft's as well.
   it('a brain with no tools: its one choice, on the first call, is made from the draft — a file that moved one character past the share is refused by name, with the draft’s size', async () => {
     const webllm = { mode: 'webllm', provider: 'mock' } as const;
     const { requests, result, db, appId } = await run([{ text: 'never' }], {
@@ -537,6 +539,29 @@ describe('the choice is made per call from the DRAFT as it stands — never from
     expect(result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
     expect(result.ok === false && result.message).toMatch(/140,001 characters/);
     expect(versions(db, appId)).toEqual([2, 1]); // the update from elsewhere, and nothing of this turn's
+  });
+
+  it('…and its LATER call chooses nothing: a draft that grew past the share is still sent WHOLE on the one extra call — the draft’s own text, not the pre-turn file, not a refusal mid-act', async () => {
+    const webllm = { mode: 'webllm', provider: 'mock' } as const;
+    const before = appOfChars(139_000);
+    const grown = appOfChars(140_001); // one character past what this brain's FIRST call may be sent
+    /** A model that follows the frame it was given: the whole document, under the call's own token. */
+    const wholeDocument: MockScriptEntry = (request) => {
+      const frame = request.system.slice(request.system.lastIndexOf('## Reply frame'));
+      const token = /^END (\S+) \d+$/m.exec(frame)![1] as FrameToken;
+      const m = frameMarkers(token);
+      return { text: [m.documentOpen, grown, m.documentClose, frameEndLine(token, 1)].join('\n') };
+    };
+    const { requests, result, db, appId } = await run([wholeDocument, { text: 'I cannot see what is wrong.' }], { html: before, builder: webllm, toolFree: true, verdicts: [FAILS] });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.system).toContain('```html\n' + before + '\n```');
+    const extra = requests[1]!;
+    expect(extra.tools ?? []).toHaveLength(0);
+    expect(extra.system).toContain(DRAFT_HEADING);
+    expect(extra.system).toContain('```html\n' + grown + '\n```');
+    expect(extra.system).not.toContain('<app_map>');
+    expect(db.getAppHtml(appId)).toBe(before);
+    expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'held' } });
   });
 });
 
