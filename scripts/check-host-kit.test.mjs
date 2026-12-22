@@ -93,6 +93,52 @@ test('reds over the size ceiling and over the 16 MiB cap, by the size it is GIVE
   assert.deepEqual(checkHostKitPage(GOOD, { sizeBytes: KIT_SIZE_CEILING_BYTES }), []);
 });
 
+// TASK-20261221-proven-updates slice 16 (Q5.1 — the owner, 2026-12-22: set a new limit, cut
+// nothing). The ceiling was re-baselined ONCE, from the page measured with the proven-update path
+// and its start-up check in it. The row above passes for ANY number; these pin the number itself,
+// the rule it came from, and that it is still a tripwire. Synthetic sizes — no page is rebuilt.
+const CEILING = 3_400_000;
+
+/** The measurement the comment beside the constant states, with its date. */
+function measuredBesideTheConstant() {
+  const source = readFileSync(path.join(REPO, 'scripts/check-host-kit.mjs'), 'utf8');
+  const upTo = source.slice(0, source.indexOf('export const KIT_SIZE_CEILING_BYTES'));
+  const comment = upTo.slice(upTo.lastIndexOf('/**'));
+  const found = /Measured ([\d,]+) B \(2026-12-22\b/.exec(comment);
+  assert.ok(found, 'the comment beside KIT_SIZE_CEILING_BYTES states "Measured <bytes> B (2026-12-22…"');
+  return Number(found[1].replaceAll(',', ''));
+}
+
+test('the size rule passes at 3,400,000 bytes and reds one byte over it, naming both numbers', () => {
+  assert.equal(KIT_SIZE_CEILING_BYTES, CEILING);
+  assert.deepEqual(checkHostKitPage(GOOD, { sizeBytes: CEILING }), []);
+  assert.deepEqual(checkHostKitPage(GOOD, { sizeBytes: CEILING + 1 }), [
+    `page is ${CEILING + 1} bytes, over the ${CEILING}-byte ceiling — did the starter swap or the WebLLM stub go dead?`,
+  ]);
+});
+
+test('the ceiling is its rule applied to the measurement beside it: the measured page, rounded up to the next 50,000, plus 500,000', () => {
+  const measured = measuredBesideTheConstant();
+  assert.equal(Math.ceil(measured / 50_000) * 50_000 + 500_000, KIT_SIZE_CEILING_BYTES);
+  // The measured page passes, with the room the rule gives: at least 500 KB, under 550 KB.
+  assert.deepEqual(checkHostKitPage(GOOD, { sizeBytes: measured }), []);
+  const room = KIT_SIZE_CEILING_BYTES - measured;
+  assert.ok(room >= 500_000 && room < 550_000, `room over the measured page is ${room} bytes`);
+});
+
+test('it is still a tripwire: a dead starter swap or a dead WebLLM stub on the measured page reds', () => {
+  const measured = measuredBesideTheConstant();
+  // The first gate's own two measurements (2026-09-05): 3,255,702 B without the starter swap, 2,219,519 B with it.
+  const deadStarterSwap = 3_255_702 - 2_219_519;
+  const deadWebLlmStub = 6_000_000;
+  for (const [what, extra] of [['starter swap', deadStarterSwap], ['WebLLM stub', deadWebLlmStub]]) {
+    const problems = checkHostKitPage(GOOD, { sizeBytes: measured + extra });
+    assert.ok(problems.some((p) => /over the 3400000-byte ceiling/.test(p)), `a dead ${what} (+${extra} B) must trip the ceiling`);
+  }
+  // …and the hard cap is a different, larger rule: nothing here is near it.
+  assert.ok(checkHostKitPage(GOOD, { sizeBytes: measured + deadWebLlmStub }).every((p) => !/16 MiB/.test(p)));
+});
+
 test('the dist rule: exactly one file, named as the kit', () => {
   const problems = checkHostKitDist(path.join(REPO, 'scripts'));
   assert.ok(problems.some((p) => /must contain exactly snug-host\.html/.test(p)));
