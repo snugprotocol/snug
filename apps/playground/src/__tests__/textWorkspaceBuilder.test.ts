@@ -100,6 +100,23 @@ const codeRead = (request: AdapterRequest): string => /<code_read>\n([\s\S]*)\n<
 const mapOf = (request: AdapterRequest): string => /<app_map>\n([\s\S]*?)\n<\/app_map>/.exec(request.system)?.[1] ?? '';
 const lastUserText = (request: AdapterRequest): string => String(request.messages[request.messages.length - 1]!.content);
 const isTextWorkspace = (request: AdapterRequest): boolean => request.system.includes('<app_map>') && request.system.includes(`${FENCE}${READ_REQUEST_FENCE}`);
+/** What the host found, as the one extra call of an act is told it: the text of its last message's `<last_error>` block. */
+const lastError = (request: AdapterRequest): string => /<last_error>\n([\s\S]*)\n<\/last_error>/.exec(lastUserText(request))?.[1] ?? '';
+/** The prompt’s own example block, exactly as the request that was sent shows it. */
+const exampleOf = (request: AdapterRequest): string => {
+  const found = new RegExp(`${FENCE}${READ_REQUEST_FENCE}\\n[\\s\\S]*?\\n${FENCE}`).exec(request.system);
+  if (found === null) throw new Error('the request shows no example block');
+  return found[0];
+};
+
+/**
+ * THE HOST'S WORDS FOR A PARROTED EXAMPLE (slice 12 fix 2, ruling 1), word for word: what the block
+ * was, how to ask, or to send the change. They are code, not a prompt of the store — pinned here.
+ */
+const EXAMPLE_REMINDER =
+  'Earlier in this turn your reply held a read block that is, line for line, the example in this turn’s instructions. It was read as a copy of that example, not as a request: nothing was shown for it, and it used no round of requests. If you need to see code and a round of requests is left, send ONE read block of your own, different from the example, asking by a name exactly as the app’s map shows it or by line numbers of the file. Otherwise make the change now, in this turn’s reply frame — or, if no change is asked for or it cannot be made, say so plainly.';
+/** …and what joins it to the frame’s own words, where the same reply sent a change that could not be read. */
+const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
 
 /** A reply that asks to see parts of the app, in the grammar the prompt taught. */
 const asks = (...lines: string[]): MockTurn => ({ text: ['Let me look first.', `${FENCE}${READ_REQUEST_FENCE}`, ...lines, FENCE].join('\n') });
@@ -510,31 +527,35 @@ describe('a change sent beside a read block is an ATTEMPT, whatever became of it
 });
 
 describe('a parroted example is not a request (as a parroted frame is never installed)', () => {
-  /** The prompt’s own example block, exactly as the request that was sent shows it. */
-  const exampleOf = (request: AdapterRequest): string => {
-    const found = new RegExp(`${FENCE}${READ_REQUEST_FENCE}\\n[\\s\\S]*?\\n${FENCE}`).exec(request.system);
-    if (found === null) throw new Error('the request shows no example block');
-    return found[0];
-  };
-
-  it('a reply that quotes the example block of the prompt it was sent is prose: not answered, no label fired, no second call', async () => {
+  // SLICE 12 FIX 2, RULING 1 — two rows of fix 1 state the ruling's new truth. Fix 1 read a block
+  // that is the prompt's own example as PROSE, so the reply that held it was the turn's answer and
+  // the turn ended on it: one call, a raw `snug-read` block in the chat, no notice. It is still not
+  // a request — nothing is shown for it, no round is spent, no label fires — but it no longer ends
+  // the turn in silence: the act's one extra call says what the block was.
+  it('a reply that quotes the example block of the prompt it was sent is not answered, fires no label and spends no round — and it does not end the turn: the act’s one extra call says what the block was', async () => {
     const parrot: MockScriptEntry = (request) => ({ text: `To see code I would reply with:\n\n${exampleOf(request)}` });
-    const { requests, result, activities, db, appId } = await run([parrot, { text: 'never' }]);
-    expect(requests).toHaveLength(1);
+    const { requests, result, activities, db, appId } = await run([parrot, { text: 'I cannot tell which part to change.' }, { text: 'never' }]);
+    expect(requests).toHaveLength(2); // (fix 1: one call — the parroted block was the turn's answer)
     expect(activities).not.toContain('reading the app…');
     expect(activities).not.toContain('searching the app…');
+    expect(lastError(requests[1]!)).toBe(EXAMPLE_REMINDER);
+    expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
+    expect(requests[1]!.system).not.toContain('<code_read>');
     expect(db.getAppHtml(appId)).toBe(BIG);
+    // The model then answered in plain words: nothing was attempted — and its ANSWER is the turn's message, not the block it had copied.
     expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
-    expect(result.ok && result.text).toContain('To see code I would reply with:'); // prose: it is the turn’s answer
+    expect(result.ok && result.text).toBe('I cannot tell which part to change.');
   });
 
-  it('…and it costs no round: after a parroted example beside a frame that does not read whole, the next call still states two rounds and shows no window', async () => {
+  it('…and it costs no round: after a parroted example beside a frame that does not read whole, the next call still states two rounds and shows no window — and is told both what the block was and what was wrong with its frame', async () => {
     const parrotAndFrame: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [[NEED, PUT]], 2)}` });
     const { requests, db, appId, result } = await run([parrotAndFrame, asks('read step3'), edits([[NEED, PUT]]), { text: 'never' }]);
     expect(requests).toHaveLength(3);
     // The second call is the act’s one extra call for a frame that could not be read — not an answered round.
     expect(lastUserText(requests[1]!)).toContain('The END line on line'); // told what was wrong with its frame…
     expect(lastUserText(requests[1]!)).toContain(tokenOf(requests[1]!)); // …in this call’s token
+    // …after what the block beside it was (fix 2): one call carries both findings.
+    expect(lastError(requests[1]!).startsWith(`${EXAMPLE_REMINDER} ${CHANGE_BESIDE_EXAMPLE} The END line on line `)).toBe(true);
     expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
     expect(requests[1]!.system).not.toContain('<code_read>');
     // A real request, made next, is the FIRST round.
@@ -560,6 +581,285 @@ describe('a parroted example is not a request (as a parroted frame is never inst
     expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds - 1);
     expect(codeRead(requests[1]!)).toContain(shown);
     expect(activities).toContain('reading the app…');
+  });
+});
+
+describe('a parroted example is answered with a reminder — not with silence, and not with windows (slice 12 fix 2, ruling 1)', () => {
+  // The second verification's note on fix 1: the likeliest parrot — a small model that WANTS to
+  // read and copies the example — ended the person's change request after one call, with its raw
+  // block as the answer and no notice. Such a reply is a model still asking: no round, no window,
+  // and the act's ONE extra call (the one a refused frame or a request with no round left uses),
+  // made with the host's words above. With that call spent, or parroted at again, the turn ends as
+  // "still asking" always did: an attempt that ended early, the not-changed notice, a retry.
+  /** The verifier's reply: a model that wants to look, and copies the example to do it. */
+  const parrot: MockScriptEntry = (request) => ({ text: `Let me look first.\n${exampleOf(request)}` });
+  const STILL_ASKING = 'your app was not changed — the model was still asking to see parts of the app when this request had used the model calls it may make';
+
+  it('(a) the verifier’s case, on a change request: a second call carries the reminder, shows no window and states the rounds it had — and a real request made next is the FIRST round, answered, and the change lands', async () => {
+    const { requests, result, db, appId } = await run([parrot, asks('read step3'), edits([[NEED, PUT]]), { text: 'never' }]);
+    expect(requests).toHaveLength(3);
+    const [first, second, third] = requests as [AdapterRequest, AdapterRequest, AdapterRequest];
+    // The reminder: the person's own message, then the host's words — the whole of what the block carries, as written.
+    expect(lastUserText(second).startsWith('make step3 add two\n\n')).toBe(true);
+    expect(lastError(second)).toBe(EXAMPLE_REMINDER);
+    expect(second.messages.slice(0, -1)).toEqual(first.messages.slice(0, -1)); // rebuilt like every call: the same thread, no reply of the model's carried over
+    // No window for the example's lines, and no round spent on them.
+    expect(second.system).not.toContain('<code_read>');
+    expect(roundsLeft(second)).toBe(roundsLeft(first));
+    expect(roundsLeft(second)).toBe(TEXT_WORKSPACE.readRounds);
+    expect(mapOf(second)).not.toBe('');
+    // A real request, made in answer to the reminder, proceeds as a request always did.
+    expect(roundsLeft(third)).toBe(TEXT_WORKSPACE.readRounds - 1);
+    expect(codeRead(third)).toContain(NEED);
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(versions(db, appId)).toEqual([2, 1]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'changed', version: 2, edits: 1 } });
+    // One message for the user: the reply that made the change — not the copied block, not the request.
+    expect(result.ok && result.text).toBe(editText(third, [[NEED, PUT]]));
+    expect(result.ok && result.text).not.toContain('Let me look first.');
+    expect(result.ok && result.text).not.toContain(READ_REQUEST_FENCE);
+    // What must not move: a fresh frame token for each call, each call inside its seat.
+    expect(new Set(requests.map(tokenOf)).size).toBe(3);
+    for (const request of requests) expect(ruler(request.system, request.messages)).toBeLessThanOrEqual(SEAT);
+  });
+
+  it('(a) …or the change itself, made next, lands: two calls, and no “reading the app…” was ever shown', async () => {
+    const { requests, result, activities, db, appId } = await run([parrot, edits([[NEED, PUT]]), { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(lastError(requests[1]!)).toBe(EXAMPLE_REMINDER);
+    expect(activities).not.toContain('reading the app…');
+    expect(activities).not.toContain('searching the app…');
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'changed', version: 2 } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+  });
+
+  it('the reminder’s words are the host’s own, whole and unaltered in the block that carries them: no tag a block would defang, nothing of the app', async () => {
+    const { requests } = await run([parrot, { text: 'ok' }, { text: 'never' }]);
+    const told = lastUserText(requests[1]!);
+    expect(told).toContain(`<last_error>\n${EXAMPLE_REMINDER}\n</last_error>`);
+    expect(told.split('<last_error>')).toHaveLength(2);
+    expect(EXAMPLE_REMINDER).not.toContain('<');
+    expect(EXAMPLE_REMINDER).not.toContain('‹');
+    // What the ruling asks the words to say: what the block was, how to ask, or to send the change.
+    expect(EXAMPLE_REMINDER).toMatch(/the example in this turn’s instructions/);
+    expect(EXAMPLE_REMINDER).toMatch(/by a name exactly as the app’s map shows it or by line numbers of the file/);
+    expect(EXAMPLE_REMINDER).toMatch(/make the change now, in this turn’s reply frame/);
+  });
+
+  it('(b) a model that parrots the example on EVERY reply is called twice and never a third time: the reminder is the act’s one extra call, and the turn ends as still asking — an attempt that ended early, the not-changed notice, a retry', async () => {
+    const { requests, result, activities, db, appId } = await run([parrot, parrot, parrot, parrot, parrot, parrot]);
+    expect(requests).toHaveLength(2);
+    expect(requests.map(roundsLeft)).toEqual([TEXT_WORKSPACE.readRounds, TEXT_WORKSPACE.readRounds]); // no round was ever spent
+    for (const request of requests) expect(request.system).not.toContain('<code_read>');
+    expect(activities).not.toContain('reading the app…');
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(versions(db, appId)).toEqual([1]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'incomplete-reply', attempted: true, retryable: true, message: STILL_ASKING } });
+    expect(noticeForOutcome(result.outcome)).toEqual({ kind: 'not-changed', reason: 'incomplete-reply', message: STILL_ASKING, retryable: true });
+    // Neither reply is the turn's answer: the notice is what the turn says.
+    expect(result.ok && result.text).toBe('');
+    for (const request of requests) expect(ruler(request.system, request.messages)).toBeLessThanOrEqual(SEAT);
+  });
+
+  it('(c) with the extra call already spent on a refused frame, a parroted example ends the turn as still asking: two calls, no third, no reminder', async () => {
+    const miscounted: MockScriptEntry = (request) => ({ text: editText(request, [[NEED, PUT]], 2) });
+    const { requests, result, db, appId } = await run([miscounted, parrot, parrot, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(lastError(requests[1]!)).toContain('The END line on line'); // the one extra call went to the frame
+    expect(lastError(requests[1]!)).not.toContain(EXAMPLE_REMINDER);
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'incomplete-reply', attempted: true, retryable: true, message: STILL_ASKING } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed', retryable: true });
+    expect(result.ok && result.text).not.toContain('Let me look first.'); // the copied block is no part of the turn's message
+  });
+
+  it('(d) the example and then a real request in a SECOND block: a reply is one block, its first — the reminder, not silence, and nothing is shown for either block', async () => {
+    const both: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${asks('read step3').text}` });
+    const { requests, result, activities, db, appId } = await run([both, edits([[NEED, PUT]]), { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(lastError(requests[1]!)).toBe(EXAMPLE_REMINDER);
+    expect(requests[1]!.system).not.toContain('<code_read>');
+    expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
+    expect(activities).not.toContain('reading the app…');
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'changed', version: 2 } });
+  });
+
+  it('(e) a parroted example beside a COMPLETE counted change: the change is applied, in one call — no reminder is owed', async () => {
+    const parrotAndChange: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [[NEED, PUT]])}` });
+    const { requests, result, activities, db, appId } = await run([parrotAndChange, { text: 'never' }]);
+    expect(requests).toHaveLength(1);
+    expect(activities).not.toContain('reading the app…');
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(versions(db, appId)).toEqual([2, 1]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'changed', version: 2, edits: 1 } });
+  });
+
+  it('(f) on a QUESTION: a parroted example, the reminder, then a plain answer — nothing was attempted, so the answer stands with no notice', async () => {
+    const { requests, result, db, appId } = await run([parrot, { text: 'It adds nine to the value.' }, { text: 'never' }], { message: 'what does step9 do?' });
+    expect(requests).toHaveLength(2);
+    expect(lastUserText(requests[1]!).startsWith('what does step9 do?\n\n')).toBe(true);
+    expect(lastError(requests[1]!)).toBe(EXAMPLE_REMINDER);
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+    expect(result.ok && result.text).toBe('It adds nine to the value.');
+  });
+
+  it('(f) …and a real request made after the reminder is answered, and then the question: three calls, still no attempt', async () => {
+    const { requests, result } = await run([parrot, asks('read step9'), { text: 'It adds nine to the value.' }, { text: 'never' }], { message: 'what does step9 do?' });
+    expect(requests).toHaveLength(3);
+    expect(codeRead(requests[2]!)).toContain('const next = value + 9;');
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+    expect(result.ok && result.text).toBe('It adds nine to the value.');
+  });
+
+  it('a parroted example sent with no round left gets the same words — they ask for a request only “if a round of requests is left”, and the block states that none is', async () => {
+    const { requests, result } = await run([asks('read step3'), asks('read step7'), parrot, edits([[NEED, PUT]]), { text: 'never' }]);
+    expect(requests).toHaveLength(4);
+    expect(requests.map(roundsLeft)).toEqual([2, 1, 0, 0]);
+    expect(lastError(requests[3]!)).toBe(EXAMPLE_REMINDER);
+    expect(EXAMPLE_REMINDER).toContain('If you need to see code and a round of requests is left,');
+    expect(codeRead(requests[3]!)).toContain(NEED); // rebuilt with the windows the two real rounds had shown
+    expect(result).toMatchObject({ outcome: { status: 'changed', version: 2 } });
+  });
+});
+
+describe('a read block’s own requests are never a change (slice 12 fix 2, ruling 2)', () => {
+  // The second verification's note on fix 1's deviation 1: a reply is counted as an attempt when
+  // it "visibly holds a whole document" — ANY doctype with a `</html>` somewhere after it. In a
+  // reply that only asks to read, that counted the requests themselves (`search <!DOCTYPE html>`)
+  // and the words beside them, and an answered question then carried a not-changed notice.
+  const CLAIM: MockTurn = { text: 'Done — step3 now adds two.' };
+  const ANSWER: MockTurn = { text: 'It adds nine.' };
+  const QUESTION = { message: 'what does step9 do?' };
+
+  it('the verifier’s first script — words that NAME a doctype and a closing tag, beside a read block: the request is answered, then the question — not an attempt, no notice', async () => {
+    const words: MockTurn = { text: `The file opens with <!DOCTYPE html> and closes with </html>; let me look.\n${FENCE}${READ_REQUEST_FENCE}\nread step9\n${FENCE}` };
+    const { requests, result, db, appId } = await run([words, ANSWER, { text: 'never' }], QUESTION);
+    expect(requests).toHaveLength(2);
+    expect(codeRead(requests[1]!)).toContain('const next = value + 9;');
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+    expect(result.ok && result.text).toBe('It adds nine.');
+  });
+
+  it('the verifier’s second script — a read block whose own lines search for the doctype and the closing tag — and the same block with a tag searched for between them: requests, answered, never an attempt', async () => {
+    for (const lines of [
+      ['search <!DOCTYPE html>', 'search </html>'],
+      ['search <!DOCTYPE html>', 'search <body>', 'search </html>'],
+    ]) {
+      const { requests, result } = await run([asks(...lines), { text: 'It is an html page.' }, { text: 'never' }], QUESTION);
+      expect(requests, lines.join(' | ')).toHaveLength(2);
+      expect(codeRead(requests[1]!), lines.join(' | ')).toContain('<title>Ledger</title>'); // the searches ran: the first lines of the file are shown
+      expect(result, lines.join(' | ')).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+      expect(noticeForOutcome(result.outcome), lines.join(' | ')).toBeUndefined();
+    }
+  });
+
+  it('…and the same holds for a block the reply never closed, and for a parroted example beside such words: neither is an attempt', async () => {
+    const unclosed: MockTurn = { text: `Let me look first.\n${FENCE}${READ_REQUEST_FENCE}\nsearch <!DOCTYPE html>\nsearch <body>\nsearch </html>` };
+    const open = await run([unclosed, ANSWER, { text: 'never' }], QUESTION);
+    expect(open.requests).toHaveLength(2);
+    expect(open.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    const parrotAndWords: MockScriptEntry = (request) => ({ text: `The file opens with <!DOCTYPE html> and closes with </html>.\n${exampleOf(request)}` });
+    const copied = await run([parrotAndWords, ANSWER, { text: 'never' }], QUESTION);
+    expect(copied.requests).toHaveLength(2);
+    expect(lastError(copied.requests[1]!)).toBe(EXAMPLE_REMINDER); // no change was sent beside it: the reminder alone
+    expect(copied.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(copied.result.outcome)).toBeUndefined();
+  });
+
+  // ── THE CONTROLS: what must STAY an attempt ────────────────────────────────────────────────
+  it('control — a frame sent OUTSIDE such a block is still an attempt: the same two searches, and a frame that does not read whole beside them', async () => {
+    const both: MockScriptEntry = (request) => ({ text: `${asks('search <!DOCTYPE html>', 'search </html>').text}\n\n${editText(request, [[NEED, PUT]], 2)}` });
+    const { requests, result } = await run([both, CLAIM, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(codeRead(requests[1]!)).toContain('<title>Ledger</title>'); // the requests were answered, as ruled
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed' });
+  });
+
+  it('control — a PAGE sent outside the block, bare and outside the frame, is still an attempt — as the same page is without the block', async () => {
+    const page = BIG.replace(NEED, PUT);
+    const { requests, result, db, appId } = await run([{ text: `${asks('read step9').text}\n\nHere is the whole app:\n\n${page}` }, CLAIM, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(codeRead(requests[1]!)).toContain('const next = value + 9;');
+    expect(db.getAppHtml(appId)).toBe(BIG); // a page outside the frame is never installed
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed' });
+    const alone = await run([{ text: `Here is the whole app:\n\n${page}` }, CLAIM, { text: 'never' }]);
+    expect(alone.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+  });
+
+  it('control — a change written INSIDE the read fence is not one of its requests: marker lines there are still an attempt, and a complete counted change there is still applied', async () => {
+    // No token: lines that are nearly lines of the frame. They are no request — each is refused by name — and no request's text either.
+    const unframed = [`${FENCE}${READ_REQUEST_FENCE}`, '<<<<<<< SEARCH', NEED, '=======', PUT, '>>>>>>> REPLACE', FENCE].join('\n');
+    const first = await run([{ text: unframed }, CLAIM, { text: 'never' }]);
+    expect(first.requests).toHaveLength(2);
+    expect(codeRead(first.requests[1]!)).toMatch(/^Error: /); // refused by name, as a line that is no request always was
+    expect(first.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(first.result.outcome)).toMatchObject({ kind: 'not-changed' });
+    // Under this call's token, complete and counted: the frame is read wherever its lines stand.
+    const framed: MockScriptEntry = (request) => ({ text: [`${FENCE}${READ_REQUEST_FENCE}`, editText(request, [[NEED, PUT]]), FENCE].join('\n') });
+    const second = await run([framed, { text: 'never' }]);
+    expect(second.requests).toHaveLength(1);
+    expect(second.db.getAppHtml(second.appId)).toBe(BIG.replace(NEED, PUT));
+    expect(second.result).toMatchObject({ ok: true, outcome: { status: 'changed', version: 2 } });
+  });
+
+  it('control — the same words WITHOUT a read block are counted as they were (slices 6 and 15): told to use the frame, and an attempt', async () => {
+    const { requests, result } = await run([{ text: 'The file opens with <!DOCTYPE html> and closes with </html>; let me look.' }, ANSWER, { text: 'never' }], QUESTION);
+    expect(requests).toHaveLength(2);
+    expect(lastError(requests[1]!)).toContain('The reply did not use this turn’s frame');
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed' });
+  });
+});
+
+describe('the four-call pin holds on every path a read block, a parroted example and the one extra call can take', () => {
+  // AC20: at most 4 model calls per user act. Every script the second verification re-ran, with
+  // the count it found — and the two a parroted example now changes (1 → 2: the reminder IS the
+  // act's one extra call, never a fifth) — and the paths the reminder opens.
+  const BAD = '  const next = x + 2;';
+  const always: MockScriptEntry = () => asks('read step3');
+  const refusedLines: MockScriptEntry = () => asks('open everything');
+  const miscounted: MockScriptEntry = (request) => ({ text: editText(request, [[NEED, PUT]], 2) });
+  const askAndMiscount: MockScriptEntry = (request) => ({ text: `${asks('read step9').text}\n\n${editText(request, [[NEED, PUT]], 2)}` });
+  const parrot: MockScriptEntry = (request) => ({ text: `Let me look first.\n${exampleOf(request)}` });
+  const parrotAndMiscount: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [[NEED, PUT]], 2)}` });
+  const six = (entry: MockScriptEntry): MockScriptEntry[] => [entry, entry, entry, entry, entry, entry];
+  const cases: [string, MockScriptEntry[], RunOptions, number, number[] | undefined, Record<string, unknown>][] = [
+    ['a model that always asks', six(always), {}, 4, [2, 1, 0, 0], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['read requests and refused frames in turn', [always, miscounted, always, miscounted, always, miscounted], {}, 4, [2, 1, 1, 0], { status: 'unchanged', attempted: true }],
+    ['every line of every block refused', six(refusedLines), {}, 4, [2, 1, 0, 0], { status: 'unchanged', attempted: true }],
+    ['a read block and a miscounted frame on every reply', six(askAndMiscount), {}, 4, [2, 1, 0, 0], { status: 'unchanged', attempted: true }],
+    ['two reads, a frame retry and a held draft', [always, asks('read step7'), miscounted, edits([[NEED, BAD]]), { text: 'never' }, { text: 'never' }], { verdicts: [FAILS] }, 4, [2, 1, 0, 0], { status: 'unchanged', reason: 'held' }],
+    ['a held draft whose repair asks to read', [edits([[NEED, BAD]]), always, asks('read step7'), edits([[BAD, PUT]]), { text: 'never' }, { text: 'never' }], { verdicts: [FAILS, BOOTS] }, 4, undefined, { status: 'changed', version: 2 }],
+    ['a parroted example on every reply', six(parrot), {}, 2, [2, 2], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['a parroted example beside a miscounted frame on every reply', six(parrotAndMiscount), {}, 2, [2, 2], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['a cut reply that holds a read block', [{ ...asks('read step3'), stopReason: 'max_tokens' }, { text: 'never' }], {}, 1, [2], { status: 'unchanged', reason: 'cut-off', attempted: true }],
+    ['a cut reply that holds the parroted example', [(request) => ({ text: `Let me look first.\n${exampleOf(request)}`, stopReason: 'max_tokens' }), { text: 'never' }], {}, 1, [2], { status: 'unchanged', reason: 'cut-off', attempted: true }],
+    ['two rounds, then a parroted example on every reply', [always, asks('read step7'), parrot, parrot, parrot, parrot], {}, 4, [2, 1, 0, 0], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['a parroted example, then a model that always asks', [parrot, always, always, always, always, always], {}, 4, [2, 2, 1, 0], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['a parroted example, then a refused frame on every reply', [parrot, miscounted, miscounted, miscounted, miscounted, miscounted], {}, 2, [2, 2], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['a parroted example, the change, and a held draft: the reminder was the extra call', [parrot, edits([[NEED, BAD]]), { text: 'never' }, { text: 'never' }], { verdicts: [FAILS] }, 2, [2, 2], { status: 'unchanged', reason: 'held' }],
+    ['a held draft whose repair parrots the example', [edits([[NEED, BAD]]), parrot, parrot, parrot, parrot, parrot], { verdicts: [FAILS] }, 2, undefined, { status: 'unchanged', reason: 'held' }],
+  ];
+
+  it.each(cases)('%s', async (_what, script, options, calls, rounds, outcome) => {
+    const { requests, result, db, appId } = await run(script, options);
+    expect(requests).toHaveLength(calls);
+    expect(requests.length).toBeLessThanOrEqual(TEXT_WORKSPACE.actCalls);
+    if (rounds !== undefined) expect(requests.map(roundsLeft)).toEqual(rounds);
+    expect(result).toMatchObject({ outcome });
+    // Every call inside its seat, each under a frame token of its own, and one version at most.
+    for (const request of requests) expect(ruler(request.system, request.messages)).toBeLessThanOrEqual(SEAT);
+    expect(new Set(requests.map(tokenOf)).size).toBe(requests.length);
+    expect(versions(db, appId).length).toBeLessThanOrEqual(2);
   });
 });
 

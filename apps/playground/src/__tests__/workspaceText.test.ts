@@ -19,12 +19,14 @@ import { WEBLLM_CONTEXT_WINDOW_TOKENS } from '../agent/webllm/model.js';
 import {
   TEXT_WORKSPACE,
   answerReadRequests,
+  holdsPage,
   isPromptExample,
   parseReadRequests,
   renderTextWorkspaceBlock,
   roundsLeftFor,
   shedHead,
   textWorkspaceRungs,
+  withoutReadRequests,
   type ReadRequests,
 } from '../agent/workspaceText.js';
 import { READ_REQUESTS_MAX, READ_REQUEST_FENCE, WORKSPACE_CAPS, fillWorkspacePrompt, readApp, searchApp } from '../agent/workspaceTools.js';
@@ -119,8 +121,9 @@ describe('parseReadRequests — the grammar the prompt teaches', () => {
 
 describe('isPromptExample — the prompt’s own example block, sent back, is not a request', () => {
   // The grammar stays the parser's: the example PARSES as three requests (the row above). Whether
-  // a parsed block is the example is asked separately, of the requests — so the builder can treat
-  // a parroted example as prose (it answers nothing, spends no round) without the parser knowing.
+  // a parsed block is the example is asked separately, of the requests — so the builder can leave
+  // a parroted example unanswered (it shows nothing, spends no round, and the model is told what
+  // the block was — slice 12 fix 2) without the parser knowing.
   const rendered = fillWorkspacePrompt('app-workspace-text', { appMap: 'script-1 · L7–L40', reads: '[app code · App · lines 4–6 of 7]\nfunction App() {}', roundsLeft: 1 });
   const example = new RegExp(`${FENCE}${READ_REQUEST_FENCE}\\n[\\s\\S]*?\\n${FENCE}`).exec(rendered)![0];
   const asked = example.split('\n').slice(1, -1);
@@ -166,6 +169,104 @@ describe('isPromptExample — the prompt’s own example block, sent back, is no
   it('only the FIRST block of a reply is its request, so only the first is compared: the example after a real request is not looked at', () => {
     expect(isPromptExample(parsed(`${block('read Header')}\n\n${example}`))).toBe(false);
     expect(isPromptExample(parsed(`${example}\n\n${block('read Header')}`))).toBe(true);
+  });
+});
+
+describe('withoutReadRequests — what a read block ASKS is set aside before a reply is asked whether it holds a change (slice 12 fix 2, ruling 2)', () => {
+  // A request names text of the app, and that text can look like a change: `search <!DOCTYPE html>`
+  // and `search </html>` are two requests, not a page. The builder asks "did this reply send code
+  // outside the frame?" of the reply WITHOUT them. C5: the block is untrusted model output — this
+  // only ever REMOVES lines from what is asked; it runs nothing and applies nothing.
+  it('the fence lines and every request between them go; the words around the block stay, in order', () => {
+    const reply = `Let me look.\n${block('search <!DOCTYPE html>', 'read 120-180', 'search </html>')}\nThen I will change it.`;
+    expect(withoutReadRequests(reply)).toBe('Let me look.\nThen I will change it.');
+    expect(withoutReadRequests(block('read App'))).toBe('');
+  });
+
+  it('a reply with no read block — prose, a plain fence, an html fence, an empty read block — is returned as it is', () => {
+    for (const reply of ['The file opens with <!DOCTYPE html> and closes with </html>.', `${FENCE}\nsearch </html>\n${FENCE}`, `${FENCE}html\n<!DOCTYPE html>\n</html>\n${FENCE}`, block(), `before\r\n${block('', '  ')}\r\nafter`]) {
+      expect(parseReadRequests(reply)).toBeUndefined();
+      expect(withoutReadRequests(reply)).toBe(reply);
+    }
+  });
+
+  it('requests past the third are requests too — counted, never read — and are set aside with the rest', () => {
+    const reply = block('search <!DOCTYPE html>', 'search <html>', 'search <body>', 'search </body>', 'search </html>');
+    expect(parseReadRequests(reply)?.dropped).toBe(2);
+    expect(withoutReadRequests(reply)).toBe('');
+  });
+
+  it('a line between the fences that is NO request is not the block’s to ask: it stays, so a change written inside the read fence is still there to be counted', () => {
+    const change = ['<<<<<<< SEARCH', 'const total = 1;', '=======', 'const total = 2;', '>>>>>>> REPLACE'];
+    expect(withoutReadRequests(block(...change))).toBe(change.join('\n'));
+    // Requests and other lines mixed: only the requests go.
+    expect(withoutReadRequests(block('read App', '<!DOCTYPE html>', 'search Save changes', '<html><body></body></html>'))).toBe('<!DOCTYPE html>\n<html><body></body></html>');
+    // A request longer than any name or label is refused by the parser — it asks for nothing, and stays.
+    const long = `search ${'n'.repeat(TEXT_WORKSPACE.requestChars + 1)}`;
+    expect(withoutReadRequests(block(long))).toBe(long);
+  });
+
+  it('only the FIRST block is the reply’s read block: a second one is text like any other', () => {
+    expect(withoutReadRequests(`${block('read a')}\n\n${block('search </html>')}`)).toBe(`\n${block('search </html>')}`);
+  });
+
+  it('what the parser forgives is found the same way: CRLF, the label in capitals, a longer fence, a block the reply never closed', () => {
+    expect(withoutReadRequests(`first\r\n${FENCE}${READ_REQUEST_FENCE.toUpperCase()}\r\nSEARCH </html>\r\n${FENCE}\r\nlast`)).toBe('first\nlast');
+    expect(withoutReadRequests(`first\n${FENCE}\`${READ_REQUEST_FENCE}\nsearch ${FENCE}js\nread App\n${FENCE}\`\nlast`)).toBe('first\nlast');
+    // Never closed: the block runs to the reply's end — its requests go, any other line stays.
+    expect(withoutReadRequests(`first\n${FENCE}${READ_REQUEST_FENCE}\nsearch <!DOCTYPE html>\nsearch </html>`)).toBe('first');
+    expect(withoutReadRequests(`first\n${FENCE}${READ_REQUEST_FENCE}\nread App\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE`)).toBe('first\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE');
+  });
+
+  it('what is set aside is exactly what the parser reads as a request: every line it refuses stays, word for word and in place', () => {
+    const asked = ['read App', 'open everything', 'search x', '- read App', 'read L40–L310', 'READ'];
+    const reply = `a\n${block(...asked)}\nb`;
+    expect(withoutReadRequests(reply)).toBe('a\nopen everything\n- read App\nREAD\nb');
+    // The two readings agree line by line: fenced again, what was kept holds nothing the parser would run.
+    const again = parseReadRequests(block(...withoutReadRequests(block(...asked)).split('\n')));
+    expect(again?.lines.map((line) => line.kind)).toEqual(['refused', 'refused', 'refused']);
+  });
+});
+
+describe('holdsPage — a page, or only the words that name one', () => {
+  // Asked of what stands BESIDE a read block (never of a reply without one, which is counted as
+  // it always was). It errs toward a page: whatever holds a doctype, the opening of ANY tag after
+  // it, and a `</html>` after that, is one — so no page a model sent is ever missed.
+  it('a doctype, markup and the closing tag is a page: on lines of its own, fenced, on one line after words, in any case', () => {
+    expect(holdsPage(appOf(3))).toBe(true);
+    expect(holdsPage(`Here is the app:\n\n${FENCE}html\n${appOf(1)}\n${FENCE}\nDone.`)).toBe(true);
+    expect(holdsPage('Here it is: <!doctype html><title>x</title><p>hi</p></html> — done.')).toBe(true);
+    expect(holdsPage('<!DOCTYPE   HTML>\n<HTML><BODY></BODY></HTML >')).toBe(true);
+  });
+
+  it('words that name its two ends hold no tag between them: not a page', () => {
+    expect(holdsPage('The file opens with <!DOCTYPE html> and closes with </html>; let me look.')).toBe(false);
+    expect(holdsPage('search <!DOCTYPE html>\nsearch </html>')).toBe(false);
+    expect(holdsPage('It starts with `<!doctype html>`.\n\nIt ends with `</html>`.')).toBe(false);
+  });
+
+  it('with no doctype, or no closing tag after it, there is no page: a snippet, a mention of one end, the two in the wrong order', () => {
+    expect(holdsPage('')).toBe(false);
+    expect(holdsPage('<div>a snippet</div>')).toBe(false);
+    expect(holdsPage('<html><body></body></html>')).toBe(false);
+    expect(holdsPage('<!DOCTYPE html>\n<html>\n<body>cut here')).toBe(false);
+    expect(holdsPage('It closes with </html> and opens with <!DOCTYPE html>.')).toBe(false);
+    expect(holdsPage('<p>before</p> … <!DOCTYPE html> then </html>')).toBe(false); // the tag stands before the doctype, not inside the page
+    expect(holdsPage('<!DOCTYPE html> then </html>, and after it a <p>')).toBe(false); // …or after its end
+  });
+
+  it('it errs toward a page: words that name a tag between the two ends are counted, and so is a mention after a real page', () => {
+    expect(holdsPage('It opens with <!DOCTYPE html>, then <html>, and closes with </html>.')).toBe(true);
+    expect(holdsPage(`${appOf(1)}\n\nThe page above opens with <!DOCTYPE html> and closes with </html>.`)).toBe(true);
+    expect(holdsPage(`The page below opens with <!DOCTYPE html> and closes with </html>:\n\n${appOf(1)}`)).toBe(true);
+  });
+
+  it('is one pass over the text: a megabyte that never closes costs nothing a reader would notice', () => {
+    const started = Date.now();
+    expect(holdsPage(`<!doctype${' '.repeat(1_000_000)}`)).toBe(false);
+    expect(holdsPage(`<!doctype html>${'</html '.repeat(150_000)}`)).toBe(false);
+    expect(holdsPage(`${'<!doctype html> '.repeat(60_000)}</html>`)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
 
