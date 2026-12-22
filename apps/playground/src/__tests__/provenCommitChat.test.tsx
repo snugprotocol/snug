@@ -39,6 +39,8 @@ const h = vi.hoisted(() => ({
   script: [] as unknown[],
   /** Every request a direct turn's brain was sent, in order. */
   requests: [] as unknown[],
+  /** The `message` of every `/invoke` the stubbed hub was sent, in order — what a subscription call is told. */
+  invoked: [] as string[],
 }));
 
 // The hook hands the sink the page's start-up check; these rows decide what it answers.
@@ -138,9 +140,10 @@ function stubHub(
   served: Readonly<Record<string, string>> = { 'art-a': HUB_A, 'art-b': HUB_B },
   reply = 'I updated the total.',
 ): void {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === '/invoke') {
+      h.invoked.push(String((JSON.parse(String(init?.body ?? '{}')) as { message?: unknown }).message));
       return sse([
         ...sent.map((id) => `event: artifact\ndata: {"artifactId":"${id}","displayName":"Ledger"}\n\n`),
         `event: done\ndata: ${JSON.stringify({ text: reply })}\n\n`,
@@ -176,6 +179,7 @@ beforeEach(async () => {
   h.verifyCalls = [];
   h.script = [];
   h.requests = [];
+  h.invoked = [];
   providerStore.set('mock');
   byokKeyPresenceStore.set({ anthropic: false, openai: false });
   endpointsNeedConfirmStore.set(false);
@@ -286,6 +290,22 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
     const reloaded = await reload('thr-hub-lost', app.appId);
     expect(lastAgent(reloaded).displayText).toBe('I updated the total.');
     expect(lastAgent(reloaded).notice).toEqual(notice);
+
+    // THE NEXT CALL IS TOLD. The hub keeps its own history and replays none of this file's, so the
+    // note rides in the next turn's wire context — after the app's code, before the person's words.
+    expect(h.invoked[0]).not.toContain('[Host note:');
+    stubHub([], {}, 'It shows 0.');
+    await turn(reloaded, 'thr-hub-lost', 'what does it show?');
+    const told = h.invoked[1]!;
+    expect(told.endsWith('\n\n---\n\nwhat does it show?')).toBe(true);
+    expect(told).toContain(
+      '\n\n### About your last reply in this conversation\n[Host note: the app was NOT changed by this reply — the turn failed before a new version was saved.]\n\n---\n\n',
+    );
+    expect(told.indexOf('### About your last reply')).toBeGreaterThan(told.indexOf('<p id="total">0</p>'));
+    // Said once: the reply after it carries no notice, so the call after that is told nothing.
+    await turn(reloaded, 'thr-hub-lost', 'thanks');
+    expect(h.invoked[2]).not.toContain('[Host note:');
+    expect(h.invoked[2]).not.toContain('About your last reply');
   });
 
   it('a FIRST build whose artifact could not be fetched: "no app was saved", shown and stored', async () => {
@@ -303,6 +323,13 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
     expect(metaToUpdateNotice(stored[0]!.meta)).toEqual(notice);
     const reloaded = await reload('thr-hub-first');
     expect(lastAgent(reloaded).notice).toEqual(notice);
+
+    // The next call — still no app, so no app context — is told all the same.
+    stubHub([], {}, 'Sorry — let me try again.');
+    await turn(reloaded, 'thr-hub-first', 'where is it?');
+    expect(h.invoked[1]).toBe(
+      '### About your last reply in this conversation\n[Host note: the app was NOT changed by this reply — the turn failed before a new version was saved.]\n\n---\n\nwhere is it?',
+    );
   });
 
   it('two artifacts, the LAST one lost: the version saved is the earlier write, and the turn says it stopped early', async () => {
@@ -331,6 +358,27 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
     expect(db.getAppHtml(app.appId)).toBe(HUB_B);
     expect(lastAgent(chat).notice).toBeUndefined();
     expect(metaToUpdateNotice(assistantRows('thr-hub-first-lost')[0]!.meta)).toBeUndefined();
+  });
+
+  it('a hub candidate the start-up check held is told to the next call the same way; a change that landed is not', async () => {
+    h.verdict = FAILS;
+    stubHub();
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-held-next', app.appId);
+    await turn(chat, 'thr-hub-held-next', 'show the total');
+    expect(lastAgent(chat).notice).toMatchObject({ kind: 'not-changed', reason: 'held' });
+
+    h.verdict = { verdict: 'boots', warnings: [] };
+    await turn(chat, 'thr-hub-held-next', 'try once more');
+    expect(h.invoked[1]).toContain(
+      '### About your last reply in this conversation\n[Host note: the app was NOT changed by this reply — the new version did not pass the host’s checks, so it was not installed.]',
+    );
+    // Nothing the app's own code reported at start-up is replayed to a model.
+    expect(h.invoked[1]).not.toContain('x is undefined');
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([2, 1]);
+
+    await turn(chat, 'thr-hub-held-next', 'thanks');
+    expect(h.invoked[2]).not.toContain('[Host note:');
   });
 
   it('a hub turn that sent no artifact attempted nothing: no notice, nothing stored about one', async () => {
