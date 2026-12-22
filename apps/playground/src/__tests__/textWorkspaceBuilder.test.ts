@@ -21,6 +21,7 @@ import { createAppTargetSink, type UpdateVerdict, type VerifyUpdate } from '../a
 import { createDirectBuilder, type ArtifactEvent, type BuildResult, type BuilderTurn } from '../agent/builder.js';
 import { frameEndLine, frameMarkers, type FrameToken } from '../agent/edits.js';
 import { webllmSeat, type HostBudget } from '../agent/promptBudget.js';
+import { createActAllowance, type ActAllowance } from '../agent/turnHarness.js';
 import { noticeForOutcome } from '../agent/turnOutcome.js';
 import { WEBLLM_BUILD_SUFFIX } from '../agent/webllm/appHtml.js';
 import { TEXT_WORKSPACE } from '../agent/workspaceText.js';
@@ -138,6 +139,8 @@ interface RunOptions {
   verdicts?: UpdateVerdict[];
   message?: string;
   history?: BuilderTurn['history'];
+  /** The act's allowance, when this turn is not the act's first (a surface that sends two turns for one user act). */
+  allowance?: ActAllowance;
 }
 
 async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise<Run> {
@@ -158,6 +161,7 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
     contextBlock: context.contextBlock!,
     app: context.app!,
     history: options.history ?? [{ role: 'user', content: 'earlier question HISTORYMARK' }, { role: 'assistant', content: 'earlier answer' }],
+    ...(options.allowance !== undefined ? { allowance: options.allowance } : {}),
   };
   const artifacts: ArtifactEvent[] = [];
   const activities: string[] = [];
@@ -341,6 +345,23 @@ describe('AC20 — at most four model calls per user act, the repair call includ
     expect(requests).toHaveLength(4);
     expect(db.getAppHtml(appId)).toBe(BIG);
     expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'held', attempted: true } });
+  });
+
+  it('the four are the ACT’s, counted in its one pool: a turn that arrives with three calls already drawn makes one, and with four drawn makes none', async () => {
+    const drawn = (segments: number): ActAllowance => {
+      const allowance = createActAllowance();
+      for (let i = 0; i < segments; i++) allowance.beginSegment();
+      return allowance;
+    };
+    const always: MockScriptEntry = () => asks('read step3');
+    const last = await run([always, always, always], { allowance: drawn(3) });
+    expect(last.requests).toHaveLength(1);
+    expect(roundsLeft(last.requests[0]!)).toBe(0); // the fourth call of the act: nothing could answer a request made in it
+    expect(last.result).toMatchObject({ outcome: { status: 'unchanged', attempted: true } });
+
+    const none = await run([always], { allowance: drawn(4) });
+    expect(none.requests).toHaveLength(0);
+    expect(none.result).toMatchObject({ ok: false, code: 'ACT_ALLOWANCE_SPENT', stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
   });
 
   it('the extra call is ONE for the act: spent on a refused frame, none is left for a held draft — three calls, not four', async () => {

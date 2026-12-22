@@ -166,6 +166,10 @@ describe('answerReadRequests — every answer is the read tool’s own text, ins
     const answered = answerReadRequests(wide, parseReadRequests(block('read 1-400'))!, { units: 1_500, unitsOf: bytes });
     expect(bytes(answered.answers[0]!)).toBeLessThanOrEqual(1_500);
     expect(answered.answers[0]).not.toMatch(/^Error: /);
+    // Where even the smallest window of such text weighs more than the room, nothing is shown — never an answer over its share.
+    const tight = answerReadRequests(wide, parseReadRequests(block('read 8-400'))!, { units: 650, unitsOf: bytes });
+    expect(tight.answers[0]).toMatch(/^Error: .*no room/);
+    expect(bytes(tight.answers[0]!)).toBeLessThanOrEqual(650);
   });
 
   it('with no room for even the smallest window the answer says so, and nothing of the file is shown', () => {
