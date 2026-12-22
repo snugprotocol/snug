@@ -16,7 +16,7 @@ import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type Dire
 import { APP_HTML_TOO_LARGE_CODE, renderAppContextBlock, renderAppWorkspaceBlock, type AppContextSource } from './appContext.js';
 import { buildAppMap, renderAppMap } from './appMap.js';
 import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
-import { appViewFor, contextBudgetFor, fitHistory, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
+import { appViewFor, contextBudgetFor, fitHistory, messagesChars, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
 import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } from './edits.js';
 import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
@@ -680,15 +680,19 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const canWorkspace = !toolFree && toolOverride === undefined;
       /** How one call shows the app; `undefined` when it cannot be shown at all (first call: a named refusal). */
       type Shown = { context: string | undefined; workspace: boolean };
-      const showApp = (when: 'first' | 'later' | 'repair', lastMessage: string): Shown | undefined => {
+      /** `replayed` and `lastMessage` are the call's own messages: the ones before its last, and its last. */
+      const showApp = (when: 'first' | 'later' | 'repair', lastMessage: string, replayed: readonly AdapterMessage[]): Shown | undefined => {
         if (tracked === undefined || app === undefined) return { context: contextBlock, workspace: false };
         const html = tracked.html();
         const view = appViewFor(html.length, wholeFileChars, canWorkspace);
         if (view === 'workspace') {
           // The map takes its share of the window — or, on a window that is KNOWN to be small,
-          // what is left once this request's fixed parts and one read window are set aside.
+          // what is left once EVERYTHING ELSE this request holds and one read window are set
+          // aside: the system layers, the tool definitions, the app's head, and every message of
+          // the call — the replayed ones too, which are up to a tenth of the window (the history
+          // share) and would otherwise take the request past it.
           const room = workspaceRoomChars(budget, {
-            fixedChars: system.length + toolDefsChars(workspaceTools()) + app.head.length + lastMessage.length,
+            fixedChars: system.length + toolDefsChars(workspaceTools()) + app.head.length + messagesChars(replayed) + lastMessage.length,
             windowChars: WORKSPACE_CAPS.minResultChars,
           });
           const mapText = renderAppMap(buildAppMap(html), room === undefined ? budget.mapChars : Math.min(budget.mapChars, room));
@@ -704,18 +708,19 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       };
 
       // ---- the turn's first call
-      const shown = showApp('first', message);
+      const shown = showApp('first', message, history);
       if (shown === undefined) {
         // NOTHING CAN BE SENT THAT IS NOT A CUT FILE (AC8): refused by name, before any model call.
         // Two ways here, and no other: a brain with no tools cannot read the file in parts; or the
-        // model's stated window has no room for the head, the map and one read window.
+        // model's stated window has no room for the head, the map and one read window beside the
+        // instructions and the conversation this call replays.
         const chars = tracked?.html().length ?? 0;
         draft?.discard();
         return {
           ok: false,
           code: APP_HTML_TOO_LARGE_CODE,
           message: canWorkspace
-            ? `this model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''} has no room for this app’s outline and one part of its code beside the builder’s own instructions — nothing was asked of the model and the app is unchanged. Choose a model with a larger context window`
+            ? `this model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''} has no room for this app’s outline and one part of its code beside the builder’s own instructions and this conversation — nothing was asked of the model and the app is unchanged. Choose a model with a larger context window`
             : `this app’s code is ${formatCount(chars)} characters — more than the ${formatCount(wholeFileChars)} this brain can be sent whole, and it is never sent cut — so nothing was asked of the model and the app is unchanged`,
           retryable: false,
           stopReason: 'not-run',
@@ -753,7 +758,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         const { miss, token: oldToken, form } = missed.retry;
         const retry = await callModel({
           // A call AFTER the first: its block is rebuilt from the draft once the act has changed it.
-          context: showApp('later', message)?.context ?? contextBlock,
+          context: showApp('later', message, history)?.context ?? contextBlock,
           history,
           seed: message,
           form,
@@ -773,15 +778,17 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       if (!toolFree && toolOverride === undefined && changeRequested === true && reply?.stop === 'end' && reply.result.ok && act.edits === 0 && !signal.aborted) {
         const note = fillWorkspacePrompt('builder-follow-up', { lastError: '' }).trim();
         const said = reply.result.text;
-        // The same view the first call had (nothing has been edited): the code whole, or its map.
-        const again = showApp('later', said !== '' ? note : `${message}\n\n${note}`);
+        // The follow-up's own messages: the note after the model's reply — or, when nothing was
+        // said, joined to the user's own message, so the roles still alternate.
+        const asked: Pick<ModelCall, 'history' | 'seed'> =
+          said !== ''
+            ? { history: [...history, { role: 'user', content: message }, { role: 'assistant', content: said }], seed: note }
+            : { history, seed: `${message}\n\n${note}` };
+        // The same view the first call had (nothing has been edited): the code whole, or its map —
+        // chosen from the draft, and with room for the messages THIS call replays.
+        const again = showApp('later', asked.seed, asked.history);
         if (again !== undefined) {
-          const followUp = await callModel(
-            said !== ''
-              ? { context: again.context, workspace: again.workspace, history: [...history, { role: 'user', content: message }, { role: 'assistant', content: said }], seed: note }
-              : // Nothing was said: joined to the user's own message, so the roles still alternate.
-                { context: again.context, workspace: again.workspace, history, seed: `${message}\n\n${note}` },
-          );
+          const followUp = await callModel({ context: again.context, workspace: again.workspace, ...asked });
           if (followUp.sent) await absorb(followUp);
         }
       }
@@ -836,7 +843,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           }).trim();
         // The draft WHOLE in the block where it fits the model's share; else its map, rebuilt from
         // the draft — the note carries none (`appMap: ''`), so the map is sent once.
-        const view = showApp('repair', note(true));
+        // (A repair replays no messages: the thread's history rides inside the note itself.)
+        const view = showApp('repair', note(true), []);
         if (view === undefined) break;
         let repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(true) });
         // Under a capped host the thread history is the one part the note can shed.

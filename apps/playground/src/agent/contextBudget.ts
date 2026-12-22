@@ -19,6 +19,11 @@
 //   none     a brain with no limits seam at all — the in-browser model, a host's own brain, the
 //            demo. The pre-task numbers; slice 12 budgets them from their own seats.
 //
+// A LIMIT IS STATED ONLY WHEN IT IS A FINITE NUMBER ABOVE ZERO (`stated`). A window or an output
+// cap that is NaN, zero, negative or infinite says nothing, whatever built the `TurnLimits` — the
+// adapters' seam, a test, or (slice 13) a number a person typed — so no share is ever computed
+// from one: the turn is budgeted as if that limit had not been given.
+//
 // Sizes are estimated at `charsPerToken` characters a token until a provider has counted a
 // request (`calibrateCharsPerToken`, from `usage.promptTokens`).
 //
@@ -98,6 +103,9 @@ export interface ContextBudget {
 
 const pct = (value: number, percent: number): number => Math.floor((value * percent) / 100);
 
+/** A limit as STATED: a finite number above zero. Anything else is no statement at all. */
+const stated = (tokens: number | undefined): number | undefined => (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? tokens : undefined);
+
 /** A usable ratio, or the table's estimate. */
 function ratioOf(charsPerToken: number | undefined): number {
   if (charsPerToken === undefined || !Number.isFinite(charsPerToken) || charsPerToken <= 0) return T.charsPerToken.value;
@@ -140,7 +148,9 @@ export function contextBudgetFor(turn: TurnLimits | undefined, options: { charsP
     };
   }
 
-  const { inputTokens: window, outputTokens } = turn.limits;
+  // Read through `stated`: a limit that is not a finite positive number is not a limit.
+  const window = stated(turn.limits.inputTokens);
+  const outputTokens = stated(turn.limits.outputTokens);
   const outputs = outputTokens !== undefined ? { outputTokens } : {};
   // A whole-file write must come back through the output cap, whatever the window.
   const rewriteChars = outputTokens !== undefined ? chars(pct(outputTokens, T.wholeFileOutputPct.value)) : Number.POSITIVE_INFINITY;
@@ -222,8 +232,19 @@ export function fitHistory<M extends { content: unknown }>(messages: readonly M[
 }
 
 /**
+ * What a list of messages costs a request, in characters — the ruler `fitHistory` trims by, so a
+ * history that fits a share never measures more than that share.
+ */
+export function messagesChars(messages: readonly { content: unknown }[]): number {
+  let chars = 0;
+  for (const message of messages) chars += sizeOf(message.content);
+  return chars;
+}
+
+/**
  * The characters a workspace request has left for the map once what it already holds
- * (`fixedChars`: system layers, tool definitions, the app's head, the message) and ONE read
+ * (`fixedChars`: the system layers, the tool definitions, the app's head, and EVERY message of
+ * the call — the ones replayed before the last, `messagesChars`, and the last) and ONE read
  * window (`windowChars`) are set aside. Negative means they do not fit. `undefined` when the
  * window is not KNOWN: a turn is never refused on an assumption (a keyed provider names an
  * overflow; a local server cannot be asked).
