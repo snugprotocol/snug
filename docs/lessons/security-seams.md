@@ -24,6 +24,9 @@ Part of the [lessons index](../lessons.md).
 - **Where an approval's signal is one number, refuse operations it cannot describe; absent local state is never consent.** `sqlite3_changes()` is 0 for DDL and sticky; trust needs a provenance-bearing caller (`trustedOrigin`). (2026-08-11)
 - **A "does X reference Y" check over template data matches the token (`{{...field...}}`), never a substring.** `hue-application-key` matched `application_key`. (2026-08-14)
 - **A preview of a bundle the user did not author gets a consent-gate transport (`CONSENT_REQUIRED`) until "run with AI", with the frame keyed on that flag.** RunView. (2026-09-04)
+
+### Untrusted model output
+
 - **When a reader of model output keeps failing review on new disguises, stop recognising and make the sender declare: a per-call token on every marker line and a count on the end line, any mismatch refused whole.** The tool-free reply reader failed five verifications on wrapped, embedded and cut markers before the counted frame (ADR-0082). (2026-12-21)
 
 ### Sandbox, IPC and frames (C2)
