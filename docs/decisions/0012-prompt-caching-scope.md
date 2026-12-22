@@ -1,6 +1,6 @@
 # 0012 — Prompt caching is a per-turn decision, scoped to builder/agent turns
 
-- **Status:** accepted
+- **Status:** accepted (amended by [0082](0082-proven-updates.md), 2026-12-22 — §2: a builder tool loop to Anthropic passes `cachePrefixChars`, so `system` goes as TWO cached blocks split where the stable layers end and the newest `tool_result` carries a third breakpoint; `cache: true` alone is byte-identical to before; other adapters ignore the field)
 - **Date:** 2026-08-05
 - **Task:** TASK-20260804-observability-caching
 

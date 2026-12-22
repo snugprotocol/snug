@@ -32,5 +32,6 @@ Part of the [code map](../code-map.md). One row per concept: what it is, where i
 - Telepath: sidecar surface v2 + the host live pump + doc ingestion → [protocol.md](protocol.md)
 - Open-url capability → [protocol.md](protocol.md)
 - Own writes and the own undo journal → [protocol.md](protocol.md)
+- A provider's error text is scrubbed before it can reach an app (`schedule/scrub.ts` `failureForApp`) → [adapters.md](adapters.md)
 - Host-kit seams across packages → [runner.md](runner.md)
 - Telepath linking & background sync → [whatsapp-sidecar.md](whatsapp-sidecar.md)

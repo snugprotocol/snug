@@ -25,6 +25,10 @@ Part of the [lessons index](../lessons.md).
 - **A "does X reference Y" check over template data matches the token (`{{...field...}}`), never a substring.** `hue-application-key` matched `application_key`. (2026-08-14)
 - **A preview of a bundle the user did not author gets a consent-gate transport (`CONSENT_REQUIRED`) until "run with AI", with the frame keyed on that flag.** RunView. (2026-09-04)
 
+### Untrusted model output
+
+- **When a reader of model output keeps failing review on new disguises, stop recognising and make the sender declare: a per-call token on every marker line and a count on the end line, any mismatch refused whole.** The tool-free reply reader failed five verifications on wrapped, embedded and cut markers before the counted frame (ADR-0082). (2026-12-21)
+
 ### Sandbox, IPC and frames (C2)
 
 - **Every new IPC command gets its own keyless srcdoc probe plus a positive twin; every "X cannot reach Y" check needs "the legitimate caller still can".** Capabilities are per window and the main window holds the iframes (`gate/ipc.ts`); an unregistered command passes any refusal check. Probe `download_and_install` with a nonexistent resource id. (2026-08-17, 2026-08-21)

@@ -22,6 +22,7 @@ Part of the [lessons index](../lessons.md).
 - **A fence that restates its data cannot test it: drive the value through the code that consumes it, with fixtures hostile to the mechanism.** `hue.pairing.secretPath` was compared to a retyped copy of itself. (2026-08-13)
 - **Repeat an operation kind in test matrices (write/write exposes what write/read hides); a guard comparing two values from the same function checks agreement, not correctness; neutralize the delimiter primitive, not one spelling.** (2026-08-11)
 - **Make test doubles for one-shot resources (streams, iterators, `FormData`) factories.** One mocked SSE `Response` served to two turns gave a silent empty second turn. (2026-08-04)
+- **A check's tests need the EMPTY case of whatever the check copies, and at least one end-to-end row with the check real, not mocked.** Every start-up-check row created a table first and every chat-level file mocked `rehearseUpdate`, so an app with no tables (a zero-byte export) was installed unchecked through every verification until a later slice measured it (ADR-0082). (2026-12-22)
 - **Derive a repair guard's expected set from the same source as its remedy; after fixing an always-on defect, check whether each new red was riding it.** `healMissingTables` expected the dropped `snug_auth_specs` and healed every open. (2026-08-22)
 
 ### Assert the right thing

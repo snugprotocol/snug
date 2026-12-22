@@ -7,7 +7,7 @@ Rules learned the hard way, one page per theme under [`lessons/`](lessons/). **A
 | [tests.md](lessons/tests.md) | writes or reviews tests, fixtures, mocks or assertions | mutation checks, seams and fakes, assertion targets, clocks, walking the product |
 | [green-runs.md](lessons/green-runs.md) | runs a gate, reads CI or local results, or measures a budget | exit codes, the turbo cache, Node and zsh traps, flakes, what a green proves |
 | [browsers.md](lessons/browsers.md) | changes UI, CSS, layout, or anything proven in a real browser or WebView | rendered-page proof, responsive layout, browser capabilities, boot and persistence |
-| [security-seams.md](lessons/security-seams.md) | touches credentials, scrubbing, iframes or IPC, consent gates, or wiring across packages | the C1 token boundary, C2 sandbox frames, seam identity and guards |
+| [security-seams.md](lessons/security-seams.md) | touches credentials, scrubbing, iframes or IPC, consent gates, wiring across packages, or a reader of model output | the C1 token boundary, untrusted model output, C2 sandbox frames, seam identity and guards |
 | [data-loss.md](lessons/data-loss.md) | changes how the user's file is opened, saved, encrypted, synced, imported or renamed, or adds a write gate, cap or refusal | never losing the user's copy, write gates and caps, honest fakes for them, gate hygiene |
 | [storage-config.md](lessons/storage-config.md) | changes persisted data, release or deploy scripts, CI gates, env config, or runs scripted edits | storage invariants, the signing pipeline, gates, tooling traps |
 | [diagnosis.md](lessons/diagnosis.md) | debugs a failure, a stream, a process lifecycle or a model's output | reproduce before theorising, failure classes, stream and prompt forensics |
