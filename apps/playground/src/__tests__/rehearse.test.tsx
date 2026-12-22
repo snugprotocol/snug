@@ -766,7 +766,7 @@ describe('slice 17 — an app with nothing stored is rehearsed against a fresh, 
   it('an empty throwaway that cannot be opened (the engine fails) is "could not run" too, and is closed — never a frame on a database that is not there', async () => {
     await renderHost();
     const close = vi.fn(async () => undefined);
-    const handle = vi.fn(async () => ({ ok: false as const, code: 'DB_INIT_FAILED', message: 'db engine failed to initialize', retryable: true }));
+    const handle = vi.fn(async (_namespace: string, _frame: DbRequestFrame) => ({ ok: false as const, code: 'DB_INIT_FAILED', message: 'db engine failed to initialize', retryable: true }));
     const dead = { handle, close } as unknown as SnugDbDriver;
 
     const verdict = await rehearseUpdate({ appId: bare, candidateHtml: CANDIDATE, baselineHtml: CURRENT }, deps({ newThrowaway: () => dead }));
@@ -779,7 +779,7 @@ describe('slice 17 — an app with nothing stored is rehearsed against a fresh, 
   });
 
   it('the empty throwaway is fresh, empty and ISOLATED: a table the candidate creates in its rehearsal is in neither the current version’s throwaway nor the app’s real database', async () => {
-    // Another app's data is in the file too; none of it is in a throwaway.
+    // (The file holds another app's data too — this file's `notes` app. None of it is in these throwaways.)
     await renderHost();
     const pending = rehearseUpdate({ appId: bare, candidateHtml: CANDIDATE, baselineHtml: CURRENT }, deps({ timing: ROOMY }));
 
