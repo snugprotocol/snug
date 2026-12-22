@@ -71,7 +71,14 @@ export async function installHostedFake(page: Page, options: HostedFakeOptions =
         if (section === null) throw new Error('templateFromPrompt: the useConnectedFetch section was not found in the lifted template — the template\'s structure moved');
         const doc = fence[1]!.replace(section[0], '');
         if (/useConnectedFetch/.test(doc)) throw new Error('templateFromPrompt: useConnectedFetch survived the strip');
-        return `Here is your app.\n\n\`\`\`html\n${doc}\`\`\``;
+        // The reply follows the frame the prompt gives, as a model does (ADR-0082 §6): every
+        // builder call to a brain without tools carries a "## Reply frame" with this call's
+        // token, and nothing outside that frame is read. A prompt with no frame is answered
+        // with the plain fence.
+        const frame = prompt.lastIndexOf('## Reply frame');
+        const token = frame < 0 ? null : /^END (\S+) \d+$/m.exec(prompt.slice(frame));
+        if (token === null) return `Here is your app.\n\n\`\`\`html\n${doc}\`\`\``;
+        return ['Here is your app.', '', `<<<<<<< DOCUMENT ${token[1]!}`, doc.trim(), `>>>>>>> DOCUMENT ${token[1]!}`, `END ${token[1]!} 1`].join('\n');
       };
       const sample = Object.assign(
         async (input: unknown, opts: Record<string, unknown> = {}) => {
