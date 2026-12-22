@@ -39,7 +39,8 @@ export const KIT_HARD_CAP_BYTES = 16 * 1024 * 1024;
  * Re-baselined ONCE, by the owner's answer of 2026-12-22 to raise the limit and cut nothing
  * (TASK-20261221-proven-updates, Q5.1, slice 16). By then the page had filled the first gate's
  * room (2,755,066 B when that task's first slices landed); what took it from there to this
- * measurement is the proven-update path, which the kit is the main surface for and now ships: the
+ * measurement is, but for about 11 KB of ADR-0083's model list, the proven-update path, which the
+ * kit is the main surface for and now ships: the
  * framed reply reader, the outcome contract, the app map and workspace tools, the turn harness, the
  * text workspace, and the rehearsal (the start-up check — out of the page between that task's
  * slices 5 and 16, which is the cut the owner declined). A page over this number is a question for

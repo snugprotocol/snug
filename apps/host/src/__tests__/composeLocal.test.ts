@@ -125,8 +125,8 @@ const stubFetch = (respond: (body: Record<string, unknown>) => Response | Promis
 };
 
 /**
- * The page's bearer for its runner — made up, and shaped as the real one is (the runner mints
- * 64 hex characters). It was the single letter `t` until TASK-20261221-proven-updates S20: the
+ * The page's bearer for its runner — made up: 32 hex characters, hex as the real one is (the
+ * runner mints 64). It was the single letter `t` until TASK-20261221-proven-updates S20: the
  * brain adapter now scrubs the bearer it sends out of every failure message (C1; R-129), and a
  * one-letter bearer struck every `t` from the runner's own sentence that the D4 row reads.
  */

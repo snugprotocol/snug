@@ -28,13 +28,13 @@ export const REQUEST_APP_CHANGE_MAX_CHARS = 1000;
 export type OnAppChangeRequest = (change: string) => boolean;
 
 export interface BuildRequestAppChangeToolOptions {
-  /** Absent ⇒ nothing is wired to take the request yet; the tool says so rather than pretend. */
+  /** Absent ⇒ the caller wired nothing to take the request; the tool says so rather than pretend. */
   onRequest?: OnAppChangeRequest;
 }
 
 const BAD_CHANGE = `Error: "change" must be what the user wants changed in the app — one or two plain sentences, at most ${REQUEST_APP_CHANGE_MAX_CHARS} characters.`;
 
-/** No hand-over is wired on this surface (today's state, until the hook passes a handler). */
+/** No hand-over is wired by this caller (the chat hook passes one; a caller that passes none gets this). */
 const NOT_WIRED =
   'Not handed over: this chat cannot pass a change to the app builder from here, so the app was not changed. Tell the user that in one sentence, and that they can ask for the change again in a new message that says what to change in the app.';
 

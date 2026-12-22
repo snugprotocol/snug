@@ -189,7 +189,8 @@ export type AdapterResult =
       text: string;
       toolCalls: ToolCall[];
       /**
-       * Why generation stopped. `max_tokens` means the OUTPUT CAP cut the reply off —
+       * Why generation stopped. `max_tokens` means a limit cut the reply off — the OUTPUT CAP,
+       * or on the Claude route the context window (`truncated.kind` tells the two apart) —
        * the text is incomplete through no fault of the model, so callers must never
        * treat it as model non-compliance (TASK-20260812: a truncated JSON reply was
        * indistinguishable from a non-JSON one and charged a parse-failure strike).

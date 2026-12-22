@@ -71,8 +71,9 @@ export interface LaneToolDeps {
   /** One change card per turn across own and cross-app (PR-5, D-PR5-11 (8)); `false` ⇒ not staged. */
   onAccessWriteProposal?: (card: AccessWriteCardState) => boolean;
   /**
-   * The hand-over of a change request to the feature lane (AC9) — absent until the hook wires it
-   * (slice 6); the tool then answers that nothing was handed over and the app was not changed.
+   * The hand-over of a change request to the feature lane (AC9), passed by the chat hook
+   * (`useBuilderChat.ts`). Absent — a caller that wires none — the tool answers that nothing was
+   * handed over and the app was not changed.
    */
   onAppChangeRequest?: OnAppChangeRequest;
 }

@@ -485,9 +485,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
   const toolFree = knowledge !== 'tool';
   // webllm builds run TOOL-FREE (web-llm 0.2.84 function calling is 8B-Hermes-only and
   // forbids custom system prompts — see webllmAdapter.ts): the file-creation layer is
-  // replaced by the fenced-HTML instruction, and the artifact is extracted from the
-  // reply text after the turn. Blast radius (no KB consult round trip, no
-  // schema_apply/app_doc_write) is documented in the task file.
+  // replaced by the tool-free build suffix, and the change is read from the reply's
+  // frame after the turn (a token-framed, counted reply — ADR-0082 §6). Blast radius
+  // (no KB consult round trip, no schema_apply/app_doc_write): ADR-0015 §4.
   //
   // TASK-20260906-tool-free-kb-inlining (ADR-0066): the suffix replaces the WRITE
   // mechanism, never the KNOWLEDGE consult — see `KnowledgeDelivery` in the knowledge
@@ -734,7 +734,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       /** The reply texts of the act's calls, in order — one message for the user (AC17). */
       const texts: string[] = [];
 
-      // ONE MODEL CALL of the act: a conversation run to its end by `runAgentTurn`. The first
+      // ONE MODEL CALL of the act: a conversation — or, through handoffs, several — run to its end
+      // by `runBuilderTurn`. The first
       // call, a follow-up and a repair round all go through here, so each is framed, budgeted
       // and observed the same way.
       interface ModelCall {
@@ -1122,8 +1123,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // The choice exists only where the builder can show the app both ways: its own tool set, an
       // app that existed before the turn, and the block's parts. A lane's turn, a turn that
       // creates the app and a block with no parts are sent as given. Two brains are not held to a
-      // share at all: a host's own brain is judged by the host's ruler (`fitHostTurn`, below) —
-      // slice 12 gives it its rungs — and the demo brain is a fixed script that reads nothing it
+      // share at all: a host's own brain is judged by the host's ruler (`fitHostTurn`, in `callModel` above,
+      // with the text workspace's rungs) — and the demo brain is a fixed script that reads nothing it
       // is sent, whose one answer to a change of an existing app is its sink's named refusal (AC10).
       // (A brain without tools is judged by its SEAT, per call, in `callModel`: whole where the
       // request fits it, else the app's map in text, else a named refusal — slice 12, AC20.)

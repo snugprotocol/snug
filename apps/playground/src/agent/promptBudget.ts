@@ -58,12 +58,12 @@ export const HOST_BUILDER_RESERVED_MIN_BYTES = 20_480;
  * schema and docs at their caps (10,000) and history shed by the ladder below (it drops
  * oldest-first before anything is refused, so its cap is soft) that leaves ≈ 10 KB for the
  * app's html + the message; with an empty context block, ≈ 20 KB. Schema and docs truncate
- * upstream with a marker. A host-side EDIT of an app above those sizes is refused BY NAME —
- * T4's budget-or-refuse working as designed (the refusal names the playground as the place
- * to edit) — and NO shipped starter (the smallest is ~30 KB) can be edited under the host
- * brain while the core rides whole on edit turns; that consequence is recorded in
- * ADR-0066 and next-steps as an open decision. Shrinking these caps buys a few KB of html;
- * the values are unchanged for now.
+ * upstream with a marker. A host-side EDIT of an app above those sizes no longer ends there:
+ * `fitHostTurn` tries the text workspace's rungs next — the app's map and read requests in
+ * place of its code (ADR-0082 §8, which closed the consequence ADR-0066 recorded: a
+ * starter-sized app can be edited under the host brain) — and refuses BY NAME only when the
+ * map and one part of the code cannot fit either. Shrinking these caps buys a few KB of
+ * html; the values are unchanged.
  */
 export const HOST_CONTEXT_CAPS: Record<keyof typeof CONTEXT_CAPS, number> = {
   html: Number.POSITIVE_INFINITY,

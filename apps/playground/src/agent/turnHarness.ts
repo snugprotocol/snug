@@ -20,8 +20,9 @@
 //   instructions, the tools, the map, one message — costs about 9,000 tokens whatever the window.
 //   Compared whole with a line that is a share of the window, it is over the line before any
 //   conversation exists on a window under about 24,000 tokens, and every round trip was then
-//   handed off with its tool result unread. So a segment that has made one round trip always
-//   makes a second, and after that ends at the line only once it has added the growth margin.
+//   handed off with its tool result unread. So a segment that has made one round trip makes a
+//   second unless that request would not fit the window (or a refusal's ceiling stops it), and
+//   after that ends at the line only once it has added the growth margin.
 //
 //   ONE ALLOWANCE PER USER ACT. Every segment of the act — the first call, a handoff, an overflow
 //   retry, a repair round, the follow-up, a lane's hand-over to the builder — draws from one pool
@@ -61,13 +62,15 @@ import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, fillWorkspacePrompt, readApp,
  * MEASURED before they were fixed (`turnHarnessLargeApp.test.ts`: a 300 KB app, a scripted model
  * that searches, reads and edits — three round trips a change; nothing reported usage, so sizes
  * are estimates at three characters a token):
- *   - 12 changes are 37 requests. On a window of 128K or more that is ONE segment, its largest
- *     request about 20,000 tokens and the act about 580,000 prompt tokens in all; on a 32K window
- *     (handoff line 14,745) it is 3 segments, 41 requests and about 500,000 tokens.
+ *   - 12 changes are 37 requests in ONE segment on every budget: on a window of 128K or more its
+ *     largest request is about 20,000 tokens and the act about 580,000 prompt tokens in all; on a
+ *     32K window (handoff line 14,745) about 18,000 and 510,000 (3 segments and 41 requests
+ *     before the growth margin of `contextBudget.ts`).
  *   - 40 changes are more than one act makes: the ROUND-TRIP pin binds first on every budget —
- *     21 changes land on a large window (19 on a 32K one, in 4 segments), the turn commits them
- *     and offers to continue (AC22). The act then stands at about 1,230,000 prompt tokens.
- * So six segments are never the binding pin for an act of honest work (four at most were drawn);
+ *     21 changes land (in one segment on a large window, two on a 32K one), the turn commits them
+ *     and offers to continue (AC22). The act then stands at about 1,230,000 prompt tokens
+ *     (910,000 on the 32K window).
+ * So six segments are never the binding pin for an act of honest work (two at most were drawn);
  * sixty-four round trips are about twenty changes; and the token ceiling is three times the
  * largest act measured — it binds only an act that carries a very large transcript on every
  * round (a 1M window filled to its 160,000-token handoff line passes it after some 25 requests).

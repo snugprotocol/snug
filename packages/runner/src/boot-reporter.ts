@@ -109,8 +109,8 @@ function scriptStringLiteral(value: string): string {
  *   Chromium, EVERY script's in WebKit (an opaque-origin frame matches no script). It is
  *   posted as the browser gives it and counted apart, so a flood cannot hide a real one.
  *
- * Written readably here and collapsed to ONE line below: error positions are fed back to
- * the model, so the reporter must not push the app's lines down. Every line therefore
+ * Written readably here and collapsed to ONE line below: an error's line is what the host cuts
+ * the model's failing window by, so the reporter must not push the app's lines down. Every line therefore
  * ends a statement or a block — no comment, no line that leans on a line break.
  */
 const NONCE_SLOT = '__SNUG_BOOT_NONCE__';
@@ -404,7 +404,8 @@ export type RehearsalUnverifiedCause = 'not-run' | 'timed-out' | 'not-loaded' | 
 /**
  * `boots`: the start-up is at least as good as the baseline's (or clean, with none given).
  * `fails`: it shows `reasons` the baseline does not. `unverified`: no judgement — commit.
- * `warnings` are for the model's ears in every case and never decide anything.
+ * `warnings` never decide anything. They are for the model's ears: the playground sends them
+ * with a held draft's report, and does not yet read them on a version it installed.
  */
 export type RehearsalVerdict =
   | { readonly verdict: 'boots'; readonly warnings: readonly RehearsalReason[] }
@@ -455,7 +456,7 @@ function reasons(findings: readonly Finding[]): RehearsalReason[] {
  * rejections and every other violation are warnings. A baseline that could not be judged
  * means commit: the answer is `unverified`, never `fails`.
  *
- * Reasons the baseline shares come back as warnings, so the model still hears them.
+ * Reasons the baseline shares come back as warnings, so a caller can still tell the model.
  */
 export function judgeRehearsal(candidate: RehearsalObservation, baseline?: RehearsalObservation): RehearsalVerdict {
   const own = assess(candidate);

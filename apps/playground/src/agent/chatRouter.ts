@@ -99,7 +99,8 @@ export interface RouteChatMessageInput {
  * AC1, plan review F3). Its scope was always "byok/local with a pinned app on a direct
  * turn": webllm and demo have no data lanes; the platform-pinned HOST brain builds
  * tool-free too and every classifier call is a viewer-billed `sample` call — so an
- * app-attached message under the host brain costs exactly one call, the build turn.
+ * app-attached message under the host brain costs no classifier call: only the build turn's
+ * own calls (at most four an act — `TEXT_WORKSPACE.actCalls` in `workspaceText.ts`).
  */
 export function classifierApplies(input: {
   brain: 'settings' | 'webllm' | 'demo' | 'host';

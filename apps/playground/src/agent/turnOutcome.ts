@@ -28,7 +28,8 @@ export const UNCHANGED_REASONS = ['no-change', 'incomplete-reply', 'cut-off', 'h
  *   incomplete-reply  a tool-free reply that was not a complete change, on a natural stop
  *   cut-off           the output limit (or the context window) cut the reply — said only then
  *   held              a new version was made and the host's checks did not install it (`hold`)
- *   refused           the turn was not sent at all (the app's code cannot ride whole — AC8)
+ *   refused           the turn, or its next call, was not sent: the app's code cannot ride whole
+ *                     (AC8), consent is needed, the act's allowance is spent, or no request fits
  *   failed            the provider failed, or the file refused the save, or (subscription mode)
  *                     what the hub built could not be fetched into the file
  *   stopped           the user stopped the turn

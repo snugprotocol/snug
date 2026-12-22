@@ -759,8 +759,8 @@ export default function RunView(): ReactElement {
    * that had no row (a stale link, or an app deleted elsewhere whose rail chat is still usable),
    * or a hand-in that installs it. Nothing is on screen to protect, so this is never an offer —
    * the same signals re-read the file, and what it now holds is mounted. A first build's install
-   * goes through no version fan-out (`agent/artifactSink.ts`), so the rail chat's turn settling is
-   * one more moment to re-read: the file is still what is followed, never the turn's reply.
+   * rings the version fan-out too (`agent/artifactSink.ts`); the rail chat's turn settling is kept
+   * as one more moment to re-read: the file is still what is followed, never the turn's reply.
    */
   const appMissing = htmlState.phase === 'missing' && !isUnownedId(id);
   useEffect(() => {

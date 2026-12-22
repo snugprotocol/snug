@@ -218,7 +218,7 @@ describe('the caution uses the budget’s own arithmetic (fix 2, ruling 2)', () 
     return room;
   };
 
-  it('over a grid of pairs, the caution shows exactly when the budget leaves under 9,000 tokens of input', () => {
+  it('over a grid of pairs, the caution shows exactly when the budget leaves under its working room (11,000 tokens) of input', () => {
     const windows = [1, 2, 4096, 8999, 9000, 9001, 12_000, 13_095, 13_096, 16_384, 17_997, 17_998, 17_999, 18_000, 18_001, 18_002, 24_576, 32_768, 65_536, 131_072, 1_000_000];
     let compared = 0;
     for (const w of windows) {

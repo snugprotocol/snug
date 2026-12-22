@@ -138,9 +138,11 @@ export function modelLimits(kind: ModelLimitsKind, model: string, known?: readon
 }
 
 /**
- * THE rule for a request's output cap, used by every adapter: its own ceiling, narrowed —
- * never raised — by the model's output limit when the caller's list states one, and by the
- * per-turn cap when the turn sets one (ADR-0018 D4).
+ * THE rule for a request's output cap, used by every adapter: `own`, narrowed — never raised
+ * — by the model's output limit when the caller's list states one, and by the per-turn cap
+ * when the turn sets one (ADR-0018 D4). `own` is whatever the adapter was built with: its
+ * default (128,000; 8,192 for the local brain), or the ceiling its builder passed — so an account-listed ceiling above
+ * 128,000, passed as the adapter's own, is asked in full.
  */
 export function outputCeiling(own: number, modelLimit?: number, perTurn?: number): number {
   let ceiling = own;
