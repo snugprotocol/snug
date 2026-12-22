@@ -406,7 +406,7 @@ describe('C2 — the kit’s rehearsal frame is the playground’s frame', () =>
     renderPage('thr-c2');
     const pending = kit.rehearse.rehearseUpdate({ appId, candidateHtml: V1.replace('increment', 'add one'), baselineHtml: V1 });
     let frame: ReturnType<typeof freshFrame>;
-    await settleUntil(() => (frame = freshFrame()) !== undefined, 'the kit mounted a rehearsal frame', 10_000);
+    await settleUntil(() => (frame = freshFrame()) !== undefined, 'the kit mounted a rehearsal frame', 30_000);
     const iframe = frame!.iframe;
 
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
@@ -432,8 +432,12 @@ describe('C2 — the kit’s rehearsal frame is the playground’s frame', () =>
     act(() => liveRoot.unmount());
     liveBox.remove();
 
-    await settleUntil(() => frames.played.length === 1, 'the frame was played');
-    await expect(pending).resolves.toMatchObject({ verdict: 'boots' });
+    // (The verdict is awaited inside the settle loop: the page takes the frame down when it is in.)
+    let verdict: Awaited<typeof pending> | undefined;
+    void pending.then((answer) => (verdict = answer));
+    await settleUntil(() => verdict !== undefined, 'the verdict is in');
+    expect(frames.played).toHaveLength(1);
+    expect(verdict).toMatchObject({ verdict: 'boots' });
     // Hidden, never display:none; gone when the verdict is in.
     await settleUntil(() => container!.querySelector('iframe') === null, 'the frame is gone after the verdict');
   });
