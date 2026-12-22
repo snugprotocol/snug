@@ -710,6 +710,17 @@ describe('a parroted example is answered with a reminder — not with silence, a
     expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'changed', version: 2, edits: 1 } });
   });
 
+  it('(e) …and a frame that reads whole but whose edit does not MATCH is told its miss, as it always was — the frame was complete and counted, so the block beside it is not looked at', async () => {
+    const parrotAndMiss: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [['  const next = value + 33333;', PUT]])}` });
+    const { requests, result, db, appId } = await run([parrotAndMiss, edits([[NEED, PUT]]), { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(lastError(requests[1]!)).toContain('Edit block 1 did not match');
+    expect(lastError(requests[1]!)).not.toContain(EXAMPLE_REMINDER);
+    expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'changed', version: 2 } });
+  });
+
   it('(f) on a QUESTION: a parroted example, the reminder, then a plain answer — nothing was attempted, so the answer stands with no notice', async () => {
     const { requests, result, db, appId } = await run([parrot, { text: 'It adds nine to the value.' }, { text: 'never' }], { message: 'what does step9 do?' });
     expect(requests).toHaveLength(2);
@@ -845,6 +856,9 @@ describe('the four-call pin holds on every path a read block, a parroted example
   const askAndMiscount: MockScriptEntry = (request) => ({ text: `${asks('read step9').text}\n\n${editText(request, [[NEED, PUT]], 2)}` });
   const parrot: MockScriptEntry = (request) => ({ text: `Let me look first.\n${exampleOf(request)}` });
   const parrotAndMiscount: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [[NEED, PUT]], 2)}` });
+  /** A read block beside a frame that reads whole — and applies (`NEED`), or misses (`MISSES`: a line that is in no file). */
+  const MISSES = '  const next = value + 33333;';
+  const askAnd = (find: string, more: Partial<MockTurn> = {}): MockScriptEntry => (request) => ({ text: `${asks('read step9').text}\n\n${editText(request, [[find, PUT]])}`, ...more });
   const six = (entry: MockScriptEntry): MockScriptEntry[] => [entry, entry, entry, entry, entry, entry];
   const cases: [string, MockScriptEntry[], RunOptions, number, number[] | undefined, Record<string, unknown>][] = [
     ['a model that always asks', six(always), {}, 4, [2, 1, 0, 0], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
@@ -862,6 +876,11 @@ describe('the four-call pin holds on every path a read block, a parroted example
     ['a parroted example, then a refused frame on every reply', [parrot, miscounted, miscounted, miscounted, miscounted, miscounted], {}, 2, [2, 2], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
     ['a parroted example, the change, and a held draft: the reminder was the extra call', [parrot, edits([[NEED, BAD]]), { text: 'never' }, { text: 'never' }], { verdicts: [FAILS] }, 2, [2, 2], { status: 'unchanged', reason: 'held' }],
     ['a held draft whose repair parrots the example', [edits([[NEED, BAD]]), parrot, parrot, parrot, parrot, parrot], { verdicts: [FAILS] }, 2, undefined, { status: 'unchanged', reason: 'held' }],
+    ['two rounds, then a read block beside a complete counted change: applied in the third call', [always, asks('read step7'), askAnd(NEED), { text: 'never' }], {}, 3, [2, 1, 0], { status: 'changed', version: 2 }],
+    ['a cut reply that holds a read block and a complete counted change', [askAnd(NEED, { stopReason: 'max_tokens' }), { text: 'never' }], {}, 1, [2], { status: 'unchanged', reason: 'cut-off', attempted: true }],
+    ['a cut reply that holds a read block and a miscounted frame', [(request) => ({ text: `${asks('read step9').text}\n\n${editText(request, [[NEED, PUT]], 2)}`, stopReason: 'max_tokens' }), { text: 'never' }], {}, 1, [2], { status: 'unchanged', reason: 'cut-off', attempted: true }],
+    ['a read block beside a complete frame whose edit misses, then the edit that lands', [askAnd(MISSES), edits([[NEED, PUT]]), { text: 'never' }], {}, 2, [2, 2], { status: 'changed', version: 2 }],
+    ['a parroted example beside a complete frame whose edit misses, then the edit that lands', [(request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [[MISSES, PUT]])}` }), edits([[NEED, PUT]]), { text: 'never' }], {}, 2, [2, 2], { status: 'changed', version: 2 }],
   ];
 
   it.each(cases)('%s', async (_what, script, options, calls, rounds, outcome) => {
