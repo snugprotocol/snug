@@ -798,6 +798,16 @@ describe('a read block’s own requests are never a change (slice 12 fix 2, ruli
     expect(noticeForOutcome(copied.result.outcome)).toBeUndefined();
   });
 
+  it('…and where such a request is made with NO round left: it is told there are none, answers — and that is still no attempt', async () => {
+    const words: MockTurn = { text: `The file opens with <!DOCTYPE html> and closes with </html>; let me look.\n${FENCE}${READ_REQUEST_FENCE}\nread step9\n${FENCE}` };
+    const { requests, result } = await run([asks('read step3'), asks('read step7'), words, ANSWER, { text: 'never' }], QUESTION);
+    expect(requests).toHaveLength(4);
+    expect(requests.map(roundsLeft)).toEqual([2, 1, 0, 0]);
+    expect(lastError(requests[3]!)).toMatch(/no rounds? .*left/i);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+  });
+
   // ── THE CONTROLS: what must STAY an attempt ────────────────────────────────────────────────
   it('control — a frame sent OUTSIDE such a block is still an attempt: the same two searches, and a frame that does not read whole beside them', async () => {
     const both: MockScriptEntry = (request) => ({ text: `${asks('search <!DOCTYPE html>', 'search </html>').text}\n\n${editText(request, [[NEED, PUT]], 2)}` });
@@ -843,6 +853,17 @@ describe('a read block’s own requests are never a change (slice 12 fix 2, ruli
     expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
     expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed' });
   });
+
+  it('control — a call that showed the app WHOLE never taught the grammar: a block labelled for reads is words there — not answered, not set aside, read and counted as it always was', async () => {
+    const small = appOf(3_000);
+    const { requests, result, activities } = await run([asks('search <!DOCTYPE html>', 'search <body>', 'search </html>'), { text: 'It is a page.' }, { text: 'never' }], { html: small, message: 'what is this?' });
+    expect(requests).toHaveLength(2);
+    expect(isTextWorkspace(requests[0]!)).toBe(false);
+    expect(activities).not.toContain('searching the app…');
+    expect(requests[1]!.system).not.toContain('<code_read>');
+    expect(lastError(requests[1]!)).toContain('The reply did not use this turn’s frame'); // counted, and retried, as before this fix
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+  });
 });
 
 describe('the four-call pin holds on every path a read block, a parroted example and the one extra call can take', () => {
@@ -872,6 +893,7 @@ describe('the four-call pin holds on every path a read block, a parroted example
     ['a cut reply that holds a read block', [{ ...asks('read step3'), stopReason: 'max_tokens' }, { text: 'never' }], {}, 1, [2], { status: 'unchanged', reason: 'cut-off', attempted: true }],
     ['a cut reply that holds the parroted example', [(request) => ({ text: `Let me look first.\n${exampleOf(request)}`, stopReason: 'max_tokens' }), { text: 'never' }], {}, 1, [2], { status: 'unchanged', reason: 'cut-off', attempted: true }],
     ['two rounds, then a parroted example on every reply', [always, asks('read step7'), parrot, parrot, parrot, parrot], {}, 4, [2, 1, 0, 0], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
+    ['a read round, a parroted example, then the change: the reminder keeps the round it follows', [always, parrot, edits([[NEED, PUT]]), { text: 'never' }], {}, 3, [2, 1, 1], { status: 'changed', version: 2 }],
     ['a parroted example, then a model that always asks', [parrot, always, always, always, always, always], {}, 4, [2, 2, 1, 0], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
     ['a parroted example, then a refused frame on every reply', [parrot, miscounted, miscounted, miscounted, miscounted, miscounted], {}, 2, [2, 2], { status: 'unchanged', reason: 'incomplete-reply', attempted: true }],
     ['a parroted example, the change, and a held draft: the reminder was the extra call', [parrot, edits([[NEED, BAD]]), { text: 'never' }, { text: 'never' }], { verdicts: [FAILS] }, 2, [2, 2], { status: 'unchanged', reason: 'held' }],
