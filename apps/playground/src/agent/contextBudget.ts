@@ -19,10 +19,12 @@
 //   none     a brain with no limits seam at all — the in-browser model, a host's own brain, the
 //            demo. The pre-task numbers; slice 12 budgets them from their own seats.
 //
-// A LIMIT IS STATED ONLY WHEN IT IS A FINITE NUMBER ABOVE ZERO (`stated`). A window or an output
-// cap that is NaN, zero, negative or infinite says nothing, whatever built the `TurnLimits` — the
-// adapters' seam, a test, or (slice 13) a number a person typed — so no share is ever computed
-// from one: the turn is budgeted as if that limit had not been given.
+// A LIMIT IS STATED ONLY WHEN IT IS A SAFE INTEGER ABOVE ZERO (`stated` — the adapters' own rule
+// for a token count). A window or an output cap that is NaN, zero, negative, infinite, a fraction,
+// or too large to be a count (from about 3.6e306 a percentage of it overflows) says nothing,
+// whatever built the `TurnLimits` — the adapters' seam, a test, or (slice 13) a number a person
+// typed — so no share is ever computed from one: the turn is budgeted as if that limit had not
+// been given.
 //
 // Sizes are estimated at `charsPerToken` characters a token until a provider has counted a
 // request (`calibrateCharsPerToken`, from `usage.promptTokens`).
@@ -103,8 +105,8 @@ export interface ContextBudget {
 
 const pct = (value: number, percent: number): number => Math.floor((value * percent) / 100);
 
-/** A limit as STATED: a finite number above zero. Anything else is no statement at all. */
-const stated = (tokens: number | undefined): number | undefined => (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? tokens : undefined);
+/** A limit as STATED: a whole number of tokens above zero — a safe integer. Anything else is no statement at all. */
+const stated = (tokens: number | undefined): number | undefined => (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined);
 
 /** A usable ratio, or the table's estimate. */
 function ratioOf(charsPerToken: number | undefined): number {
@@ -243,9 +245,11 @@ export function messagesChars(messages: readonly { content: unknown }[]): number
 
 /**
  * The characters a workspace request has left for the map once what it already holds
- * (`fixedChars`: the system layers, the tool definitions, the app's head, and EVERY message of
- * the call — the ones replayed before the last, `messagesChars`, and the last) and ONE read
- * window (`windowChars`) are set aside. Negative means they do not fit. `undefined` when the
+ * (`fixedChars`: the system layers, the tool definitions, the app's head, the workspace block's
+ * OWN words around the map — its heading, the size line, the instructions and the separator
+ * before the block — and EVERY message of the call: the ones replayed before the last,
+ * `messagesChars`, and the last) and ONE read window (`windowChars`) are set aside. A fresh
+ * conversation seeded with a note replays no message: its history is in the note, counted once. Negative means they do not fit. `undefined` when the
  * window is not KNOWN: a turn is never refused on an assumption (a keyed provider names an
  * overflow; a local server cannot be asked).
  */

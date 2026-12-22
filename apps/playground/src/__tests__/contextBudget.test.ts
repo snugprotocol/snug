@@ -343,3 +343,45 @@ describe('workspaceRoomChars — what is left for the map once one window is set
     expect(workspaceRoomChars(contextBudgetFor(undefined), { fixedChars: 1e9, windowChars: 600 })).toBeUndefined();
   });
 });
+
+// Slice 14 (Decisions, "Slices 13 and 14", item 4). `stated` admitted any finite number above
+// zero: from about 3.6e306 up `value * percent` overflows, and a window that large made every
+// share 0 (every existing-app turn refused) or Infinity. A limit is a whole number of tokens —
+// the adapters' own rule (`Number.isSafeInteger`) — so a number that is not one states nothing.
+describe('contextBudgetFor — a limit is a SAFE INTEGER above zero (slice 14)', () => {
+  const NOT_A_COUNT = [
+    ['1e306', 1e306],
+    ['3.6e306', 3.6e306],
+    ['the largest double', Number.MAX_VALUE],
+    ['2^53', 2 ** 53],
+    ['a fraction', 1.5],
+    ['a count and a half', 128_000.5],
+  ] as const;
+
+  it.each(NOT_A_COUNT)('a WINDOW of %s states nothing: the budget is the one with no window', (_name, bad) => {
+    expect(contextBudgetFor(known('openai', bad, 16_384))).toStrictEqual(contextBudgetFor(known('openai', undefined, 16_384)));
+    expect(contextBudgetFor(known('local', bad, 8_192))).toStrictEqual(contextBudgetFor(known('local', undefined, 8_192)));
+  });
+
+  it.each(NOT_A_COUNT)('an OUTPUT limit of %s states nothing: the budget is the one with no output cap', (_name, bad) => {
+    expect(contextBudgetFor(known('anthropic', 200_000, bad))).toStrictEqual(contextBudgetFor(known('anthropic', 200_000, undefined)));
+  });
+
+  it('both that large: no share is 0 and none is infinite — the turn is budgeted as if neither had been given', () => {
+    const budget = contextBudgetFor(known('openai', 1e308, 1e308));
+    expect(budget).toStrictEqual(contextBudgetFor(known('openai', undefined, undefined)));
+    for (const value of [budget.wholeFileChars, budget.historyChars, budget.toolResultChars, budget.mapChars, budget.handoffTokens!]) {
+      expect(Number.isFinite(value)).toBe(true);
+      expect(value).toBeGreaterThan(0);
+    }
+  });
+
+  it('the largest safe integer IS a statement, and every share of it is finite', () => {
+    const budget = contextBudgetFor(known('openai', Number.MAX_SAFE_INTEGER, 16_384));
+    expect(budget.window).toBe('known');
+    for (const value of [budget.inputTokens!, budget.wholeFileChars, budget.historyChars, budget.toolResultChars, budget.mapChars, budget.handoffTokens!]) {
+      expect(Number.isFinite(value)).toBe(true);
+      expect(value).toBeGreaterThan(0);
+    }
+  });
+});

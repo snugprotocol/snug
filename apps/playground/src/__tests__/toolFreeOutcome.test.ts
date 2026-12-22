@@ -14,6 +14,7 @@ import { createAppTargetSink, type ArtifactSink, type UpdateVerdict, type Verify
 import { buildAppTurnContext } from '../agent/appContext.js';
 import { createDirectBuilder, type ArtifactEvent, type BuildResult, type BuilderTurn } from '../agent/builder.js';
 import { frameEndLine, frameMarkers, type FrameToken } from '../agent/edits.js';
+import { noticeForOutcome } from '../agent/turnOutcome.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
 const h = vi.hoisted(() => ({ script: [] as unknown[], requests: [] as unknown[], minted: [] as { against: string; token: string }[] }));
@@ -211,6 +212,26 @@ describe('only a natural stop installs', () => {
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true, retryable: true } });
     if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
     expect(result.outcome.message).toMatch(/^your app was not changed — the reply was cut off by the output limit/);
+  });
+
+  // Slice 14, binding item 1 (Decisions, "Slices 11 and 14"): a reply cut part-way through an
+  // UNFRAMED page shows the reader nothing it can call a change, so the turn ended `cut-off`
+  // with `attempted: false` and no notice — while the model's own stored words claimed the
+  // change. A builder turn whose last reply a limit cut says the app was not changed unless a
+  // version landed, whatever the reader made of the text.
+  it('a reply cut part-way through an UNFRAMED page reads as a plain answer — and still ends with the not-changed notice', async () => {
+    const half: MockTurn = { text: 'I renamed the button. Here is the new page:\n```html\n' + V1.slice(0, 80), stopReason: 'max_tokens' };
+    const { result, db, appId, requests } = await run([half, { text: 'never' }]);
+    expect(requests).toHaveLength(1);
+    expect(versions(db, appId)).toEqual([1]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true, retryable: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed', reason: 'cut-off' });
+  });
+
+  it('…and so does a cut plain answer: a true notice under it is accepted', async () => {
+    const { result } = await run([{ text: 'It counts cli', stopReason: 'max_tokens' }]);
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'cut-off', attempted: true } });
+    expect(noticeForOutcome(result.outcome)?.kind).toBe('not-changed');
   });
 
   it('a first build cut by the output limit installs nothing', async () => {

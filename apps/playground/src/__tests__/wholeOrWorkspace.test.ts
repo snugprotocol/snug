@@ -764,4 +764,62 @@ describe('the map’s room counts every message the call replays, to the charact
     expect(over.requests).toHaveLength(1); // the first call had room; the follow-up had none and was not sent
     expect(over.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: true } });
   });
+
+  // Slice 14 (Decisions, "Slices 13 and 14", item 2). A repair round and a handoff open a FRESH
+  // conversation whose one message is a note that carries the thread's history in its text. The
+  // room check is told that message and NO replayed ones: counting the thread again (the
+  // verifier's unpinned mutation — a repair passing the history as replayed) would take the map's
+  // room on a declared window, and the round would not be sent. Pinned to the character.
+  const bumpEdit: MockTurn = { text: '', toolCalls: [{ name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: 'const next = value + 3;', newString: 'const next = value - 3;' }] } }] };
+  const FRESH = {
+    /** A draft the start-up check holds: request 2 is the repair round. */
+    repair: { script: [bumpEdit, { text: 'Renamed.' }, { text: 'Cannot fix.' }] as MockScriptEntry[], verdicts: [FAILS], at: 2 },
+    /** A reply the output cap cut after its edit ran: request 1 is the handoff. */
+    handoff: { script: [{ ...bumpEdit, truncated: {} }, { text: 'Done.' }] as MockScriptEntry[], verdicts: [BOOTS], at: 1 },
+  } as const;
+
+  /**
+   * A DECLARED window in which the fresh conversation's map has exactly the smallest map's room
+   * when the thread is `surplus` characters long. Measured on a fresh request that was sent, with
+   * a thread of 100 characters: everything it held but its map, less those 100.
+   */
+  async function freshWindow(kind: keyof typeof FRESH, spare: number): Promise<{ declared: TurnLimits; surplus: number; historyShare: number }> {
+    const roomy: TurnLimits = { kind: 'local', model: 'roomy', limits: { inputTokens: 24_000, outputTokens: 4_000, source: 'known' } };
+    const { script, verdicts, at } = FRESH[kind];
+    const probe = await run([...script], { html, history: thread(100), verdicts: [...verdicts], builder: { ...local, limits: () => roomy } });
+    const fresh = probe.requests[at]!;
+    isWorkspace(fresh);
+    expect(fresh.messages).toHaveLength(1);
+    const note = String(fresh.messages[0]!.content);
+    expect(note).toContain(`User: ${'q'.repeat(50)}\n\nAssistant: ${'a'.repeat(50)}`);
+    const fixedChars = fresh.system.length - mapOf(fresh).length + JSON.stringify(fresh.tools).length + note.length - 100;
+    const windowChars = WORKSPACE_CAPS.minResultChars;
+    const usableTokens = Math.ceil((fixedChars + windowChars + smallestMapChars + spare) / 3);
+    const declared: TurnLimits = { kind: 'local', model: 'declared', limits: { inputTokens: usableTokens + OUTPUT, outputTokens: OUTPUT, source: 'known' } };
+    const budget = contextBudgetFor(declared);
+    expect(budget.inputTokens).toBe(usableTokens);
+    const surplus = usableTokens * 3 - fixedChars - windowChars - smallestMapChars;
+    expect(surplus).toBeGreaterThanOrEqual(spare);
+    expect(surplus).toBeLessThanOrEqual(spare + 2);
+    return { declared, surplus, historyShare: budget.historyChars };
+  }
+
+  it.each(['repair', 'handoff'] as const)('a fresh conversation seeded with a note (%s) counts the thread ONCE — in the note — and replays nothing: with exactly the history that leaves the smallest map its room it is sent; one character more and it is not', async (kind) => {
+    const { declared, surplus, historyShare } = await freshWindow(kind, 1_000);
+    expect(surplus + 1).toBeLessThanOrEqual(historyShare); // the thread is replayed whole either way
+    const { script, verdicts, at } = FRESH[kind];
+    const builder = { ...local, limits: () => declared };
+
+    const fits = await run([...script], { html, history: thread(surplus), verdicts: [...verdicts], builder });
+    expect(fits.requests).toHaveLength(at + 1);
+    const fresh = fits.requests[at]!;
+    isWorkspace(fresh);
+    expect(fresh.messages).toHaveLength(1);
+    expect(String(fresh.messages[0]!.content)).toContain('q'.repeat(Math.floor(surplus / 2)));
+    expect(mapOf(fresh)).toHaveLength(smallestMapChars); // the room was exactly the smallest map
+
+    const over = await run([...script], { html, history: thread(surplus + 1), verdicts: [...verdicts], builder });
+    expect(over.requests).toHaveLength(at); // no room: the fresh conversation was not opened
+    expect(over.result.outcome).toMatchObject(kind === 'repair' ? { status: 'unchanged', reason: 'held' } : { status: 'changed', stoppedEarly: 'cut-off' });
+  });
 });
