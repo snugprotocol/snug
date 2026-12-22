@@ -13,6 +13,7 @@ import {
   contextBudgetFor,
   estimateTokens,
   fitHistory,
+  messagesChars,
   workspaceRoomChars,
   type TurnLimits,
 } from '../agent/contextBudget.js';
@@ -180,6 +181,72 @@ describe('contextBudgetFor — an unknown window raises nothing', () => {
   });
 });
 
+// Slice 11 fix 1, ruling 3. Slice 13 feeds this function numbers a person typed; before the fix
+// only the adapters' `tokenCeiling` stood between such a number and the shares (a `TurnLimits`
+// built any other way gave NaN or negative shares, and a turn refused for a window of "zero").
+describe('contextBudgetFor — a limit that is not a finite positive number is NOT STATED, whatever built the limits', () => {
+  const NOT_A_LIMIT = [
+    ['NaN', Number.NaN],
+    ['a negative', -5],
+    ['zero', 0],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['−Infinity', Number.NEGATIVE_INFINITY],
+  ] as const;
+
+  it.each(NOT_A_LIMIT)('a WINDOW of %s on a keyed provider: the pre-task numbers, exactly as with no window stated', (_name, bad) => {
+    const budget = contextBudgetFor(known('openai', bad, 16_384));
+    expect(budget).toStrictEqual(contextBudgetFor(known('openai', undefined, 16_384)));
+    expect(budget.window).toBe('assumed');
+    expect(budget.inputTokens).toBe(128_000);
+    expect(budget.wholeFileChars).toBe(36_864); // the stated output cap still binds a rewrite
+    expect(budget.historyChars).toBe(10_000);
+  });
+
+  it.each(NOT_A_LIMIT)('a WINDOW of %s on the local brain: the undeclared default — the map, a small window', (_name, bad) => {
+    const budget = contextBudgetFor(known('local', bad, 8_192));
+    expect(budget).toStrictEqual(contextBudgetFor(table('local', 'llama3.2')));
+    expect(budget.window).toBe('assumed');
+    expect(budget.wholeFileChars).toBe(0);
+    expect(budget.historyChars).toBe(7_371);
+  });
+
+  it.each(NOT_A_LIMIT)('an OUTPUT limit of %s beside a real window: no cap is stated — no reserve, and only the input share binds', (_name, bad) => {
+    const budget = contextBudgetFor(known('anthropic', 200_000, bad));
+    expect(budget).toStrictEqual(contextBudgetFor(known('anthropic', 200_000, undefined)));
+    expect(budget.window).toBe('known');
+    expect(budget.inputTokens).toBe(200_000);
+    expect('outputTokens' in budget).toBe(false);
+    expect(budget.wholeFileChars).toBe(150_000);
+  });
+
+  it.each(NOT_A_LIMIT)('an OUTPUT limit of %s with no window: the pre-task numbers and no stated cap', (_name, bad) => {
+    const budget = contextBudgetFor(known('anthropic', undefined, bad));
+    expect(budget).toStrictEqual(contextBudgetFor(known('anthropic', undefined, undefined)));
+    expect('outputTokens' in budget).toBe(false);
+    expect(budget.wholeFileChars).toBe(140_000);
+  });
+
+  it('for every pairing of a bad limit, a missing one and a real one, on every kind: each number in the budget is finite and not negative', () => {
+    const values = [undefined, ...NOT_A_LIMIT.map(([, value]) => value), 1, 2.5, 8_192, 200_000, Number.MAX_SAFE_INTEGER];
+    for (const kind of ['anthropic', 'openai', 'chatgpt', 'local'] as const) {
+      for (const window of values) {
+        for (const output of values) {
+          const budget = contextBudgetFor(known(kind, window, output));
+          for (const [name, value] of Object.entries(budget)) {
+            if (typeof value !== 'number') continue;
+            expect(Number.isFinite(value) && value >= 0, `${kind} window=${String(window)} output=${String(output)} → ${name}=${value}`).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('a real limit beside a bad one is still used: the window alone, or the output cap alone', () => {
+    expect(contextBudgetFor(known('local', 131_072, Number.NaN)).wholeFileChars).toBe(98_304); // a quarter of the whole window
+    expect(contextBudgetFor(known('openai', -1, 32_000)).wholeFileChars).toBe(72_000); // the output share, under the old 140,000
+  });
+});
+
 describe('chars per token — 3 until a provider has counted', () => {
   it('estimateTokens rounds up, so an estimate never under-counts', () => {
     expect(estimateTokens(0)).toBe(0);
@@ -250,6 +317,17 @@ describe('fitHistory — the newest turns that fit, whole, in order', () => {
     const structured = [{ role: 'user' as const, content: [{ type: 'text', text: 'x'.repeat(50) }] }];
     expect(fitHistory(structured, 60)).toEqual([]);
     expect(fitHistory(structured, 200)).toEqual(structured);
+  });
+
+  // Slice 11 fix 1, ruling 2: what the builder's room check sets aside for a call's messages.
+  it('messagesChars is the ruler fitHistory trims by: what a list of messages costs a request, so what fits a share never measures more than it', () => {
+    expect(messagesChars([])).toBe(0);
+    expect(messagesChars(turns)).toBe(1_000);
+    expect(messagesChars(fitHistory(turns, 999))).toBe(900);
+    expect(messagesChars(fitHistory(turns, 250))).toBe(200);
+    const structured = [{ role: 'user' as const, content: [{ type: 'text', text: 'x'.repeat(50) }] }];
+    expect(messagesChars(structured)).toBe(JSON.stringify(structured[0]!.content).length);
+    expect(messagesChars([...turns, ...structured])).toBe(1_000 + JSON.stringify(structured[0]!.content).length);
   });
 });
 

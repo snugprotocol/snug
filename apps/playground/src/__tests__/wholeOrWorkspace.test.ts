@@ -9,6 +9,12 @@
 //  - history replay follows the model's history share (raised from the fixed 10,000 characters);
 //  - a workspace turn reads and edits the DRAFT and commits ONE version;
 //  - a direct turn is refused by name only when the head, the map and one window cannot fit.
+//
+// Slice 11 fix 1 (the conductor's rulings after the first verification):
+//  - the choice is made per call from the DRAFT as it stands: a draft that grew past the share (or
+//    shrank under it) mid-turn changes how the NEXT call shows the app — never the pre-turn file's size;
+//  - the map's room on a known small window counts every message the call replays, to the character;
+//  - a limit that is not a number never reaches a share (the builder's half of `contextBudget.test.ts`).
 
 import type { AdapterRequest, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
@@ -18,10 +24,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_HTML_TOO_LARGE_CODE, buildAppTurnContext, renderAppContextBlock } from '../agent/appContext.js';
 import { createAppTargetSink, type UpdateVerdict, type VerifyUpdate } from '../agent/artifactSink.js';
 import { createDirectBuilder, type BuildResult, type BuilderTurn, type DirectBuilderOptions } from '../agent/builder.js';
-import { contextBudgetFor, type TurnLimits } from '../agent/contextBudget.js';
+import { buildAppMap, renderAppMap } from '../agent/appMap.js';
+import { contextBudgetFor, workspaceRoomChars, type TurnLimits } from '../agent/contextBudget.js';
 import { turnLimits } from '../agent/modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
-import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME } from '../agent/workspaceTools.js';
+import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt } from '../agent/workspaceTools.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
 const h = vi.hoisted(() => ({ script: [] as unknown[], requests: [] as unknown[] }));
@@ -92,6 +99,12 @@ interface RunOptions {
   verdicts?: UpdateVerdict[];
   toolFree?: boolean;
   changeRequested?: boolean;
+  /**
+   * Runs after the surface has gathered the turn's context and before the turn is sent — the
+   * window in which another surface (an update, the versions panel, a second thread) can move
+   * the file, so that the turn's draft opens on a file the context block never saw.
+   */
+  afterGather?: (db: UserDb, appId: string) => void;
 }
 
 async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise<Run> {
@@ -121,6 +134,7 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
     history: options.history ?? [{ role: 'user', content: 'earlier question' }, { role: 'assistant', content: 'earlier answer' }],
     ...(options.changeRequested === true ? { changeRequested: true } : {}),
   };
+  options.afterGather?.(db, appId);
   const result = await builder.send(turn, {}, new AbortController().signal);
   return { db, appId, result, requests: h.requests as AdapterRequest[], turn };
 }
@@ -378,6 +392,154 @@ describe('a workspace turn: the map, bounded reads, small edits on the draft, ON
   });
 });
 
+// Slice 11 fix 1, ruling 1. The first verification found the code right and this promise unpinned:
+// with `appViewFor(app.html.length, …)` — the size of the file the surface gathered BEFORE the turn
+// — in place of the draft's, every test passed, and an app that grew past the share mid-turn would
+// have been sent whole on its repair round, with the whole-file write offered again. Each test of
+// this block fails under that mutation.
+describe('the choice is made per call from the DRAFT as it stands — never from the file the turn began with (AC13)', () => {
+  const builder = { provider: 'openai', model: 'gpt-4o' } as const; // whole-file share: 36,864 characters (the output limit binds)
+  const DRAFT_HEADING = '### Current app code (this turn’s draft — not installed yet)';
+  /** What the workspace block says of the text its map was drawn from. */
+  const sizeLine = (chars: string): string => `${chars} characters. It is not shown whole; its map is below.`;
+  /** The file moves under the turn: installed after the surface's gather, before the draft is opened. */
+  const movesTo = (html: string) => (db: UserDb, appId: string): void => void db.saveAppVersion(appId, html, 'an update from elsewhere');
+
+  it('a draft that GREW past the share: the first call was whole; its REPAIR round is a workspace call — the draft’s map, read / search / edit, no whole-file write, none of the draft’s text', async () => {
+    expect(contextBudgetFor(turnLimits('openai', 'gpt-4o')).wholeFileChars).toBe(36_864);
+    const before = appOfChars(30_000);
+    const grown = appOfChars(50_000);
+    const script: MockTurn[] = [
+      { text: '', toolCalls: [{ name: ARTIFACT_WRITE_TOOL_NAME, input: { content: grown } }] },
+      { text: 'done' },
+      { text: 'cannot' },
+    ];
+    const { requests, result, db, appId } = await run(script, { html: before, builder, verdicts: [FAILS] });
+    expect(requests).toHaveLength(3);
+
+    // The first call: the file fits, so it is today's request — and it STAYS that request to the
+    // end of its conversation, though the draft outgrew the share inside it (one call, one view).
+    isWhole(requests[0]!);
+    expect(requests[0]!.system).toContain('### Current app code (v1)');
+    expect(requests[1]!.system).toBe(requests[0]!.system);
+    expect(JSON.stringify(requests[1]!.tools)).toBe(JSON.stringify(requests[0]!.tools));
+    expect(toolResults(requests[1]!)[0]).toContain("to this turn's draft");
+
+    // The repair round is a fresh call and chooses again — from the 50,000 characters of the draft.
+    const repair = requests[2]!;
+    isWorkspace(repair);
+    expect(repair.system).toContain(DRAFT_HEADING);
+    expect(repair.system).toContain(sizeLine('50,000'));
+    expect(repair.system.length).toBeLessThan(grown.length); // the request is smaller than the draft it is about
+    expect(repair.messages).toHaveLength(1);
+
+    // Held: nothing was installed.
+    expect(db.getAppHtml(appId)).toBe(before);
+    expect(versions(db, appId)).toEqual([1]);
+    expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'held' } });
+  });
+
+  it('…and each repair round chooses again: a second round, after the first cut the draft back under the share, is sent the draft WHOLE', async () => {
+    const before = appOfChars(30_000);
+    // What the turn is after — a renamed button — and 20,000 characters it should not have added.
+    const renamed = before.replace('<button id="inc">increment</button>', '<button id="inc">add one</button>');
+    const lead = '\n// BULK ';
+    const bulk = `${lead}${'b'.repeat(20_000 - lead.length)}`;
+    const grown = `${renamed.slice(0, -TAIL.length)}${bulk}${TAIL}`;
+    expect(grown).toHaveLength(renamed.length + 20_000);
+    const script: MockTurn[] = [
+      { text: '', toolCalls: [{ name: ARTIFACT_WRITE_TOOL_NAME, input: { content: grown } }] },
+      { text: 'done' },
+      // repair round 1 (a workspace call): one small edit removes the bulk
+      { text: '', toolCalls: [{ name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: bulk, newString: '' }] } }] },
+      { text: 'trimmed' },
+      // repair round 2
+      { text: 'cannot' },
+    ];
+    const { requests, turn } = await run(script, { html: before, builder, verdicts: [FAILS] });
+    expect(requests).toHaveLength(5);
+    isWhole(requests[0]!);
+    isWorkspace(requests[2]!);
+    expect(requests[2]!.system).toContain(sizeLine('49,998'));
+    expect(requests[3]!.system).toBe(requests[2]!.system); // one call, one view
+    const second = requests[4]!;
+    isWhole(second);
+    expect(second.system).toBe(`${BASE_SYSTEM}${SEPARATOR}${renderAppContextBlock(turn.app!, renamed, { draft: true })}`);
+    expect(second.messages).toHaveLength(1);
+  });
+
+  it('a draft that SHRANK under the share: the first call worked through the map; its repair round is sent the draft whole, with the whole-file write', async () => {
+    const small = appOfChars(30_000);
+    const lead = '\n// BULK ';
+    const bulk = `${lead}${'b'.repeat(20_000 - lead.length)}`;
+    const big = `${small.slice(0, -TAIL.length)}${bulk}${TAIL}`;
+    expect(big).toHaveLength(50_000);
+    const script: MockTurn[] = [
+      { text: '', toolCalls: [{ name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: bulk, newString: '' }] } }] },
+      { text: 'Trimmed it.' },
+      { text: 'cannot' },
+    ];
+    const { requests, turn, result } = await run(script, { html: big, builder, verdicts: [FAILS] });
+    expect(requests).toHaveLength(3);
+    isWorkspace(requests[0]!);
+    expect(requests[0]!.system).toContain(sizeLine('50,000'));
+    expect(requests[1]!.system).toBe(requests[0]!.system);
+
+    const repair = requests[2]!;
+    isWhole(repair);
+    // The gathered file was `big`; what rides whole is the 30,000-character draft, under the draft's heading.
+    expect(turn.app!.html).toBe(big);
+    expect(repair.system).toBe(`${BASE_SYSTEM}${SEPARATOR}${renderAppContextBlock(turn.app!, small, { draft: true })}`);
+    expect(repair.system).not.toContain('BULK');
+    expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'held' } });
+  });
+
+  // THE FOLLOW-UP runs only when the act has edited nothing, so its draft is the draft the turn
+  // opened. That draft is still not the file the surface gathered when the file moved in between
+  // — and it is the draft the model's edits would land on, so it is the draft that is measured.
+  it('the FIRST call reads the draft, not the surface’s gather: a file that moved past the share before the draft opened is worked on through the map', async () => {
+    const { requests, turn } = await run([{ text: 'ok' }], { html: appOfChars(30_000), builder, afterGather: movesTo(appOfChars(50_000)) });
+    expect(turn.app!.html).toHaveLength(30_000); // what the surface gathered, and built the whole block from
+    expect(requests).toHaveLength(1);
+    isWorkspace(requests[0]!);
+    expect(requests[0]!.system).toContain(sizeLine('50,000'));
+  });
+
+  it('the FOLLOW-UP of a classified change request chooses from the draft too: it is a workspace call of the draft’s 50,000 characters, not the whole 30,000 the surface gathered', async () => {
+    const { requests } = await run([{ text: 'Sure.' }, { text: 'Nothing to change.' }], {
+      html: appOfChars(30_000),
+      builder,
+      changeRequested: true,
+      afterGather: movesTo(appOfChars(50_000)),
+    });
+    expect(requests).toHaveLength(2);
+    const followUp = requests[1]!;
+    // The follow-up, alone: this assertion does not lean on the first call's.
+    isWorkspace(followUp);
+    expect(followUp.system).toContain(sizeLine('50,000'));
+    expect(followUp.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+    expect(followUp.messages[3]).toEqual({ role: 'assistant', content: 'Sure.' });
+  });
+
+  // A BRAIN WITH NO TOOLS has no later call that chooses: it cannot work through a map
+  // (`canWorkspace` is false), so every call after its first is sent the draft whole whatever the
+  // draft's size — the mutation above cannot change one. Its ONE choice is the first call's — whole,
+  // or refused by name — and that one is the draft's as well.
+  it('a brain with no tools: its one choice, on the first call, is made from the draft — a file that moved one character past the share is refused by name, with the draft’s size', async () => {
+    const webllm = { mode: 'webllm', provider: 'mock' } as const;
+    const { requests, result, db, appId } = await run([{ text: 'never' }], {
+      html: appOfChars(140_000),
+      builder: webllm,
+      toolFree: true,
+      afterGather: movesTo(appOfChars(140_001)),
+    });
+    expect(requests).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
+    expect(result.ok === false && result.message).toMatch(/140,001 characters/);
+    expect(versions(db, appId)).toEqual([2, 1]); // the update from elsewhere, and nothing of this turn's
+  });
+});
+
 describe('history replay follows the model’s history share (AC19)', () => {
   const thread = (count: number): NonNullable<BuilderTurn['history']> =>
     Array.from({ length: count }, (_, i) => ({ role: i % 2 === 0 ? ('user' as const) : ('assistant' as const), content: `${String(i).padStart(3, '0')}:${'h'.repeat(996)}` }));
@@ -458,5 +620,117 @@ describe('a direct turn is refused by name only when nothing can be sent that is
     expect(over.result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
     expect(over.result.ok === false && over.result.message).toMatch(/140,001 characters/);
     expect(versions(over.db, over.appId)).toEqual([1]);
+  });
+
+  // Slice 11 fix 1, ruling 3 — through the builder. Before it, a declared window that was not a
+  // number gave shares that were not numbers, and every turn on an existing app was refused.
+  it('a declared limit that is not a number is not a limit: the local brain is budgeted as undeclared — sent the map, never refused', async () => {
+    const typed: TurnLimits = { kind: 'local', model: 'typed', limits: { inputTokens: Number.NaN, outputTokens: -1, source: 'known' } };
+    const { requests, result } = await run([{ text: 'ok' }], { builder: { mode: 'local', provider: 'mock', limits: () => typed } });
+    expect(requests).toHaveLength(1);
+    expect(toolNames(requests[0]!)).toEqual(expect.arrayContaining([ARTIFACT_EDIT_TOOL_NAME, APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME]));
+    expect(requests[0]!.system).toContain('<app_map>');
+    expect(result.ok).toBe(true);
+
+    const zero: TurnLimits = { kind: 'openai', model: 'typed', limits: { inputTokens: 0, outputTokens: Number.POSITIVE_INFINITY, source: 'known' } };
+    const keyed = await run([{ text: 'ok' }], { html: appOfChars(140_000), builder: { provider: 'openai', limits: () => zero } });
+    expect(keyed.requests).toHaveLength(1);
+    isWhole(keyed.requests[0]!); // the pre-task line, 140,000 — not a window of nothing
+  });
+});
+
+// Slice 11 fix 1, ruling 2. The room check set aside the system text, the tool definitions, the
+// app's head, one read window and the call's last message — and not the messages replayed before
+// it, so on a KNOWN small window a workspace request could pass the window by the history share.
+describe('the map’s room counts every message the call replays, to the character (AC13)', () => {
+  const html = appOfChars(60_000);
+  const local = { mode: 'local', provider: 'mock' } as const;
+  const OUTPUT = 1_000;
+  const map = buildAppMap(html);
+  /** The smallest room in which this app's map renders at all: one character less and nothing can be sent. */
+  const smallestMapChars = ((): number => {
+    for (let chars = 1; ; chars++) if (renderAppMap(map, chars) !== '') return chars;
+  })();
+  const mapOf = (request: AdapterRequest): string => /<app_map>\n([\s\S]*?)\n<\/app_map>/.exec(request.system)![1]!;
+  /** A thread of exactly `chars` characters in two turns. */
+  const thread = (chars: number): NonNullable<BuilderTurn['history']> => [
+    { role: 'user', content: 'q'.repeat(Math.floor(chars / 2)) },
+    { role: 'assistant', content: 'a'.repeat(chars - Math.floor(chars / 2)) },
+  ];
+
+  /**
+   * A DECLARED window in which, with nothing replayed, the map's room is the smallest map plus
+   * `spare` characters (to the token: up to two characters more). Answers the window and that
+   * exact surplus — the number of replayed characters at which the room is exactly the smallest map.
+   */
+  async function declaredWindow(spare: number): Promise<{ declared: TurnLimits; surplus: number; historyShare: number }> {
+    // What a workspace request of this app holds besides its map and its messages, measured on one that was sent.
+    const roomy: TurnLimits = { kind: 'local', model: 'roomy', limits: { inputTokens: 24_000, outputTokens: 4_000, source: 'known' } };
+    const probe = await run([{ text: 'ok' }], { html, history: [], builder: { ...local, limits: () => roomy } });
+    isWorkspace(probe.requests[0]!);
+    const fixedChars = BASE_SYSTEM.length + JSON.stringify(probe.requests[0]!.tools).length + probe.turn.app!.head.length + probe.turn.message.length;
+    const windowChars = WORKSPACE_CAPS.minResultChars;
+    const usableTokens = Math.ceil((fixedChars + windowChars + smallestMapChars + spare) / 3);
+    const declared: TurnLimits = { kind: 'local', model: 'declared', limits: { inputTokens: usableTokens + OUTPUT, outputTokens: OUTPUT, source: 'known' } };
+    const budget = contextBudgetFor(declared);
+    expect(budget.window).toBe('known');
+    expect(budget.inputTokens).toBe(usableTokens);
+    const surplus = workspaceRoomChars(budget, { fixedChars, windowChars })! - smallestMapChars;
+    expect(surplus).toBeGreaterThanOrEqual(spare);
+    expect(surplus).toBeLessThanOrEqual(spare + 2);
+    expect(budget.mapChars).toBeGreaterThan(smallestMapChars); // the map's own share is not what binds here
+    return { declared, surplus, historyShare: budget.historyChars };
+  }
+
+  it('the FIRST call: with exactly as much history as leaves the smallest map its room the turn is sent; one character more and it is refused by name', async () => {
+    const { declared, surplus, historyShare } = await declaredWindow(1_000);
+    // Both threads are inside the history share, so each is replayed whole: the share is not what decides.
+    expect(surplus + 1).toBeLessThanOrEqual(historyShare);
+    const builder = { ...local, limits: () => declared };
+
+    const at = await run([{ text: 'ok' }], { html, history: thread(surplus), builder });
+    expect(at.requests).toHaveLength(1);
+    isWorkspace(at.requests[0]!);
+    expect(at.requests[0]!.messages).toHaveLength(3);
+    // The room was exactly the smallest map: that is the map that was sent.
+    expect(mapOf(at.requests[0]!)).toBe(renderAppMap(map, smallestMapChars));
+    expect(mapOf(at.requests[0]!)).toHaveLength(smallestMapChars);
+
+    const under = await run([{ text: 'ok' }], { html, history: thread(surplus - 1), builder });
+    expect(under.requests).toHaveLength(1);
+
+    const over = await run([{ text: 'never' }], { html, history: thread(surplus + 1), builder });
+    expect(over.requests).toHaveLength(0);
+    expect(over.result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
+    expect(over.result.ok === false && over.result.message).toMatch(/context window/);
+    expect(versions(over.db, over.appId)).toEqual([1]);
+  });
+
+  it('with no history the same window has room to spare: what is replayed is what took it', async () => {
+    const { declared } = await declaredWindow(1_000);
+    const { requests } = await run([{ text: 'ok' }], { html, history: [], builder: { ...local, limits: () => declared } });
+    expect(requests).toHaveLength(1);
+    expect(mapOf(requests[0]!).length).toBeGreaterThan(smallestMapChars);
+  });
+
+  it('a LATER call counts its own messages: the follow-up replays the request and the model’s reply as well, and is not sent once they take the map’s room', async () => {
+    const note = fillWorkspacePrompt('builder-follow-up', { lastError: '' }).trim();
+    const { declared, surplus } = await declaredWindow(note.length + 500);
+    const builder = { ...local, limits: () => declared };
+    // The follow-up's last message is the note; before it ride the user's request (counted in the
+    // first call as its last message) and the model's reply. With no thread history, the reply may
+    // be `surplus − note` characters long, and not one more.
+    const reply = surplus - note.length;
+    expect(reply).toBeGreaterThanOrEqual(500);
+
+    const at = await run([{ text: 's'.repeat(reply) }, { text: 'Nothing to change.' }], { html, history: [], builder, changeRequested: true });
+    expect(at.requests).toHaveLength(2);
+    isWorkspace(at.requests[1]!);
+    expect(at.requests[1]!.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(mapOf(at.requests[1]!)).toHaveLength(smallestMapChars);
+
+    const over = await run([{ text: 's'.repeat(reply + 1) }, { text: 'never asked' }], { html, history: [], builder, changeRequested: true });
+    expect(over.requests).toHaveLength(1); // the first call had room; the follow-up had none and was not sent
+    expect(over.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: true } });
   });
 });
