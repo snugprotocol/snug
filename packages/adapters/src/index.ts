@@ -122,3 +122,15 @@ export {
 } from './anthropic-capabilities.js';
 
 export { ANTHROPIC_ERROR_CODES, ANTHROPIC_ERROR_SENTENCES, type AnthropicErrorCode } from './errors.js';
+
+// The Chat Completions route's named results (TASK-20261221-proven-updates S20): a 401 and a 403
+// from OpenAI or from any other OpenAI-compatible endpoint, each with its one fixed sentence and
+// no provider text. `echoesKey` is the package's key-fragment rule for a caller that holds a key
+// and a text — the seam that answers an app asks it of every failure it is about to hand over.
+export {
+  CHAT_COMPLETIONS_ERROR_CODES,
+  CHAT_COMPLETIONS_ERROR_SENTENCES,
+  type ChatCompletionsErrorCode,
+} from './errors.js';
+
+export { KEY_FRAGMENT_MIN, echoesKey } from './key-scrub.js';
