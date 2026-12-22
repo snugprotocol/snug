@@ -144,7 +144,7 @@ export const test = base.extend<{ brain: ScriptedBrain; watch: Watch }>({
       };
       await use(watch);
 
-      // ---- a test that failed — or is EXPECTED to (a row kept for a product defect) — leaves its
+      // ---- a test that failed — or is EXPECTED to (a row kept for a product defect; none today) — leaves its
       // evidence: the conversation as the app sent it, what the chat said, the frames, the screen.
       // (`SNUG_E2E_EVIDENCE=1` writes it for every test — to look at what a passing row showed.)
       if (process.env.SNUG_E2E_EVIDENCE === '1' || testInfo.status !== 'passed' || testInfo.expectedStatus !== 'passed' || brain.exhausted > 0 || brain.other.length > 0) {
@@ -163,6 +163,7 @@ export const test = base.extend<{ brain: ScriptedBrain; watch: Watch }>({
       expect(frames.filter((frame) => frame.sandbox !== 'allow-scripts'), 'C2: every app frame — running or rehearsed — is sandbox="allow-scripts" exactly').toEqual([]);
       expect(await watch.sandboxWrites(), 'C2: no frame’s sandbox attribute is written after it is inserted').toEqual([]);
       expect(brain.exhausted, 'every builder request was answered by a scripted step').toBe(0);
+      expect(brain.remaining, 'every scripted step was used — a turn that made FEWER model calls than its script expected is a failure too').toBe(0);
       expect(brain.strays, 'the app asks its local endpoint for chat completions and nothing else').toEqual([]);
       expect(brain.other.map((request) => request.system.slice(0, 80)), 'no model request of an unexpected kind').toEqual([]);
       expect(brain.requests.every((request) => request.placeholderAuth), 'C1: the only credential on the wire is the local adapter’s placeholder — no key').toBe(true);

@@ -21,7 +21,8 @@
 //     while a turn runs is observed on a real condition, never a sleep.
 //
 // A script that runs out is not papered over: the request is answered with a plain sentence that
-// says so, and `exhausted` counts it — every spec asserts it is zero.
+// says so, and `exhausted` counts it — the harness asserts it is zero after every row, and that
+// no scripted step was left unused (`remaining`).
 //
 // C1: there is no key here. The adapter sends its placeholder (`Bearer local`); the header is
 // recorded only as present/absent and its value is never stored.

@@ -2,8 +2,8 @@
 //
 // THE PROMISE UNDER TEST, in the owner's words: "any user should be able to update/change their
 // app which might be already in running state", and a large app is changed "with llm turns
-// efficiently … just like Claude code does". Sixteen slices built that from unit-tested pieces;
-// this file drives the WHOLE path in a real browser, the way a person does: Settings → "local
+// efficiently", the way a coding agent works on a large file. That was built from unit-tested
+// pieces; this file drives the WHOLE path in a real browser, the way a person does: Settings → "local
 // model" → an endpoint typed into its field → an app installed from a file → a message typed into
 // the chat beside the running app. What is asserted is what the browser shows — the running
 // frame's own rendered content, the Versions list, the notice under the reply — and what the app
@@ -331,8 +331,13 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     const checked = (await rehearsals(watch)).map((frame) => frame.heading);
     expect(checked).toContain('Notes two');
     expect(checked).toContain('Notes one');
-    // Its data is as it was: one table, one row — the rehearsals ran against copies.
+    // Its data is as it was: one table, one row. (This candidate throws before it makes any
+    // database call, so the row cannot tell a copy from the live database: that the rehearsal's
+    // database is a throwaway is pinned in the unit suite, `src/__tests__/rehearse.test.tsx`.)
     expect(await tablesInFile(page)).toBe('notes');
+    // The reload below clears the page's record of its frames: the C2 standing check is asked
+    // here as well, while this row's two rehearsal frames are still on record.
+    expect((await watch.frames()).filter((frame) => frame.sandbox !== 'allow-scripts')).toEqual([]);
 
     // What is stored says the same: after a reload the app is the old one, with its row, and the notice stands.
     await page.reload();
@@ -586,8 +591,9 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     expect(note).toContain('cut off by the output limit after its 1 call, which all ran');
     expect(note.split('and then I will')).toHaveLength(2);
     expect(/<your_plan>\n([\s\S]*?)\n<\/your_plan>/.exec(note)?.[1]).toContain('and then I will');
-    // The edit that ran is named as made, from the tool's own input.
-    expect(note).toContain('Tally two');
+    // The edit that ran is named as made, from the tool's own input — in the note's ledger, not
+    // only in the request it quotes.
+    expect(/<changes_made>\n([\s\S]*?)\n<\/changes_made>/.exec(note)?.[1]).toContain('Tally two');
   });
 
   test('AC18: a tool call the output cap cut in half is never applied — the model is told, and a turn that then changes nothing says the app was not changed', async ({ page, brain }) => {
@@ -871,7 +877,7 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     await say(page, 'make the banner read Atlas two');
     await turnOver(page);
 
-    // ONE request reached the model's server, and it was the one refused.
+    // ONE builder request reached the model's server, and it was the one refused.
     expect(brain.builder).toHaveLength(1);
     const [refused] = brain.builder;
     expect(refused!.answered).toBe('error');
@@ -919,7 +925,7 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     expect(peeked.length).toBeLessThanOrEqual(budget.toolResultChars);
   });
 
-  test('AC12, Settings tells the truth about a window that cannot work — declared 16,384 / 8,192: the caution names the room, why, and the smallest window that works; and the turn is refused by name before any model call', async ({ page, brain }) => {
+  test('AC12, Settings tells the truth about a window that cannot work — declared 16,384 / 8,192: the caution names the room, why, and the smallest window that works; and the turn is refused by name before any builder request', async ({ page, brain }) => {
     test.setTimeout(90_000);
     await chooseLocalBrain(page, brain, { window: 16_384, output: 8_192 });
     const room = BUDGET_TABLE.workingRoomTokens.value.toLocaleString('en-US');
