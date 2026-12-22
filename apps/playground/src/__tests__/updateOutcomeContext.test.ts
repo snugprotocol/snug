@@ -207,7 +207,7 @@ describe('the next turn’s history says a reply’s change did not land', () =>
   // Subscription mode replays none of this history — the hub keeps its own, which never saw the
   // note — so the context also names the note on the thread's NEWEST stored reply, for the caller
   // to put where that transport does carry text (slice 6 fix 1, ruling 1).
-  it('`lastReplyNote` is the note on the NEWEST stored message, when that is a reply carrying one — and only then', async () => {
+  it('`lastReplyNote` is the note on the NEWEST stored reply, when it carries one — and only then', async () => {
     const app = db.installApp({ displayName: 'Ledger', html: V1 });
     db.upsertThread('thr-last', { appId: app.appId });
     expect((await buildAppTurnContext(db, app.appId, 'thr-last')).lastReplyNote).toBeUndefined(); // an empty thread
@@ -223,9 +223,10 @@ describe('the next turn’s history says a reply’s change did not land', () =>
     expect((await buildAppTurnContext(db, app.appId, 'thr-last', { history: 0 })).lastReplyNote).toBe(told.lastReplyNote);
     expect((await buildAppTurnContext(db, app.appId, 'thr-last', { html: 10 })).lastReplyNote).toBe(told.lastReplyNote); // beside an AC8 refusal too
 
-    // A later turn that stored only the person's message (it failed): the newest row is not that reply any more.
+    // A later turn that stored only the person's message — it failed, perhaps before it ever reached
+    // the hub — leaves that reply the newest one this file knows of: the hub has still not been told.
     db.appendChatMessage('thr-last', 'user', 'try again');
-    expect((await buildAppTurnContext(db, app.appId, 'thr-last')).lastReplyNote).toBeUndefined();
+    expect((await buildAppTurnContext(db, app.appId, 'thr-last')).lastReplyNote).toBe(told.lastReplyNote);
     // A newer reply without a notice: nothing to say about it.
     db.appendChatMessage('thr-last', 'assistant', 'Done.');
     expect((await buildAppTurnContext(db, app.appId, 'thr-last')).lastReplyNote).toBeUndefined();

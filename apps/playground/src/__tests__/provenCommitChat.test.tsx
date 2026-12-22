@@ -131,20 +131,23 @@ function sse(blocks: string[]): Response {
 }
 
 /**
- * The hub: `/invoke` streams an artifact event per id in `sent`, then a reply; `/artifacts/:id`
- * serves the html of each id in `served` and answers 404 for any other — an artifact the hub's
- * cache no longer holds. The default is two artifacts, both served.
+ * The hub: `/invoke` streams a start and an end `step` per tool name in `calls` (its model's tool
+ * calls, as the hub reports them), an artifact event per id in `sent`, then a reply;
+ * `/artifacts/:id` serves the html of each id in `served` and answers 404 for any other — an
+ * artifact the hub's cache no longer holds. The default is two artifacts, both served.
  */
 function stubHub(
   sent: readonly string[] = ['art-a', 'art-b'],
   served: Readonly<Record<string, string>> = { 'art-a': HUB_A, 'art-b': HUB_B },
   reply = 'I updated the total.',
+  calls: readonly string[] = [],
 ): void {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === '/invoke') {
       h.invoked.push(String((JSON.parse(String(init?.body ?? '{}')) as { message?: unknown }).message));
       return sse([
+        ...calls.flatMap((tool) => ['start', 'end'].map((phase) => `event: step\ndata: ${JSON.stringify({ tool, phase })}\n\n`)),
         ...sent.map((id) => `event: artifact\ndata: {"artifactId":"${id}","displayName":"Ledger"}\n\n`),
         `event: done\ndata: ${JSON.stringify({ text: reply })}\n\n`,
       ]);
@@ -379,6 +382,52 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
 
     await turn(chat, 'thr-hub-held-next', 'thanks');
     expect(h.invoked[2]).not.toContain('[Host note:');
+  });
+
+  // A file call can fail ON the hub (an empty body, a file its store refuses): no artifact follows,
+  // but the hub reports the call as a step — and a call the act made is an attempt, whatever came of it.
+  it('a file call that failed on the hub — a step, and no artifact — under a reply that claims the change: the notice, shown and stored', async () => {
+    stubHub([], {}, 'I updated the total.', ['artifact_write']);
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-call-failed', app.appId);
+
+    await turn(chat, 'thr-hub-call-failed', 'show the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
+    const notice = { kind: 'not-changed', reason: 'no-change', message: 'your app was not changed — no change was produced', retryable: true };
+    expect(lastAgent(chat).notice).toEqual(notice);
+    expect(lastAgent(chat).error).toBeUndefined();
+    expect(metaToUpdateNotice(assistantRows('thr-hub-call-failed')[0]!.meta)).toEqual(notice);
+  });
+
+  it('…and on a first build: "no app was saved"', async () => {
+    stubHub([], {}, 'I built your ledger.', ['artifact_write']);
+    const chat = renderChat('thr-hub-call-failed-first');
+
+    await turn(chat, 'thr-hub-call-failed-first', 'build me a ledger');
+
+    expect(db.listApps()).toEqual([]);
+    const notice = { kind: 'not-changed', reason: 'no-change', message: 'no app was saved — no change was produced', retryable: true };
+    expect(lastAgent(chat).notice).toEqual(notice);
+    expect(metaToUpdateNotice(assistantRows('thr-hub-call-failed-first')[0]!.meta)).toEqual(notice);
+  });
+
+  it('a hub tool call that is not a file call is no attempt: a knowledge-base consult earns no notice', async () => {
+    stubHub([], {}, 'It shows a total.', ['app_builder_search', 'schema_apply']);
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-consult', app.appId);
+    await turn(chat, 'thr-hub-consult', 'what does it show?');
+    expect(lastAgent(chat).notice).toBeUndefined();
+    expect(metaToUpdateNotice(assistantRows('thr-hub-consult')[0]!.meta)).toBeUndefined();
+  });
+
+  it('a hub file call that landed is counted once, not twice: one step, one artifact, one version, no notice', async () => {
+    stubHub(['art-a'], { 'art-a': HUB_A }, 'I updated the total.', ['artifact_write']);
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-once', app.appId);
+    await turn(chat, 'thr-hub-once', 'show the total');
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([2, 1]);
+    expect(lastAgent(chat).notice).toBeUndefined();
   });
 
   it('a hub turn that sent no artifact attempted nothing: no notice, nothing stored about one', async () => {

@@ -12,7 +12,7 @@
 // with no file call at all is not a failure (ruling 3); the checking label ends with the check
 // (ruling 4).
 
-import type { AdapterRequest, AdapterResult, AgentAdapter, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
+import type { AdapterRequest, AdapterResult, AgentAdapter, AgentTool, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 import { ARTIFACT_EDIT_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
 import { ERROR_CODES } from '@snugprotocol/protocol';
@@ -91,6 +91,8 @@ interface RunOptions {
   wrapSink?: (sink: ArtifactSink) => ArtifactSink;
   /** The F15 confirm guard: endpoint settings from an imported file are not yet confirmed. */
   needsConfirm?: boolean;
+  /** A lane's own tool set, replacing the builder's (the turn then holds no file tool and opens no draft). */
+  laneTools?: AgentTool[];
 }
 
 /** What the surface is told when a label's step has ended. */
@@ -132,6 +134,7 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
     ...(context.app !== undefined ? { app: context.app } : {}),
     history: [{ role: 'user', content: 'earlier question' }, { role: 'assistant', content: 'earlier answer' }],
     ...(options.changeRequested === true ? { changeRequested: true } : {}),
+    ...(options.laneTools !== undefined ? { tools: options.laneTools } : {}),
   };
   const artifacts: ArtifactEvent[] = [];
   const result = await builder.send(
@@ -332,6 +335,25 @@ describe('an attempt is what the turn TRIED, not what landed (ruling 1 after the
     const { result } = await run([{ text: 'It counts cli', stopReason: 'max_tokens' }]);
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: false } });
     expect(noticeForOutcome(result.outcome)).toBeUndefined();
+  });
+
+  it('a lane turn that calls a file tool it was never given: an attempt — and the sentence is about the app that is there', async () => {
+    const lookup: AgentTool = { def: { name: 'data_query', description: 'read the app’s data', inputSchema: { type: 'object' } }, run: () => 'rows: 3' };
+    const { result, requests, verify, db, appId } = await run([editCall('increment', 'add one'), { text: 'I renamed the button.' }], { laneTools: [lookup] });
+    // The lane held its one tool and nothing that writes; the call was answered as unknown and changed nothing.
+    expect(requests[0]!.tools?.map((tool) => tool.name)).toEqual(['data_query']);
+    expect(verify).not.toHaveBeenCalled();
+    expect(versions(db, appId)).toEqual([1]);
+    expect(db.getAppHtml(appId)).toBe(V1);
+    expect(result).toMatchObject({ ok: true, text: 'I renamed the button.', outcome: { status: 'unchanged', reason: 'no-change', attempted: true } });
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('your app was not changed — no change was produced');
+  });
+
+  it('a lane turn that only used its own tools attempted nothing', async () => {
+    const lookup: AgentTool = { def: { name: 'data_query', description: 'read the app’s data', inputSchema: { type: 'object' } }, run: () => 'rows: 3' };
+    const { result } = await run([{ text: '', toolCalls: [{ name: 'data_query', input: {} }] }, { text: 'Three rows.' }], { laneTools: [lookup] });
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
   });
 
   it('a classified change request whose only file call failed gets its ONE follow-up, and then the notice', async () => {
