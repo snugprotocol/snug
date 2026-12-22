@@ -78,12 +78,12 @@ async function readAll(read: (input: Input) => Promise<string>, first: Input, br
 }
 
 /** Follow the structured reader to the end of a request — the text workspace's path (slice 12). */
-function follow(html: string, request: ReadRequest, maxChars: number): string {
+function follow(html: string, request: ReadRequest, maxChars: number, map = buildAppMap(html)): string {
   let out = '';
   let last: number | undefined;
   let current: ReadRequest | undefined = request;
   for (let guard = 0; current !== undefined && guard < 100_000; guard++) {
-    const window = readWindow(html, current, { maxChars });
+    const window = readWindow(html, current, { maxChars, map });
     if (!window.ok) throw new Error(window.message);
     // Between two windows lies only the line break the reader leaves out.
     if (last !== undefined) out += html.slice(last, window.from);
@@ -286,8 +286,8 @@ describe('every range the map names is readable (AC16)', () => {
         range.startChar !== undefined
           ? { startLine: range.startLine, startChar: range.startChar, ...(range.endChar !== undefined ? { endChar: range.endChar } : {}) }
           : { startLine: range.startLine, endLine: range.endLine };
-      expect(follow(html, byNumbers, 1_200), range.name).toBe(expected);
-      const byName = readWindow(html, { name: range.name }, { maxChars: 1_200 });
+      expect(follow(html, byNumbers, 1_200, map), range.name).toBe(expected);
+      const byName = readWindow(html, { name: range.name }, { maxChars: 1_200, map });
       expect(byName.ok && byName.startLine, range.name).toBe(range.startLine);
       expect(byName.ok && html.slice(byName.from, byName.to), range.name).toBe(expected.slice(0, byName.ok ? byName.to - byName.from : 0));
     }
@@ -643,7 +643,10 @@ describe('NEGATIVE (AC15): the workspace reads one app’s code and nothing else
     const { read, search } = tools(BABEL_APP);
     for (const probe of ['snug_connections', 'snug_apps', 'api_key', '__proto__', 'constructor', '../other', 'data-1']) {
       expect(await read({ name: probe }), probe).toMatch(/^Error: no section or declaration named/);
-      expect(await search({ pattern: probe }), probe).toContain('· 0 matches]');
+      // A search for it answers from this app's code alone: a match only where the file itself holds the text.
+      const result = await search({ pattern: probe, contextLines: 0 });
+      expect(result.includes('· 0 matches]'), probe).toBe(!BABEL_APP.includes(probe));
+      for (const line of parts(result).body.split('\n').filter((text) => text !== '' && !text.startsWith('— line'))) expect(BABEL_APP.split('\n'), probe).toContain(line);
     }
   });
 
@@ -719,7 +722,7 @@ describe('fillWorkspacePrompt — the prompts’ placeholders and the harness’
     expect(slotsIn('app-workspace-text')).toEqual(['appMap', 'maxRequests', 'readFence']);
     const filled = fillWorkspacePrompt('app-workspace-text', { appMap: 'MAP-TEXT' });
     expect(filled).toContain('```' + READ_REQUEST_FENCE + '\n');
-    expect(filled).toContain(`at most ${READ_REQUESTS_MAX} `);
+    expect(filled.replace(/\s+/g, ' ')).toContain(`at most ${READ_REQUESTS_MAX} requests, one per line`);
     expect(READ_REQUESTS_MAX).toBe(3);
     expect(filled).not.toMatch(/\{\{\w+\}\}/);
   });

@@ -82,9 +82,9 @@ describe('the section scan — a Babel JSX app (AC16)', () => {
   });
 
   it('names the top-level declarations and components of the Babel script, in order', () => {
-    expect(entryNames(map, 'script-3')).toEqual(['FORMAT', 'useLedger', 'Row', 'Store', 'load', 'App']);
+    expect(entryNames(map, 'script-3')).toEqual(['FORMAT', 'OPENERS', 'useLedger', 'Row', 'Store', 'load', 'App']);
     const kinds = map.sections[5]?.entries.map((entry) => entry.kind);
-    expect(kinds).toEqual(['const', 'function', 'component', 'class', 'function', 'component']);
+    expect(kinds).toEqual(['const', 'const', 'function', 'component', 'class', 'function', 'component']);
   });
 
   it('does not name what is not at the top level: a const inside a function, a destructuring', () => {
@@ -106,6 +106,25 @@ describe('the section scan — a Babel JSX app (AC16)', () => {
     const load = findInMap(map, 'load') as AppMapRange;
     expect(load.endLine).toBe(lineOfText(BABEL_APP, 'return note;') + 1);
     expect((findInMap(map, 'FORMAT') as AppMapRange).endLine).toBe(lineOfText(BABEL_APP, 'const FORMAT'));
+  });
+
+  it('code written without semicolons: a statement ends at a line break that nothing continues', () => {
+    const html = ['<script>', 'const a = 1', 'const fn = () => {', '  return a', '}', 'let chained = fetch(a)', '  .then((r) => r)', '', 'var sum = a +', '  2', 'function tail() {}', 'tail()', '</script>'].join('\n');
+    const script = buildAppMap(html).sections[0];
+    expect(script?.entries.map((entry) => [entry.name, entry.startLine, entry.endLine])).toEqual([
+      ['a', 2, 2],
+      ['fn', 3, 5],
+      ['chained', 6, 7],
+      ['sum', 9, 10],
+      ['tail', 11, 11],
+    ]);
+  });
+
+  it('a regex literal and a template with an unbalanced bracket in them do not move the top level', () => {
+    // BABEL_APP holds both: `/[{(]/g` and a template whose inner template is `{`.
+    expect(findInMap(map, 'OPENERS')?.endLine).toBe(lineOfText(BABEL_APP, 'const OPENERS'));
+    expect(findInMap(map, 'load')?.endLine).toBe(lineOfText(BABEL_APP, 'return note;') + 1);
+    expect(mapNames(map)).toContain('App');
   });
 
   it('CRLF: the same sections, names and line numbers as the LF file', () => {
@@ -323,10 +342,10 @@ describe('the map is size-capped whatever the file holds (AC16)', () => {
 
   it('names and labels taken from the app are clamped and carry no line break', () => {
     const long = 'x'.repeat(500);
-    const map = buildAppMap(`<script src="https://unpkg.com/${long} /a.js" type="text/babel"></script>\n<script>\nfunction ${long}() {}\n</script>`);
+    const map = buildAppMap(`<script src="https://unpkg.com/${long}\u2028/a.js" type="text/babel"></script>\n<script>\nfunction ${long}() {}\n</script>`);
     for (const section of map.sections) {
       expect(section.label.length).toBeLessThanOrEqual(APP_MAP_LIMITS.labelChars);
-      expect(section.label).not.toMatch(/[\n\r  ]/);
+      expect(section.label).not.toMatch(/[\n\r\u2028\u2029]/);
     }
     for (const name of mapNames(map)) expect(name.length).toBeLessThanOrEqual(APP_MAP_LIMITS.nameChars);
   });
