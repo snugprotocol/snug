@@ -103,8 +103,10 @@ describe('buildAppTurnContext (AC2)', () => {
   });
 
   // TASK-20261221-proven-updates AC8 (migrated): an oversized html is refused whole, never cut
-  // with the marker; the read-only sections (docs, schema) still truncate with it.
-  it('refuses oversized html by name (never cut), truncates docs with the marker, and bounds history', async () => {
+  // with the marker; the read-only sections (docs, schema) still truncate with it. Since slice 11
+  // (AC13) the refusal is the SUBSCRIPTION turn's — a direct turn is worked on through the map —
+  // so this test asks for the hub's context; it asked for the default before.
+  it('subscription: refuses oversized html by name (never cut), truncates docs with the marker, and bounds history', async () => {
     const db = await installTestUserDb();
     const bigHtml = `<!DOCTYPE html><html><body>${'x'.repeat(CONTEXT_CAPS.html + 5_000)}</body></html>`;
     db.installApp({ appId: 'big', displayName: 'Big', html: bigHtml });
@@ -112,7 +114,7 @@ describe('buildAppTurnContext (AC2)', () => {
     for (let i = 0; i < 50; i++) {
       db.appendChatMessage('app:big', 'user', `message ${i} ${'y'.repeat(400)}`);
     }
-    const context = await buildAppTurnContext(db, 'big', 'app:big');
+    const context = await buildAppTurnContext(db, 'big', 'app:big', undefined, { subscription: true });
     expect(context.refusal?.code).toBe('APP_HTML_TOO_LARGE');
     expect(context.contextBlock).not.toContain('x'.repeat(1_000));
     expect(context.contextBlock).toContain(TRUNCATION_MARKER);

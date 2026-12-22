@@ -28,6 +28,7 @@ import { buildAccessProposeTool, type OnAccessProposal } from './accessProposeTo
 import type { AppDraft, ArtifactSink, ArtifactWriteResult } from './artifactSink.js';
 import { applyEdits, describeEditFailure, type MatchLevel } from './edits.js';
 import { buildScheduleProposeTool, type OnScheduleProposal } from './scheduleProposeTool.js';
+import { buildWorkspaceTools, describeEditEffect } from './workspaceTools.js';
 
 export const ARTIFACT_WRITE_TOOL_NAME = 'artifact_write';
 
@@ -71,6 +72,17 @@ export interface BuildByokToolsOptions {
    * writes a version as before.
    */
   draft?: AppDraft;
+  /**
+   * WORKSPACE MODE (TASK-20261221-proven-updates AC13, AC14): the app is too large to ride whole
+   * for this turn's model, so the model is shown its map and works through bounded reads and
+   * small edits. With a draft, the list then offers `app_read` and `app_search` (over the DRAFT —
+   * a read sees the turn's edits) where `artifact_write` stood, and OMITS `artifact_write`: a
+   * whole-file write of a file the model was never shown is how an app is lost. Every other tool
+   * is the same tool in the same place. `maxResultChars` is the model's tool-result share
+   * (`contextBudgetFor`). Without a draft — a turn that CREATES the app — there is no file to
+   * read and the option changes nothing.
+   */
+  workspace?: { maxResultChars: number };
 }
 
 /** What a draft-mode result tells the model: where the change is, and when it becomes the running app. */
@@ -94,6 +106,33 @@ export function buildByokTools(
 ): AgentTool[] {
   const getDb = options.getDb ?? getUserDb;
   const draft = options.draft;
+  const workspace = draft !== undefined ? options.workspace : undefined;
+  const artifactWrite: AgentTool = {
+    def: {
+      name: ARTIFACT_WRITE_TOOL_NAME,
+      description: getToolPrompt('artifact-write'),
+      inputSchema: {
+        type: 'object',
+        properties: { content: { type: 'string' }, title: { type: 'string' } },
+        required: ['content'],
+      },
+    },
+    run: async (input) => {
+      if (typeof input.content !== 'string' || input.content === '') {
+        return 'Error: "content" must be a non-empty string containing the entire file body.';
+      }
+      const title = typeof input.title === 'string' ? input.title : undefined;
+      if (draft !== undefined) {
+        draft.apply(input.content, title !== undefined ? { title } : {});
+        return `Saved to this turn's draft of "${draft.displayName}" at /artifacts/${draft.appId} — ${DRAFT_NOTE}.`;
+      }
+      const artifact = await sink.write(input.content, title);
+      hooks.onArtifact(artifact);
+      return artifact.version === 1
+        ? `Created "${artifact.displayName}" at /artifacts/${artifact.id}`
+        : `Updated "${artifact.displayName}" (version ${artifact.version}) at /artifacts/${artifact.id}`;
+    },
+  };
   return [
     {
       def: {
@@ -113,32 +152,9 @@ export function buildByokTools(
           .join('\n\n---\n\n');
       },
     },
-    {
-      def: {
-        name: ARTIFACT_WRITE_TOOL_NAME,
-        description: getToolPrompt('artifact-write'),
-        inputSchema: {
-          type: 'object',
-          properties: { content: { type: 'string' }, title: { type: 'string' } },
-          required: ['content'],
-        },
-      },
-      run: async (input) => {
-        if (typeof input.content !== 'string' || input.content === '') {
-          return 'Error: "content" must be a non-empty string containing the entire file body.';
-        }
-        const title = typeof input.title === 'string' ? input.title : undefined;
-        if (draft !== undefined) {
-          draft.apply(input.content, title !== undefined ? { title } : {});
-          return `Saved to this turn's draft of "${draft.displayName}" at /artifacts/${draft.appId} — ${DRAFT_NOTE}.`;
-        }
-        const artifact = await sink.write(input.content, title);
-        hooks.onArtifact(artifact);
-        return artifact.version === 1
-          ? `Created "${artifact.displayName}" at /artifacts/${artifact.id}`
-          : `Updated "${artifact.displayName}" (version ${artifact.version}) at /artifacts/${artifact.id}`;
-      },
-    },
+    // The file tool beside `artifact_edit`: the whole-file write, or — in workspace mode — the
+    // two tools that read the draft the edits land on (the getter takes no argument: C1, AC15).
+    ...(workspace !== undefined && draft !== undefined ? buildWorkspaceTools({ getHtml: () => draft.html(), maxResultChars: workspace.maxResultChars }) : [artifactWrite]),
     {
       def: {
         name: ARTIFACT_EDIT_TOOL_NAME,
@@ -194,7 +210,10 @@ export function buildByokTools(
         if (draft !== undefined) {
           // The edits ride along as the draft's ledger: a base that moves is replayed from them.
           draft.apply(applied.html, { edits });
-          return `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} to this turn's draft of "${draft.displayName}" — ${DRAFT_NOTE}.`;
+          const result = `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} to this turn's draft of "${draft.displayName}" — ${DRAFT_NOTE}.`;
+          // In workspace mode the model works by line numbers it read earlier: say where the
+          // change sits and how far the lines after it moved, so its next read is current.
+          return workspace !== undefined ? `${result} ${describeEditEffect(current, applied.html)}` : result;
         }
         // The SAME sink path artifact_write uses, so the result is a version like any
         // other: same pinning, same reload, same contract copy-forward.

@@ -13,15 +13,18 @@ import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
 import { endpointsNeedConfirm, getByokKey, type ByokProvider } from '../state/mode.js';
 import { effortForSend } from '../state/effort.js';
 import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type DirectMode } from './adapter.js';
-import { renderAppContextBlock, type AppContextSource } from './appContext.js';
+import { APP_HTML_TOO_LARGE_CODE, renderAppContextBlock, renderAppWorkspaceBlock, type AppContextSource } from './appContext.js';
+import { buildAppMap, renderAppMap } from './appMap.js';
 import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
+import { appViewFor, contextBudgetFor, fitHistory, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
 import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } from './edits.js';
+import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
 import { CHECKING_UPDATE_ACTIVITY, attemptedChange, unchangedOutcome, type ActTried, type BuildOutcome, type BuildStopReason, type UnchangedReason } from './turnOutcome.js';
 import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
-import { fillWorkspacePrompt } from './workspaceTools.js';
+import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt } from './workspaceTools.js';
 
 export { CHECKING_UPDATE_ACTIVITY, type BuildOutcome, type BuildStopReason } from './turnOutcome.js';
 
@@ -57,9 +60,11 @@ export interface BuilderTurn {
    */
   tools?: AgentTool[];
   /**
-   * The block's parts (`buildAppTurnContext`'s `app`), so a repair round can rebuild the block
-   * around the turn's DRAFT (TASK-20261221-proven-updates AC5). Absent → a held draft earns no
-   * repair round: the pre-turn file's code is never sent as if it were the draft's.
+   * The block's parts (`buildAppTurnContext`'s `app`): `contextBlock` IS `renderAppContextBlock`
+   * of them. With them the builder can show the app another way — around the turn's DRAFT on a
+   * repair round (TASK-20261221-proven-updates AC5), or as its MAP when the file is over the
+   * resolved model's whole-file share (AC13). Absent → the block is sent as given, and a held
+   * draft earns no repair round: the pre-turn file's code is never sent as if it were the draft's.
    */
   app?: AppContextSource;
   /**
@@ -314,11 +319,24 @@ export interface DirectBuilderOptions {
   localUrl?: string;
   /** Injectable for tests; default reads the F15 confirm-guard store. */
   needsConfirm?: () => boolean;
+  /**
+   * The limits of the model a turn runs on (TASK-20261221-proven-updates AC12, AC13), from which
+   * the turn's context budget is derived. Injectable for tests; the default is the one limits
+   * source the adapter's output cap also reads (`modelLimitsSource.ts`) — which is where a
+   * person's declared local limits arrive (slice 13), never here.
+   */
+  limits?: (kind: AdapterKind, model: string | undefined) => TurnLimits | undefined;
 }
+
+const formatCount = (n: number): string => n.toLocaleString('en-US');
+
+/** What a turn's tool list costs the context: the definitions as they are serialised into a request. */
+const toolDefsChars = (tools: readonly AgentTool[]): number => JSON.stringify(tools.map((tool) => tool.def)).length;
 
 export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent {
   const readKey = options.getKey ?? getByokKey;
   const needsConfirm = options.needsConfirm ?? endpointsNeedConfirm;
+  const readLimits = options.limits ?? turnLimits;
   const isWebllm = options.mode === 'webllm';
   // A platform-pinned host brain that cannot call tools builds tool-free too — the
   // webllm arm generalised (TASK-20260905-host-kit P2 / A5: `PlatformBrain.tools`).
@@ -354,7 +372,6 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
   return {
     async send(turn, handlers, signal) {
       const { message, contextBlock, history: priorTurns, tools: toolOverride, app, changeRequested } = asTurn(turn);
-      const history: AdapterMessage[] = priorTurns ?? [];
       // F15: an imported/pulled DB is executable config — its endpoint/provider
       // settings must be re-confirmed before ANY direct turn, builder included. A
       // platform-pinned host brain never reads them (TASK-20260905-host-kit P3).
@@ -402,8 +419,16 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         ...(options.localUrl !== undefined ? { localUrl: options.localUrl } : {}),
         ...(effort !== undefined ? { effort } : {}),
       };
-      handlers.onBrain?.(adapterKindFor(routeOf(adapterConfig)));
+      const brainKind = adapterKindFor(routeOf(adapterConfig));
+      handlers.onBrain?.(brainKind);
       const adapter = createTurnAdapter(adapterConfig, 'chat');
+      // THE TURN'S BUDGET (AC13, AC19), from the limits of the model resolved above — the same
+      // answer the adapter's output cap was just built from. Every share below follows it: how
+      // much of the app may ride whole, how much history is replayed, how large one read may be.
+      const budget = contextBudgetFor(readLimits(brainKind, model));
+      // History follows the model's share: the thread hands over up to the table's ceiling, and
+      // the newest turns that fit are replayed (the same walk the thread's own gather makes).
+      const history: readonly AdapterMessage[] = fitHistory<AdapterMessage>(priorTurns ?? [], budget.historyChars);
       // ONE REQUEST, ONE PROVEN VERSION (AC4): an app that exists before the turn is changed on a
       // draft, opened here — after the brain is stamped, before any tool can run — and committed
       // below. No app yet → no draft: that turn writes as before. A lane's own tool set
@@ -435,30 +460,34 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         act.edits += 1;
         handlers.onArtifact?.(act.created);
       };
+      const toolHooks: ByokToolHooks = {
+        onArtifact: noteWritten,
+        onSchemaApplied: () => {
+          act.schemaChanged = true;
+          handlers.onKnowledge?.();
+        },
+        onDocWritten: () => handlers.onKnowledge?.(),
+        ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: handlers.onScheduleProposal } : {}),
+        ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: handlers.onAccessProposal } : {}),
+      };
+      const builderTools = (workspace: boolean): AgentTool[] =>
+        buildByokTools(options.sink, toolHooks, {
+          ...(tracked !== undefined ? { draft: tracked } : {}),
+          ...(workspace ? { workspace: { maxResultChars: budget.toolResultChars } } : {}),
+        });
       // Tool-free in webllm mode: `runAgentTurn` treats an empty list as JSON-only
       // mode and offers the adapter NO tools (which would refuse them anyway).
-      const tools: AgentTool[] = toolFree
-        ? []
-        : toolOverride !== undefined
-        ? toolOverride
-        : buildByokTools(
-            options.sink,
-            {
-              onArtifact: noteWritten,
-              onSchemaApplied: () => {
-                act.schemaChanged = true;
-                handlers.onKnowledge?.();
-              },
-              onDocWritten: () => handlers.onKnowledge?.(),
-              ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: handlers.onScheduleProposal } : {}),
-              ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: handlers.onAccessProposal } : {}),
-            },
-            tracked !== undefined ? { draft: tracked } : {},
-          );
+      const tools: AgentTool[] = toolFree ? [] : toolOverride !== undefined ? toolOverride : builderTools(false);
+      // The WORKSPACE list (AC14): read and search where the whole-file write stood. Built once
+      // per act, on first use, so every workspace call of the act sends the same bytes.
+      let workspaceList: AgentTool[] | undefined;
+      const workspaceTools = (): AgentTool[] => (workspaceList ??= builderTools(true));
       const activityLabels: Record<string, string> = {
         artifact_write: 'writing the app file…',
         schema_apply: 'designing the app’s database…',
         app_doc_write: 'updating the app’s docs…',
+        [APP_READ_TOOL_NAME]: 'reading the app…',
+        [APP_SEARCH_TOOL_NAME]: 'searching the app…',
       };
       const hostBudget =
         options.mode === 'host' && pinnedBrain?.kind === 'host' && pinnedBrain.maxPromptBytes !== undefined && pinnedBrain.promptBytes !== undefined
@@ -481,6 +510,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         compose?: (token: FrameToken) => string;
         /** Tool-free only: which kind of unit this call's reply may send. */
         form?: ReplyFrameForm;
+        /** The call works through the app's map: it is sent the workspace tool list (AC14). Fixed for the whole call. */
+        workspace?: boolean;
       }
       type Called =
         | { sent: true; result: AgentTurnResult; stop: BuildStopReason; token?: FrameToken; form?: ReplyFrameForm }
@@ -518,7 +549,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           adapter,
           system: turnSystem,
           messages: fitted !== undefined ? fitted.messages : [...call.history, { role: 'user', content: lastMessage }],
-          tools,
+          // One list for the whole call: a tool list never changes inside a conversation.
+          tools: call.workspace === true ? workspaceTools() : tools,
           // AC12's direct-mode half: this is the BUILDER turn — a large system prompt plus
           // a fixed tool list, repeated across a build. The app-frame transport (the other
           // runAgentTurn call site) deliberately does not opt in (D0/Q2).
@@ -630,8 +662,66 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // A stopped turn shows no notice — stopping is the user's own act — but says truly whether it had tried.
       const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: attemptedChange(tried()), existing: appThere }) });
 
+      // ---- WHOLE OR WORKSPACE, NEVER TRUNCATED (AC13). Each call of the act shows the app one of
+      // two ways, chosen when the call is built — from the DRAFT as it stands and the budget of the
+      // model resolved above — and fixed for that call (a conversation's system text and tool list
+      // never move; a later call is a fresh conversation and may choose again):
+      //   whole      the code rides in the context block. For the turn's first call that block is
+      //              the one the surface built — today's bytes — and the tool list is today's.
+      //   workspace  the block carries the app's MAP instead; the model reads bounded windows of
+      //              the draft, edits it in small edits, and is offered no whole-file write.
+      // The choice exists only where the builder can show the app both ways: its own tool set, an
+      // app that existed before the turn, and the block's parts. A lane's turn, a turn that
+      // creates the app and a block with no parts are sent as given. A host's own brain is judged
+      // by the host's ruler (`fitHostTurn`, below), not by a share: slice 12 gives it its rungs.
+      const wholeFileChars = options.mode === 'host' ? Number.POSITIVE_INFINITY : budget.wholeFileChars;
+      const canWorkspace = !toolFree && toolOverride === undefined;
+      /** How one call shows the app; `undefined` when it cannot be shown at all (first call: a named refusal). */
+      type Shown = { context: string | undefined; workspace: boolean };
+      const showApp = (when: 'first' | 'later' | 'repair', lastMessage: string): Shown | undefined => {
+        if (tracked === undefined || app === undefined) return { context: contextBlock, workspace: false };
+        const html = tracked.html();
+        const view = appViewFor(html.length, wholeFileChars, canWorkspace);
+        if (view === 'workspace') {
+          // The map takes its share of the window — or, on a window that is KNOWN to be small,
+          // what is left once this request's fixed parts and one read window are set aside.
+          const room = workspaceRoomChars(budget, {
+            fixedChars: system.length + toolDefsChars(workspaceTools()) + app.head.length + lastMessage.length,
+            windowChars: WORKSPACE_CAPS.minResultChars,
+          });
+          const mapText = renderAppMap(buildAppMap(html), room === undefined ? budget.mapChars : Math.min(budget.mapChars, room));
+          if (mapText === '') return undefined;
+          return { context: renderAppWorkspaceBlock(app, html, mapText, { draft: when === 'repair' || act.edits > 0 }), workspace: true };
+        }
+        if (view === 'refuse' && when === 'first') return undefined;
+        // Whole. (A draft that grew past the share under a brain with no tools is still sent
+        // whole on a later call, as before this slice: its first call fitted.)
+        if (when === 'repair') return { context: renderAppContextBlock(app, html, { toolFree, draft: true }), workspace: false };
+        // Once the act has changed the draft, a later call's block is rebuilt from it.
+        return { context: when === 'later' && act.edits > 0 ? renderAppContextBlock(app, html, { toolFree, draft: true }) : contextBlock, workspace: false };
+      };
+
       // ---- the turn's first call
-      const first = await callModel({ context: contextBlock, history, seed: message, form: existing ? 'either' : 'document' });
+      const shown = showApp('first', message);
+      if (shown === undefined) {
+        // NOTHING CAN BE SENT THAT IS NOT A CUT FILE (AC8): refused by name, before any model call.
+        // Two ways here, and no other: a brain with no tools cannot read the file in parts; or the
+        // model's stated window has no room for the head, the map and one read window.
+        const chars = tracked?.html().length ?? 0;
+        draft?.discard();
+        return {
+          ok: false,
+          code: APP_HTML_TOO_LARGE_CODE,
+          message: canWorkspace
+            ? `this model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''} has no room for this app’s outline and one part of its code beside the builder’s own instructions — nothing was asked of the model and the app is unchanged. Choose a model with a larger context window`
+            : `this app’s code is ${formatCount(chars)} characters — more than the ${formatCount(wholeFileChars)} this brain can be sent whole, and it is never sent cut — so nothing was asked of the model and the app is unchanged`,
+          retryable: false,
+          stopReason: 'not-run',
+          // The error line names this refusal; the outcome only records that nothing was attempted.
+          outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
+        };
+      }
+      const first = await callModel({ context: shown.context, workspace: shown.workspace, history, seed: message, form: existing ? 'either' : 'document' });
       if (!first.sent) {
         draft?.discard();
         return {
@@ -650,9 +740,6 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         return stoppedResult();
       }
 
-      /** The context for a call AFTER the first: rebuilt from the draft once the act has changed it. */
-      const contextNow = (): string | undefined =>
-        tracked !== undefined && app !== undefined && act.edits > 0 ? renderAppContextBlock(app, tracked.html(), { toolFree, draft: true }) : contextBlock;
       let extraCalls = 0;
 
       // ---- a tool-free reply the frame could not read: ONE more call, fresh and framed. It is
@@ -663,7 +750,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         extraCalls += 1;
         const { miss, token: oldToken, form } = missed.retry;
         const retry = await callModel({
-          context: contextNow(),
+          // A call AFTER the first: its block is rebuilt from the draft once the act has changed it.
+          context: showApp('later', message)?.context ?? contextBlock,
           history,
           seed: message,
           form,
@@ -683,13 +771,17 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       if (!toolFree && toolOverride === undefined && changeRequested === true && reply?.stop === 'end' && reply.result.ok && act.edits === 0 && !signal.aborted) {
         const note = fillWorkspacePrompt('builder-follow-up', { lastError: '' }).trim();
         const said = reply.result.text;
-        const followUp = await callModel(
-          said !== ''
-            ? { context: contextBlock, history: [...history, { role: 'user', content: message }, { role: 'assistant', content: said }], seed: note }
-            : // Nothing was said: joined to the user's own message, so the roles still alternate.
-              { context: contextBlock, history, seed: `${message}\n\n${note}` },
-        );
-        if (followUp.sent) await absorb(followUp);
+        // The same view the first call had (nothing has been edited): the code whole, or its map.
+        const again = showApp('later', said !== '' ? note : `${message}\n\n${note}`);
+        if (again !== undefined) {
+          const followUp = await callModel(
+            said !== ''
+              ? { context: again.context, workspace: again.workspace, history: [...history, { role: 'user', content: message }, { role: 'assistant', content: said }], seed: note }
+              : // Nothing was said: joined to the user's own message, so the roles still alternate.
+                { context: again.context, workspace: again.workspace, history, seed: `${message}\n\n${note}` },
+          );
+          if (followUp.sent) await absorb(followUp);
+        }
       }
       if (signal.aborted) {
         draft?.discard();
@@ -740,10 +832,13 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
             reads: '',
             lastError: heldWordsForModel(hold),
           }).trim();
-        const context = renderAppContextBlock(app, tracked.html(), { toolFree, draft: true });
-        let repair = await callModel({ context, history: [], seed: note(true) });
+        // The draft WHOLE in the block where it fits the model's share; else its map, rebuilt from
+        // the draft — the note carries none (`appMap: ''`), so the map is sent once.
+        const view = showApp('repair', note(true));
+        if (view === undefined) break;
+        let repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(true) });
         // Under a capped host the thread history is the one part the note can shed.
-        if (!repair.sent) repair = await callModel({ context, history: [], seed: note(false) });
+        if (!repair.sent) repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(false) });
         if (!repair.sent) break;
         await absorb(repair);
         if (signal.aborted || failure !== undefined || act.edits === before) break;

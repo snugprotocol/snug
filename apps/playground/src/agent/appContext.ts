@@ -7,24 +7,41 @@
 //
 // Every read-only section is byte-capped with an explicit truncation marker (review F-list:
 // context bloat is bounded, never silent). The app's html is NOT read-only — the model
-// rewrites it — so it is never cut: it rides whole or the turn is refused by name (AC8).
+// rewrites it — so it is never cut. What happens to a file too large to ride whole depends on
+// who is asked (TASK-20261221-proven-updates AC8, AC13):
+//   - a DIRECT turn is never refused here. The context always carries the block's parts (`app`),
+//     and the builder — where the model is resolved — chooses per call between the code whole
+//     (`renderAppContextBlock`) and the app's map (`renderAppWorkspaceBlock`);
+//   - a SUBSCRIPTION turn rides inside one wire message to the hub, which has no draft to read
+//     through: over `CONTEXT_CAPS.html` it is refused by name before the hub is asked.
 
 import type { UserDb } from '@snugprotocol/db';
 
+import { indexLines } from './appMap.js';
+import { BUDGET_TABLE } from './contextBudget.js';
 import { historyNoteFor, metaToUpdateNotice } from './turnOutcome.js';
+import { fillWorkspacePrompt } from './workspaceTools.js';
 
+/**
+ * The context's fixed caps — each one a row of the budget table, where its reason is
+ * (`contextBudget.ts`, AC19). What follows the MODEL is not here: the whole-file share, the
+ * history a direct turn replays and the tool-result cap are `contextBudgetFor`'s.
+ */
 export const CONTEXT_CAPS = {
   /**
-   * Current app HTML — the biggest section, and the one that is NEVER cut: over this many
-   * characters the context carries a named refusal instead (TASK-20261221-proven-updates AC8).
+   * The SUBSCRIPTION cap on the app's html, and nothing else's: over this many characters a
+   * hub turn carries a named refusal instead (AC8). A direct turn is not held to it.
    */
-  html: 140_000,
+  html: BUDGET_TABLE.subscriptionHtmlChars.value,
   /** Registered schema DDL. */
-  schema: 10_000,
+  schema: BUDGET_TABLE.schemaChars.value,
   /** All wiki docs combined. */
-  docs: 20_000,
-  /** Persisted thread history replayed as turns (direct mode). */
-  history: 10_000,
+  docs: BUDGET_TABLE.docsChars.value,
+  /**
+   * The most thread history GATHERED from the file. A direct turn replays the model's history
+   * share of it (the builder trims with `fitHistory`); subscription mode replays none.
+   */
+  history: BUDGET_TABLE.historyMaxChars.value,
 } as const;
 
 export const TRUNCATION_MARKER = '\n…[truncated to fit the context budget]';
@@ -35,10 +52,11 @@ export interface TurnHistoryMessage {
 }
 
 /**
- * Why an edit turn on this app cannot be sent (TASK-20261221-proven-updates AC8): the app's
- * html is over the context's html cap, and a CUT file beside "write the ENTIRE updated file"
- * is how a model invents the missing tail and lands it as the next version (lessons/data-loss
- * 2026-09-06). The html rides whole or the turn is refused by name before any model call.
+ * Why a SUBSCRIPTION edit turn on this app cannot be sent (TASK-20261221-proven-updates AC8):
+ * the app's html is over the hub's html cap, and a CUT file beside "write the ENTIRE updated
+ * file" is how a model invents the missing tail and lands it as the next version (lessons/
+ * data-loss 2026-09-06). The html rides whole or the turn is refused by name before the hub is
+ * asked. (A direct turn has a third way — the map — and its own, rarer refusal: `builder.ts`.)
  */
 export interface AppHtmlTooLarge {
   code: typeof APP_HTML_TOO_LARGE_CODE;
@@ -81,9 +99,9 @@ export interface AppTurnContext {
    */
   lastReplyNote?: string;
   /**
-   * Present when the turn must not be sent (AC8). OPTIONAL so every existing reader still
-   * compiles; the caller that sends the turn checks it first. The block then carries no code
-   * section and no rewrite instruction.
+   * Present when the turn must not be sent (AC8) — a SUBSCRIPTION turn only. OPTIONAL so every
+   * existing reader still compiles; the caller that sends the turn checks it first. The block
+   * then carries no code section and no rewrite instruction.
    */
   refusal?: AppHtmlTooLarge;
 }
@@ -117,11 +135,31 @@ function capText(text: string, cap: number): string {
 export function renderAppContextBlock(app: Pick<AppContextSource, 'head' | 'version'>, html: string, options: { toolFree?: boolean; draft?: boolean } = {}): string {
   return [
     app.head,
-    options.draft === true ? '### Current app code (this turn’s draft — not installed yet)' : `### Current app code (v${app.version})`,
+    codeHeading(app, options.draft),
     '```html\n' + html + '\n```',
     options.toolFree === true
       ? 'When changing the app, answer in this turn’s Reply frame, below — the change lands as the next version of THIS app.'
       : 'When changing the app, write the ENTIRE updated file via the artifact write tool — it lands as the next version of THIS app.',
+  ].join('\n\n');
+}
+
+const codeHeading = (app: Pick<AppContextSource, 'version'>, draft: boolean | undefined): string =>
+  draft === true ? '### Current app code (this turn’s draft — not installed yet)' : `### Current app code (v${app.version})`;
+
+/**
+ * The app block of a WORKSPACE call (AC13, AC14): the same head and the same heading as
+ * `renderAppContextBlock`, around the app's MAP instead of its code — the file's size, then the
+ * workspace prompt (`app-workspace`, prompt store) with `mapText` (`renderAppMap`) inside its
+ * block. Nothing of the file's own text is here: the model reads what it needs with the read and
+ * search tools, and changes it with small edits. `html` is the text the map was drawn from — the
+ * turn's draft — and is used for its size alone.
+ */
+export function renderAppWorkspaceBlock(app: Pick<AppContextSource, 'head' | 'version'>, html: string, mapText: string, options: { draft?: boolean } = {}): string {
+  return [
+    app.head,
+    codeHeading(app, options.draft),
+    `The file is ${formatCount(indexLines(html).lines)} lines, ${formatCount(html.length)} characters. It is not shown whole; its map is below.`,
+    fillWorkspacePrompt('app-workspace', { appMap: mapText }).trim(),
   ].join('\n\n');
 }
 
@@ -145,7 +183,15 @@ export async function buildAppTurnContext(
    * tool-free wording for a brain that has none (the pinned host brain, webllm) — an edit
    * turn under such a brain was still told to "write the file via the artifact write tool".
    */
-  options: { toolFree?: boolean } = {},
+  options: {
+    toolFree?: boolean;
+    /**
+     * The turn goes to the hub (subscription mode): the html over `caps.html` is REFUSED by name
+     * (AC8). Absent — every direct turn — the html is never refused here, whatever its size: the
+     * builder chooses whole or workspace from the resolved model's limits (AC13).
+     */
+    subscription?: boolean;
+  } = {},
 ): Promise<AppTurnContext> {
   const caps: Record<keyof typeof CONTEXT_CAPS, number> = { ...CONTEXT_CAPS, ...capsOverride };
   const history: TurnHistoryMessage[] = [];
@@ -200,14 +246,14 @@ export async function buildAppTurnContext(
   }
 
   const html = app !== undefined ? db.getAppHtml(appId) : undefined;
-  // AC8: the html is the one section that is never cut. Over the cap, the block carries no
-  // code and no rewrite instruction, and the context names the refusal.
-  if (html !== undefined && html.length > caps.html) {
+  // AC8: the html is the one section that is never cut. Over the HUB's cap, the block carries
+  // no code and no rewrite instruction, and the context names the refusal.
+  if (options.subscription === true && html !== undefined && html.length > caps.html) {
     return { contextBlock: parts.join('\n\n'), history, ...told, refusal: htmlTooLarge(html.length, caps.html) };
   }
   if (html !== undefined) {
     const source: AppContextSource = { head: parts.join('\n\n'), html, version: app!.currentVersion };
-    return { contextBlock: renderAppContextBlock(source, html, options), history, ...told, app: source };
+    return { contextBlock: renderAppContextBlock(source, html, { ...(options.toolFree === true ? { toolFree: true } : {}) }), history, ...told, app: source };
   }
 
   return { contextBlock: parts.join('\n\n'), history, ...told };

@@ -1197,10 +1197,14 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         /** The builder's own context: the whole app, for a turn that may change it. */
         const builderContext = (): ReturnType<typeof buildAppTurnContext> =>
           // The host caps (T4 AC3): the html rides whole or the builder refuses; the
-          // rest shrinks under the host's 64 KiB. Every other brain keeps today's caps.
+          // rest shrinks under the host's 64 KiB. Every other brain keeps the table's caps.
           buildAppTurnContext(db, contextTarget, threadId, currentBrain().kind === 'host' ? HOST_CONTEXT_CAPS : undefined, {
             // ADR-0066: the block's tool sentences follow the brain's delivery.
             toolFree: knowledgeDeliveryFor(currentBrain()) !== 'tool',
+            // AC8 / AC13 (slice 11): only the HUB's turn is refused here for the file's size. A
+            // direct turn always carries the block's parts, and the builder — where the model is
+            // resolved — sends the code whole or the app's map, from that model's limits.
+            ...(serverTurn ? { subscription: true } : {}),
           });
         const turnContext =
           route === undefined
@@ -1225,6 +1229,11 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
          * here, before any model call: a context that could not carry the app's code whole carries
          * none, and a turn sent with it would be asked to rewrite a file it cannot see. The person's
          * message is kept; the notice names the refusal; nothing was asked of a model.
+         *
+         * SUBSCRIPTION TURNS ONLY since slice 11 (`builderContext` above): the hub is handed one
+         * wire message and cannot read a file in parts. A direct turn's context never carries this
+         * refusal — the builder works a file that is too large for its model through the map, and
+         * answers `APP_HTML_TOO_LARGE` itself, as an error line, only when not even that can be sent.
          */
         const refuseUnsent = (refusal: NonNullable<typeof turnContext.refusal>): void => {
           const notice = noticeForOutcome(unchangedOutcome({ reason: 'refused', attempted: true, existing: true, detail: refusal.message, retryable: false }));

@@ -125,7 +125,7 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
   return { db, appId, result, requests: h.requests as AdapterRequest[], turn };
 }
 
-const toolNames = (request: AdapterRequest): string[] => request.tools.map((tool) => tool.name);
+const toolNames = (request: AdapterRequest): string[] => (request.tools ?? []).map((tool) => tool.name);
 const versions = (db: UserDb, appId: string): number[] => db.listAppVersions(appId).map((v) => v.version);
 const SEPARATOR = '\n\n---\n\n';
 const BASE_SYSTEM = buildHostSystemPrompt({ appBuilder: true, artifacts: true, platform: 'web' });

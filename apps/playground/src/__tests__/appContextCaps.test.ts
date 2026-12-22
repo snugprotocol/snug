@@ -25,8 +25,23 @@ describe('buildAppTurnContext caps', () => {
   // the marker"): a cut file beside "write the ENTIRE updated file" is how a model invents the
   // missing tail (lessons/data-loss 2026-09-06). Over the cap the html is NEVER sent cut — the
   // context carries a named refusal instead, and no code section or rewrite instruction at all.
-  it('default caps: a 200 KB html is never cut — the context carries a named refusal and no code section', async () => {
+  //
+  // Slice 11 (AC13, AC19): that refusal is the SUBSCRIPTION turn's — `CONTEXT_CAPS.html` is the
+  // hub's cap and nothing else's. These three tests ran with no option before the slice, when
+  // every turn was held to it; they now say `subscription: true`, and a direct twin sits below.
+  const HUB = { subscription: true } as const;
+
+  it('a DIRECT turn (the default) is not held to the cap: a 200 KB html rides whole, with the block’s parts — the builder chooses whole or the map', async () => {
     const ctx = await buildAppTurnContext(db, appId, 't');
+    expect(ctx.refusal).toBeUndefined();
+    expect(ctx.app?.html).toBe(html(200));
+    expect(ctx.contextBlock).toContain(html(200));
+    // The read-only docs still truncate with the marker.
+    expect(ctx.contextBlock!.split(TRUNCATION_MARKER)).toHaveLength(2);
+  });
+
+  it('subscription, default caps: a 200 KB html is never cut — the context carries a named refusal and no code section', async () => {
+    const ctx = await buildAppTurnContext(db, appId, 't', undefined, HUB);
     expect(ctx.refusal).toMatchObject({ code: 'APP_HTML_TOO_LARGE', htmlChars: html(200).length, maxChars: 140_000 });
     expect(ctx.refusal?.message).toContain('140,000');
     // The one marker left is the docs section's (read-only context still truncates).
@@ -37,15 +52,15 @@ describe('buildAppTurnContext caps', () => {
     expect(CONTEXT_CAPS.html).toBe(140_000);
   });
 
-  it('at exactly the cap the html rides whole and there is no refusal (the edge is inclusive)', async () => {
+  it('subscription: at exactly the cap the html rides whole and there is no refusal (the edge is inclusive)', async () => {
     const exact = `<!doctype html><html><body>${'y'.repeat(CONTEXT_CAPS.html - 41)}</body></html>`;
     expect(exact.length).toBe(CONTEXT_CAPS.html);
     const id = db.installApp({ displayName: 'Edge', usesDb: false, html: exact }).appId;
-    const ctx = await buildAppTurnContext(db, id, 't');
+    const ctx = await buildAppTurnContext(db, id, 't', undefined, HUB);
     expect(ctx.refusal).toBeUndefined();
     expect(ctx.contextBlock).toContain(exact);
     const over = db.installApp({ displayName: 'Over', usesDb: false, html: `${exact} ` }).appId;
-    expect((await buildAppTurnContext(db, over, 't')).refusal?.code).toBe('APP_HTML_TOO_LARGE');
+    expect((await buildAppTurnContext(db, over, 't', undefined, HUB)).refusal?.code).toBe('APP_HTML_TOO_LARGE');
   });
 
   it('host caps: the html rides WHOLE (never the marker); docs and history shrink to the host caps', async () => {
@@ -62,7 +77,7 @@ describe('buildAppTurnContext caps', () => {
   });
 
   it('a partial override keeps every other cap at its default', async () => {
-    const ctx = await buildAppTurnContext(db, appId, 't', { history: 0 });
+    const ctx = await buildAppTurnContext(db, appId, 't', { history: 0 }, HUB);
     expect(ctx.history).toEqual([]);
     expect(ctx.refusal?.maxChars).toBe(140_000); // html still at 140,000 — refused whole, never cut
   });

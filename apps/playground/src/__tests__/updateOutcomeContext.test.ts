@@ -49,9 +49,10 @@ describe('the app context names its parts', () => {
     expect(contextBlock).not.toMatch(/edit blocks against the code above|ENTIRE updated file as one complete HTML document/);
   });
 
+  // Slice 11: the refusal is the SUBSCRIPTION turn's (this test asked for the default before).
   it('a refused context (AC8) names no parts: there is no code to rebuild a block around', async () => {
     const app = db.installApp({ displayName: 'Ledger', html: V1 });
-    const context = await buildAppTurnContext(db, app.appId, 'thr-ctx', { html: 10 });
+    const context = await buildAppTurnContext(db, app.appId, 'thr-ctx', { html: 10 }, { subscription: true });
     expect(context.refusal?.code).toBe('APP_HTML_TOO_LARGE');
     expect(context.app).toBeUndefined();
   });
@@ -221,7 +222,7 @@ describe('the next turn’s history says a reply’s change did not land', () =>
     // With an app or without one (a first build that saved nothing has none), and whatever the history cap kept.
     expect((await buildAppTurnContext(db, undefined, 'thr-last')).lastReplyNote).toBe(told.lastReplyNote);
     expect((await buildAppTurnContext(db, app.appId, 'thr-last', { history: 0 })).lastReplyNote).toBe(told.lastReplyNote);
-    expect((await buildAppTurnContext(db, app.appId, 'thr-last', { html: 10 })).lastReplyNote).toBe(told.lastReplyNote); // beside an AC8 refusal too
+    expect((await buildAppTurnContext(db, app.appId, 'thr-last', { html: 10 }, { subscription: true })).lastReplyNote).toBe(told.lastReplyNote); // beside an AC8 refusal too
 
     // A later turn that stored only the person's message — it failed, perhaps before it ever reached
     // the hub — leaves that reply the newest one this file knows of: the hub has still not been told.
