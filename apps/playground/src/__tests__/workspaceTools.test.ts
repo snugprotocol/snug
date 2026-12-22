@@ -539,8 +539,9 @@ describe('app_search — capped (AC14, binding list)', () => {
 
   it('the cap holds whatever the pattern is: a pattern that is costly to repeat leaves less room, never a longer result', async () => {
     const pattern = '\u0001'.repeat(60);
-    const page = `${`const a = "${pattern}";\n`.repeat(40)}`;
-    const result = await tools(page, 700).search({ pattern });
+    const page = `${`const a = "${pattern}";\nfiller\nfiller\n`.repeat(40)}`;
+    const result = await tools(page, 700).search({ pattern, contextLines: 0 });
+    expect(result).toMatch(/\n— line 1 · match on line 1 —\n/);
     expect(result.length).toBeLessThanOrEqual(700);
     expect(result).toMatch(/· 40 matches · showing \d+\]/);
   });
