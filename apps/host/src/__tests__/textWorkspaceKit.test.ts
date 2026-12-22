@@ -1,12 +1,15 @@
-// textWorkspaceKit.test.ts — TASK-20261221-proven-updates AC20 (slice 12), in the HOST KIT: the
-// page a Claude Code plugin opens, whose brain is the user's own agent reached through `sample` —
+// textWorkspaceKit.test.ts — TASK-20261221-proven-updates AC20 (slice 12), in the HOST KIT's
+// hosted binding: the page whose brain is the viewer's own agent reached through `sample` —
 // no tools, and a byte cap on every prompt (`limits().maxPromptBytes`; 65,536 when it cannot be
 // read). Before this slice an app too big for the cap could not be changed there at all. Now the
 // seat's ladder has a rung between "whole" and "refused": the app's MAP in text, read requests
 // answered with bounded windows of the draft, and framed edit blocks applied to the whole file.
 //
-// Everything here runs on the KIT'S OWN PARTS: its adapter (`createSampleAdapter`), its ruler
-// (`measurePrompt`), its fallback cap, and the builder's real tool-free system text. The `sample`
+// The seat here is made of the KIT'S OWN PARTS: its adapter (`createSampleAdapter`), its ruler
+// (`measurePrompt`), its fallback cap, and the builder's real tool-free system text — the builder
+// is called directly, the start-up check is a stand-in that passes, and the page is not composed
+// (the check on the kit's own graph is `kitRehearsal.test.tsx`; the local runner's brain declares
+// no ruler and gets no text workspace — next-steps). The `sample`
 // is a fake that FOLLOWS THE PROMPT'S OWN RULES — it reads the token off the Reply frame it was
 // sent, the rounds off the sentence that states them, and the code off the `<code_read>` block —
 // and it measures every prompt it receives, as the platform would. No key, no network.
