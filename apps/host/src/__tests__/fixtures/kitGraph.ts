@@ -57,7 +57,7 @@ export function readKitSwaps(): KitSwap[] {
   return swaps;
 }
 
-type DoMock = (path: string, factory: () => unknown) => void;
+type DoMock = (path: string, factory: () => Promise<Record<string, unknown>>) => void;
 
 /**
  * Make the calling file's module graph the kit page's: every swapped module resolves to its stub.
@@ -65,6 +65,6 @@ type DoMock = (path: string, factory: () => unknown) => void;
  */
 export function mockKitGraph(doMock: DoMock): KitSwap[] {
   const swaps = readKitSwaps();
-  for (const swap of swaps) doMock(swap.real, () => import(/* @vite-ignore */ swap.stub));
+  for (const swap of swaps) doMock(swap.real, () => import(/* @vite-ignore */ swap.stub) as Promise<Record<string, unknown>>);
   return swaps;
 }

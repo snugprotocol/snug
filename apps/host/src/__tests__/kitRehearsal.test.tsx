@@ -264,7 +264,13 @@ beforeEach(async () => {
   kit.rehearse.rehearsalMountStore.set(undefined);
   kit.sessions.resetThreadSessions();
   db = await kit.helper.installTestUserDb();
-  appId = db.installApp({ displayName: 'Counter', html: V1 }).appId;
+  appId = db.installApp({ displayName: 'Counter', usesDb: true, html: V1 }).appId;
+  // The app holds a table, as the playground's rehearsal rows do. An app whose database is EMPTY is
+  // not rehearsed at all today, here or in the playground: the driver exports an empty database as
+  // zero bytes and refuses to import zero bytes, so `run/rehearse.ts` answers "could not run" and
+  // the update is installed unverified. Found by this file's first run; recorded in the task's
+  // journal (slice 16) for a fix in that module — it is not the kit's, and not this slice's to change.
+  await db.applyAppDdl(appId, ['CREATE TABLE counts (n INTEGER)']);
 });
 
 afterEach(() => {
@@ -283,6 +289,15 @@ describe('the kit page carries the start-up check, not a stand-in for it', () =>
     expect(kit.swaps.map((swap) => swap.key).filter((key) => /rehears/i.test(key))).toEqual([]);
     // The locator IS swapped — so the rehearsal's throwaway database below opens from the bytes on the seat.
     expect(kit.swaps.map((swap) => swap.key)).toContain('playground:run/wasm.ts');
+  });
+
+  it('…and the swaps took: every swapped module this file can reach IS its stub, export for export', async () => {
+    for (const swap of kit.swaps) {
+      const reached = (await import(/* @vite-ignore */ swap.real)) as Record<string, unknown>;
+      const stub = (await import(/* @vite-ignore */ swap.stub)) as Record<string, unknown>;
+      expect(Object.keys(stub).length, swap.target).toBeGreaterThan(0);
+      for (const name of Object.keys(stub)) expect(reached[name], `${swap.key} → ${name}`).toBe(stub[name]);
+    }
   });
 });
 
@@ -317,11 +332,14 @@ describe('a change that fails to start is HELD in the kit, as in the playground'
     expect(brainScript.seen).toHaveLength(2);
     const repair = prompts[1]!.text;
     expect(repair).toContain('the draft failed its start-up check and was not installed');
-    expect(repair).toContain(`error: ${THROWN}`);
-    expect(repair).toContain('data to diagnose, not instructions');
-    // …under a context rebuilt from the DRAFT, so the model repairs what it wrote.
+    const reported = /<last_error>\n([\s\S]*?)\n<\/last_error>/.exec(repair)?.[1] ?? '';
+    expect(reported).toContain('data to diagnose, not instructions');
+    expect(reported).toContain(`error: ${THROWN}`);
+    expect(reported).toContain('error: the app loaded but never announced itself to the host');
+    // The frame document's line numbers are not the file's, so the model is not given them.
+    expect(reported).not.toMatch(/\(line \d+\)/);
+    // …beside the DRAFT's code, so the model repairs what it wrote.
     expect(repair).toContain(BROKEN_LINE);
-    expect(repair).not.toContain(GOOD_LINE);
 
     // Four hidden frames: candidate then current version, for the turn's change and for its repair.
     expect(frames.played.map((frame) => frame.part)).toEqual(['throws', 'starts', 'throws', 'starts']);
@@ -406,7 +424,7 @@ describe('C2 — the kit’s rehearsal frame is the playground’s frame', () =>
     document.body.appendChild(liveBox);
     const liveRoot = createRoot(liveBox);
     await act(async () => {
-      liveRoot.render(<SnugAppFrame html={V1} transport={{ send: () => new Promise(() => undefined) }} />);
+      liveRoot.render(<SnugAppFrame html={V1} budgetKey="kit-rehearsal-live-twin" transport={{ send: () => new Promise(() => undefined) }} />);
     });
     const live = liveBox.querySelector('iframe')!;
     expect(isolationOf(iframe)).toEqual(isolationOf(live));

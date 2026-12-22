@@ -2,7 +2,7 @@
 // own source aliased in, as the desktop does (ADR-0021 D9); what differs is the OUTPUT: one
 // self-contained page. Every chunk is inlined (`inlineDynamicImports`), every asset becomes
 // a data URL, the entry script and the stylesheet are folded into the html by
-// `inlineSingleFile`, and twenty modules are swapped by resolved path (`swapResolved`, whose
+// `inlineSingleFile`, and eighteen modules are swapped by resolved path (`swapResolved`, whose
 // dead-swap guard fails the build if a swap stops being hit): the starter source (the ≈ 1 MB
 // of starter bytes load on click — AC14), the sql.js locator (the engine rides as bytes — P4),
 // and the chat's data lane — `agent/chatRouter`, `agent/laneTools`, `agent/accessProposeTool`,
@@ -25,11 +25,14 @@
 // mode exists only where the shell hands the page a custody seat (`SnugPlatform.chatgptPlan`,
 // ADR-0078 §1), and no kit platform carries one — `availableModes()` never offers it, a stored
 // `chatgpt` mode is coerced away, and the keeper's only reachable answers are its no-seat ones,
-// which the stubs give inertly (no loud throw: boot and the scheduler DO reach them). The update
-// check — `run/rehearse` and its hidden frame `run/RehearsalHost` (TASK-20261221-proven-updates
-// slice 5) — is swapped for a third reason: it is REACHED (a kit turn changes apps), but the page
-// is at its size ceiling and the check is a quality signal, never a guard, so its stub gives the
-// check's own "could not run" answer and a kit commit is `unverified`.
+// which the stubs give inertly (no loud throw: boot and the scheduler DO reach them).
+// NOT SWAPPED, and it must stay that way: the update check — `run/rehearse` and its hidden frame
+// `run/RehearsalHost`. A kit turn changes apps, so the check is REACHED; with it swapped out
+// (TASK-20261221-proven-updates slice 5, to stay under the page's size limit) the kit shipped
+// updates with no start-up check. The owner chose to raise the limit and cut nothing (Q5.1,
+// 2026-12-22; slice 16), so the page carries the real modules: `kitDeadLanes.test.ts` §10 pins the
+// table without them, and `kitRehearsal.test.tsx` runs a held and an installed update on this
+// file's own table.
 // The knowledge package's content module is rewritten without the prompt files nothing
 // shipped reads — everything under `skills/` and the store's `README.md` (`dropPromptFiles`,
 // whose dead-rule guard fails the build the same way; TASK-20261010-host-broker PR-3,
@@ -88,11 +91,6 @@ export default defineConfig({
       // The scheduled agent → a stub that names the fact: every kit brain is refused or degraded
       // before the executors' lazy import reaches it (TASK-20261010-host-broker PR-4, D-PR4-15).
       [`${playgroundSrc}/schedule/appAgent.ts`]: here('./src/stubs/appAgent.ts'),
-      // The update check → its own "could not run" answer and a host that renders nothing: the page
-      // is at its size ceiling, and the rehearsal is a quality signal, never a guard
-      // (TASK-20261221-proven-updates slice 5). A kit commit is `unverified`, as every update was.
-      [`${playgroundSrc}/run/rehearse.ts`]: here('./src/stubs/rehearse.ts'),
-      [`${playgroundSrc}/run/RehearsalHost.tsx`]: here('./src/stubs/RehearsalHost.tsx'),
       // The chat's cross-app card → stubs that render no card and refuse the apply by name: no kit
       // turn reaches the data lane that stages one (TASK-20261010-host-broker PR-5, D-PR5-16).
       [`${playgroundSrc}/agent/accessWriteCard.ts`]: here('./src/stubs/accessWriteCard.ts'),
