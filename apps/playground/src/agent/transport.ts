@@ -184,17 +184,20 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
         return { ok: false, code: guarded.code, message: guarded.message, retryable: guarded.retryable };
       }
       const outbound = guarded.wire;
+      // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
+      // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
+      // default (ADR-0078 §8) and, on a Claude key, no level at all. Read BEFORE the key: on a Claude
+      // key this can wait (bounded) for the account's model list, and a key replaced or removed in
+      // Settings meanwhile must not be the one this turn goes out on.
+      const effort = await effortForSend({ mode: options.mode, provider: options.provider }, options.model, options.unattended === true);
       // local talks to an unauthenticated endpoint; webllm runs IN the page; the host
       // brain is the host's own; the ChatGPT plan is a signed-in session the keeper holds —
       // none reads a provider key (webllm, host and chatgpt must not touch snug_secrets at all).
+      // The key is the LAST thing read before the adapter is built.
       const key =
         options.mode === 'local' || options.mode === 'webllm' || options.mode === 'host' || options.mode === 'chatgpt'
           ? undefined
           : await readKey(options.provider);
-      // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
-      // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
-      // default (ADR-0078 §8) and, on a Claude key, no level at all.
-      const effort = await effortForSend({ mode: options.mode, provider: options.provider }, options.model, options.unattended === true);
       const adapter = createTurnAdapter(
         {
           mode: options.mode,

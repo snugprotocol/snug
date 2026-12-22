@@ -100,6 +100,7 @@ import {
   providerModelsStore,
   providerStore,
   setAnthropicEffort,
+  setByokKey,
 } from '../state/mode.js';
 import { __resetNetStateForTests } from '../state/net.js';
 import { webgpuStore, webllmFlagStore } from '../state/webllm.js';
@@ -107,6 +108,7 @@ import {
   FAKE_KEY,
   HAIKU,
   OPUS,
+  OTHER_FAKE_KEY,
   SONNET,
   deferredResponse,
   fakeAnthropic,
@@ -601,6 +603,54 @@ describe('the bounded wait — a list the SEND itself asked for (no picker ever 
     expect(anthropic.messageCalls()).toHaveLength(1);
     expect('output_config' in anthropic.body()).toBe(false);
     expectOnlyAnthropic();
+  });
+});
+
+describe('the key is the LAST thing read before a turn is built — a send that waited for the list never goes out on a key the file no longer holds', () => {
+  /** "Anthropic has not answered" over a transport that honours an abort, as `fetch` does. */
+  const unansweredUntilAborted = (call: { init: RequestInit | undefined }): Promise<Response> =>
+    new Promise<Response>((_resolve, reject) => {
+      call.init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+    });
+
+  /**
+   * A send that is waiting, bounded, on a list asked for with the key the file held when it started.
+   * Wrapped in an object: an async function that returned the send itself would be awaited through it.
+   */
+  async function sendWaitingOnTheList(seat: Seat): Promise<{ sent: Promise<unknown> }> {
+    anthropic.models = unansweredUntilAborted;
+    void ensureAnthropicModels();
+    await settle();
+    expect(anthropicModelsStore.get().status).toBe('loading');
+    expect(header(anthropic.modelCalls()[0], 'x-api-key')).toBe(FAKE_KEY);
+    const sent = seat.send();
+    await settle();
+    await settle();
+    expect(anthropic.messageCalls(), 'nothing is sent while the list is out').toHaveLength(0);
+    return { sent };
+  }
+
+  it.each(SEATS.filter((seat) => seat.attended))('$name: the key is REPLACED during the wait — the turn carries the key the file holds now', async (seat) => {
+    const { sent } = await sendWaitingOnTheList(seat);
+    await setByokKey('anthropic', OTHER_FAKE_KEY);
+    await sent;
+    expect(anthropic.messageCalls()).toHaveLength(1);
+    expect(anthropic.messageCalls()[0]?.url).toBe(MESSAGES_URL);
+    expect(header(anthropic.messageCalls()[0], 'x-api-key'), 'the turn goes out on the key saved last').toBe(OTHER_FAKE_KEY);
+    // The list that was out belonged to the key that is gone: nothing it would have said rides this turn.
+    expect('output_config' in anthropic.body()).toBe(false);
+    expect(anthropic.body().max_tokens).toBe(ADAPTER_MAX_TOKENS);
+    expect(anthropicSpy().mock.calls.map(([options]) => options.apiKey)).toEqual([OTHER_FAKE_KEY]);
+    expect(anthropic.calls.every((call) => new URL(call.url).origin === 'https://api.anthropic.com')).toBe(true);
+  });
+
+  it.each(SEATS.filter((seat) => seat.attended))('$name: the key is CLEARED during the wait — no turn leaves on the key that was removed', async (seat) => {
+    const { sent } = await sendWaitingOnTheList(seat);
+    await setByokKey('anthropic', '');
+    // What the seat answers without a key is its own, older rule (the demo brain, or an honest "no key").
+    await sent.catch(() => undefined);
+    expect(anthropic.messageCalls(), 'nothing is sent to Anthropic once the key is gone').toHaveLength(0);
+    expect(anthropicSpy()).not.toHaveBeenCalled();
   });
 });
 
