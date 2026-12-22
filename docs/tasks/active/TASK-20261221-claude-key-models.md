@@ -94,7 +94,7 @@
 | 2 | Adapters: Messages wire sends the level, carries thinking blocks, names a refusal, scrubs the key | 1 | opus | high | done | 431d6ff |
 | 3 | Playground state: account list per key generation, level row, one effort read per send, adapter arm | 2 | fable | high | done | 1db43c0 |
 | 4 | Playground UI: Settings, chip, app pin and builder selects offer account models and levels | 3 | fable | high | done | d1ee74c |
-| 5 | Docs: ADR-0083, the Max/Team credits line, threat-model row, architecture, code-map, next-steps | 4 | fable | high | in-progress | |
+| 5 | Docs: ADR-0083, the Max/Team credits line, threat-model row, architecture, code-map, next-steps | 4 | fable | high | done | 4a54257 |
 | 6 | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1,2,3,4,5 | opus | high | open | |
 
 ## Owner questions
@@ -474,3 +474,21 @@ Only [stop-list](../../engineering/PROCESS.md#when-the-agent-stops-for-the-owner
 - **Carried to the close-out's AI review (slice 4's notes):** the unsendable-key state is not a row of the list-state matrix; the chip's live region can arrive with its text when the popover opens mid-fetch, and two regions can say "asking…"; a key change during a retry keeps the button busy up to the 10 s timeout; `.btn[aria-disabled='true']` has no dimmed style; the header selects have no asking state; a test file's header comment states the unlisted suffix without its condition.
 - **For the owner, when both tasks are on `main`:** the host kit is at 2,742,727 B on this branch and over its 2,750,000-byte gate on `TASK-20261221-proven-updates` (its Q5.1); merged together they are over. This branch alone passes.
 - State: slices 1–4 done; slice 5 in progress.
+
+### 2026-12-21 — slice 5 (fable/high)
+- **Changed**: ADR-0083, its README line, the status lines of 0036, 0046 and 0078; `planCredits` in `ui/claudeKeyCopy.ts`, shown under the Anthropic key field; threat model v3.15 (four C1 rows, R-135 … R-137, R-129 narrowed); architecture; code map; next-steps.
+- **Tests**: `pnpm run check-context-budget` · tree 4a54257 · exit 0
+- **Tests**: `pnpm run check-threat-model` · tree 4a54257 · exit 0
+- **Tests**: `pnpm --filter playground exec vitest run --no-file-parallelism src/__tests__/claudeKeyCopy.test.ts` · tree 4a54257 · exit 0
+- **Tests**: `pnpm --filter playground test` · tree 4a54257 · exit 0
+- **Tests**: `pnpm --filter host test` · tree 4a54257 · exit 0
+- **Tests**: `pnpm --filter host build && node scripts/check-host-kit.mjs` · tree 4a54257 · exit 0
+- **Tests**: `pnpm --filter playground test:e2e claude-key-models.spec.ts --trace off` · tree 4a54257 · exit 0
+- **The credits line**: "Max, Ultra and Team plans include monthly credits for the Claude Platform. once you link a Claude Console organization to your plan, a key from that organization draws from them." — https://support.claude.com/en/articles/17154008, read 2026-12-21; it rests on "Max, Ultra, and Team plans include monthly credits for the Claude Platform.", "To claim your credit, you link a Claude Console organization to your plan." and "Everyone with an API key in the linked organization draws from the same balance."
+- **Deviations**:
+  1. The article now names Ultra, so the line does.
+  2. Every sentence ADR-0083 quotes was read again on the live pages today.
+  3. Paths beyond the plan's list: the three amended ADRs, `claudeKeyPickers.test.tsx`, `code-map/host.md` and `code-map.md` (the kit swaps eighteen modules now).
+  4. Code-map counts: `update-code-map-counts.mjs --from` a green adapters and playground run; the close-out's root run refreshes the rest.
+  5. Next-steps also carries the OpenAI error body forwarded unscrubbed.
+  6. Kit size 2,743,037 of 2,750,000.
