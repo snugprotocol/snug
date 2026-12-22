@@ -74,7 +74,7 @@ import { useOllama } from '../state/ollama.js';
 import { useBrain } from '../state/webllm.js';
 import { ACCOUNT_DEFAULT_CHOICE, AccountModelOptions } from '../ui/AccountModelOptions.js';
 import { CHATGPT_DEFAULT_CHOICE, ChatgptModelOptions } from '../ui/ChatgptModelOptions.js';
-import { CLAUDE_KEY_COPY, claudeListNote } from '../ui/claudeKeyCopy.js';
+import { CLAUDE_KEY_COPY, claudeListNote, claudeUnlistedSuffix } from '../ui/claudeKeyCopy.js';
 import { ManageUsageLink } from '../ui/ManageUsageLink.js';
 import { useDismissableMenu } from '../ui/useDismissableMenu.js';
 
@@ -399,7 +399,10 @@ function StatusChip(): ReactElement {
  * The Claude key option's two controls in the chip's popover: the key's default model over the
  * ACCOUNT's list (API order, `display_name` as text; the catalogue, labelled, when the list could not
  * be fetched) and the thinking level, only for levels the chosen model marks supported. A failure is
- * the sentence page state holds, shown as it stands.
+ * the sentence page state holds, shown as it stands. A chosen model the list on screen lacks is
+ * "(not on your account)" only over the account's own list for this key — over the catalogue it is
+ * "(not listed)" (`claudeUnlistedSuffix`, the one rule). While the first answer for the key is on its
+ * way the popover says so, in a status region that is there before it speaks.
  */
 function ClaudeKeyMenu(): ReactElement {
   const list = useAnthropicModels();
@@ -408,6 +411,7 @@ function ClaudeKeyMenu(): ReactElement {
   const view = anthropicModelView(list, stored);
   const note = claudeListNote(view);
   const value = stored ?? ACCOUNT_DEFAULT_CHOICE;
+  const asking = list.status === 'loading' && !view.fromAccount;
   return (
     <>
       <label className="brain-menu-tier">
@@ -422,10 +426,14 @@ function ClaudeKeyMenu(): ReactElement {
             models={view.models}
             // What a turn runs on with nothing chosen — the one derivation, by the account's name for it.
             defaultLabel={`default (${anthropicModelView(list, undefined).defaultName})`}
-            unlistedSuffix={CLAUDE_KEY_COPY.unlisted}
+            unlistedSuffix={claudeUnlistedSuffix(view)}
             value={value}
           />
         </select>
+        {/* Always here while the popover is open, so its text changes rather than arrives; empty, it is out of the layout. */}
+        <span className={asking ? 'brain-menu-hint' : 'visually-hidden'} role="status" data-testid="brain-menu-models-loading">
+          {asking ? CLAUDE_KEY_COPY.loading : ''}
+        </span>
         {view.failure !== undefined ? (
           <span className="brain-menu-hint" role="alert" data-testid="brain-menu-models-failure">
             {view.failure.message}

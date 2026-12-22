@@ -11,7 +11,7 @@ import { ANTHROPIC_ERROR_SENTENCES } from '@snugprotocol/adapters';
 import { describe, expect, it } from 'vitest';
 
 import { ANTHROPIC_KEY_UNSENDABLE_SENTENCE } from '../state/anthropicModels.js';
-import { CLAUDE_KEY_COPY, claudeGroupNote, claudeListNote } from '../ui/claudeKeyCopy.js';
+import { CLAUDE_KEY_COPY, claudeGroupNote, claudeListNote, claudeUnlistedSuffix } from '../ui/claudeKeyCopy.js';
 
 const SRC = path.resolve(__dirname, '..');
 
@@ -19,6 +19,7 @@ describe('the Claude key option’s UI words, one home', () => {
   it('each key says exactly this', () => {
     expect(CLAUDE_KEY_COPY).toEqual({
       unlisted: '(not on your account)',
+      notListed: '(not listed)',
       catalogue: 'showing Snug’s standard Claude models — not from your account.',
       stale: 'showing the models your account listed earlier in this session — not refreshed.',
       catalogueGroup: 'not from your account',
@@ -37,6 +38,25 @@ describe('the Claude key option’s UI words, one home', () => {
     expect(claudeGroupNote({ failure, stale: true })).toBe(CLAUDE_KEY_COPY.staleGroup);
     expect(claudeListNote({ failure, stale: false })).toBe(CLAUDE_KEY_COPY.catalogue);
     expect(claudeGroupNote({ failure, stale: false })).toBe(CLAUDE_KEY_COPY.catalogueGroup);
+  });
+
+  it('what follows a chosen id the list lacks: the claim about the account over the account’s own list, "(not listed)" over anything else', () => {
+    expect(claudeUnlistedSuffix({ fromAccount: true })).toBe('(not on your account)');
+    expect(claudeUnlistedSuffix({ fromAccount: false })).toBe('(not listed)');
+  });
+
+  it('no surface says "(not on your account)" on its own — each takes the words from the one rule', () => {
+    // In code, not in a comment.
+    const code = (file: string): string => readFileSync(path.join(SRC, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1');
+    for (const file of ['ui/AccountModelOptions.tsx', 'views/SettingsView.tsx', 'views/BrainChip.tsx', 'run/ModelSelect.tsx', 'run/BuilderModelSelect.tsx']) {
+      const source = code(file);
+      expect(source.includes('CLAUDE_KEY_COPY.unlisted'), `${file} makes the claim unconditionally`).toBe(false);
+      expect(source.includes('not on your account'), `${file} retypes the claim`).toBe(false);
+    }
+    // The three that render a chosen id the list lacks ask the rule (the builder's select renders `ModelSelect`'s groups).
+    for (const file of ['views/SettingsView.tsx', 'views/BrainChip.tsx', 'run/ModelSelect.tsx']) {
+      expect(code(file), file).toMatch(/claudeUnlistedSuffix\(/);
+    }
   });
 
   it('no surface retypes a failure sentence or matches on one — each shows `failure.message`', () => {

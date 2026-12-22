@@ -42,7 +42,9 @@
 // In the list, the header's geometry is the same with and without a failure (pinned by
 // `e2e/claude-key-models.spec.ts`). This session's earlier list or else the reviewed
 // catalogue is offered, its group labelled as what it is; a pinned model the list lacks stays listed,
-// selected and routed, marked "(not on your account)". OpenAI keeps the catalogue.
+// selected and routed — marked "(not on your account)" only over the account's own list for a key
+// that is there, and "(not listed)" over the catalogue (`claudeUnlistedSuffix`, the one rule: nobody
+// knows what an account has until it has answered). OpenAI keeps the catalogue.
 
 import { useId } from 'react';
 import type { ReactElement } from 'react';
@@ -53,7 +55,7 @@ import { anthropicModelView, byokModelOptions, useAnthropicModels, type Anthropi
 import { appPinFamily, pinFamilyApplies, setAppModel, setAppPin, useAppModel, useAppProvider } from '../state/appModel.js';
 import { chatgptModelView, useChatgptPlan } from '../state/chatgptPlan.js';
 import { CHATGPT_DEFAULT_CHOICE, ChatgptModelOptions } from '../ui/ChatgptModelOptions.js';
-import { CLAUDE_KEY_COPY, claudeGroupNote } from '../ui/claudeKeyCopy.js';
+import { claudeGroupNote, claudeUnlistedSuffix } from '../ui/claudeKeyCopy.js';
 import {
   KEYED_PROVIDERS,
   MODE_LABELS,
@@ -121,15 +123,16 @@ export function ByokGroupOptions({ group }: { group: ByokModelGroup }): ReactEle
 /**
  * A keyed provider's group for the per-app pin and the builder's select — ONE derivation, so the two
  * cannot list different models. The Anthropic group is the account's list when this page has it; a
- * `chosen` id the list lacks is appended (Rule 3), marked as not on the account when the list IS the
- * account's and as not listed otherwise; the group's label says when the provider's key is missing
- * and when the Claude list is not a fresh one from the account — and `note` then carries why.
+ * `chosen` id the list lacks is appended (Rule 3), marked as not on the account ONLY when the list is
+ * the account's own for a key that is there, and as not listed otherwise (the catalogue, a provider
+ * whose key is gone, OpenAI); the group's label says when the provider's key is missing and when the
+ * Claude list is not a fresh one from the account — and `note` then carries why.
  */
 export function byokModelGroup(provider: KeyedProvider, claude: AnthropicModelsState, chosen: string | undefined, missingKey = false): ByokModelGroup {
   const options = byokModelOptions(provider, claude).map((m) => ({ id: m.id, label: m.label }));
-  const fromAccount = provider === 'anthropic' && claude.models !== undefined;
   if (chosen !== undefined && !options.some((o) => o.id === chosen)) {
-    options.push({ id: chosen, label: `${chosen} ${fromAccount ? CLAUDE_KEY_COPY.unlisted : '(not listed)'}` });
+    const fromAccount = provider === 'anthropic' && !missingKey && claude.models !== undefined;
+    options.push({ id: chosen, label: `${chosen} ${claudeUnlistedSuffix({ fromAccount })}` });
   }
   // A missing key is the group's own mark: no list was asked for, so there is no failure to name.
   const failure = provider === 'anthropic' && !missingKey ? claude.failure : undefined;

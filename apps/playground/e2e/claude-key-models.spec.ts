@@ -16,7 +16,10 @@
 //     — lessons/browsers.md). In the two header selects the sentence is the Claude group's last row —
 //     one that cannot be chosen — and the select's accessible description, so the run header's
 //     geometry is THE SAME with and without a failure: measured 2026-12-21, the sentence as a visible
-//     note beside the select widened its label by 34 px and squeezed the next control.
+//     note beside the select widened its label by 34 px and squeezed the next control;
+//   - the KEYBOARD: "try again" pressed with Enter stays the focused control while Anthropic is asked
+//     again (held open here) and when it fails again, and a retry that works hands focus to the model
+//     select — a real browser's focus, which drops to `<body>` when a focused control is removed.
 //
 // A MEASURED FACT THIS SPEC DOES NOT FIX (recorded as an annotation, and in the task's journal): an
 // owned app's header with a key saved already scrolls a 375 px page sideways — by 21 px on the
@@ -75,12 +78,14 @@ interface FakeAnthropic {
   readonly others: Request[];
   /** What the models endpoint answers next. */
   status: number;
+  /** While set, a models request is held open — "Anthropic has not answered yet" — until it resolves. */
+  hold: Promise<void> | undefined;
 }
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
 
 async function routeAnthropic(page: Page): Promise<FakeAnthropic> {
-  const fake: FakeAnthropic = { lists: [], others: [], status: 200 };
+  const fake: FakeAnthropic = { lists: [], others: [], status: 200, hold: undefined };
   await page.route('https://api.anthropic.com/**', async (route) => {
     const request = route.request();
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
@@ -89,6 +94,7 @@ async function routeAnthropic(page: Page): Promise<FakeAnthropic> {
       return route.fulfill({ status: 500, headers: CORS, contentType: 'application/json', body: '{}' });
     }
     fake.lists.push(request);
+    if (fake.hold !== undefined) await fake.hold;
     if (fake.status !== 200) return route.fulfill({ status: fake.status, headers: CORS, contentType: 'application/json', body: '{}' });
     return route.fulfill({
       status: 200,
@@ -257,6 +263,41 @@ test.describe('the Claude key’s models and levels (TASK-20261221-claude-key-mo
     await expect(page.getByTestId('anthropic-models-retry')).toBeVisible();
     await expectNoHorizontalScroll(page);
 
+    // ---- The keyboard on "try again": Enter, and focus never leaves the button while Anthropic is asked — nor when it fails again. ----
+    const retry = page.getByTestId('anthropic-models-retry');
+    let answer!: () => void;
+    anthropic.hold = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(retry).toHaveAttribute('aria-busy', 'true');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    // Never the `disabled` attribute: a focused control that becomes disabled loses the keyboard.
+    expect(await retry.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(false);
+    await expect(retry).toBeFocused();
+    // What is happening is said, in the status region; the earlier list stays where it was.
+    const asking = page.getByTestId('anthropic-models-loading');
+    await expect(asking).toHaveAttribute('role', 'status');
+    await expect(asking).toHaveText(CLAUDE_KEY_COPY.loading);
+    await expect(asking).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(settingsModel.locator('option')).toHaveText(['provider default (Sonnet 5 (as the account names it))', ...NAMES]);
+    // A second press while it is out asks nothing more.
+    await page.keyboard.press('Enter');
+    expect(anthropic.lists).toHaveLength(3);
+    anthropic.hold = undefined;
+    answer();
+    await expect(failure).toHaveText(UNAVAILABLE!, { timeout: 15_000 });
+    await expect(retry).toBeFocused();
+    await expect(retry).toHaveAttribute('aria-busy', 'false');
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    // The region is still on the page, silent — it was there before it spoke, and is after.
+    await expect(asking).toHaveCount(1);
+    await expect(asking).toHaveText('');
+    expect(anthropic.lists).toHaveLength(3);
+    await expectNoHorizontalScroll(page);
+
     // The build page, 375 px: the sentence is the group's last row and the select's description.
     await page.getByRole('link', { name: 'build' }).click();
     await expect(builderModel.locator('optgroup')).toHaveAttribute('label', `Anthropic (${CLAUDE_KEY_COPY.staleGroup})`);
@@ -287,5 +328,19 @@ test.describe('the Claude key’s models and levels (TASK-20261221-claude-key-mo
     await expect(failure).toHaveCount(0, { timeout: 15_000 });
     await expect(page.getByTestId('anthropic-models-note')).toHaveCount(0);
     await expect(page.locator('body')).not.toContainText(FAKE_KEY);
+
+    // ---- And by the keyboard: a retry that WORKS takes the button away — focus goes to the model select, never to <body>. ----
+    anthropic.status = 503;
+    await page.getByRole('link', { name: 'build' }).click();
+    await page.getByRole('link', { name: 'settings' }).click();
+    await expect(failure).toHaveText(UNAVAILABLE!, { timeout: 15_000 });
+    anthropic.status = 200;
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0, { timeout: 15_000 });
+    await expect(retry).toHaveCount(0);
+    await expect(settingsModel).toBeFocused();
+    await expect(settingsModel.locator('option')).toHaveText(['provider default (Sonnet 5 (as the account names it))', ...NAMES]);
+    await expectNoHorizontalScroll(page);
   });
 });

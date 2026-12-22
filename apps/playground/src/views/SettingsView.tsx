@@ -21,13 +21,13 @@
 // half lives in the local section, its subscription half in the subscription section,
 // and byok defaults are per-provider now.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import { ANTHROPIC_ERROR_CODES, popularModelsFor } from '@snugprotocol/adapters';
 
-import { anthropicModelView, refreshAnthropicModels, useAnthropicModels } from '../state/anthropicModels.js';
+import { anthropicModelView, anthropicModelsStore, refreshAnthropicModels, useAnthropicModels } from '../state/anthropicModels.js';
 import {
   availableModes,
   confirmEndpoints,
@@ -84,7 +84,7 @@ import { ADAPTER_DEFAULTS, labelFor, PROVIDER_LABELS } from '../run/ModelSelect.
 import { ACCOUNT_DEFAULT_CHOICE, AccountModelOptions } from '../ui/AccountModelOptions.js';
 import { Button } from '../ui/Button.js';
 import { Card } from '../ui/Card.js';
-import { CLAUDE_KEY_COPY, claudeListNote } from '../ui/claudeKeyCopy.js';
+import { CLAUDE_KEY_COPY, claudeListNote, claudeUnlistedSuffix } from '../ui/claudeKeyCopy.js';
 import { ExternalLink } from '../ui/ExternalLink.js';
 import { EULA_TEXT } from '../legal/eula.js';
 import { isLocalEndpointHost, localEndpointHostOf } from '../security/privateHost.js';
@@ -603,9 +603,20 @@ function ByokProvidersRows(): ReactElement {
  * A list that could not be fetched is named HERE, by `failure.message` exactly as page state holds it
  * (the adapter's sentence for what Anthropic answered, the page's own for a key it never sent — never
  * retyped, never matched on), with this session's earlier list or else the reviewed catalogue offered
- * and labelled as what it is. The model the user chose still routes; one the list lacks is shown
- * "(not on your account)" and stays selected. Only a list Anthropic could not be reached for offers
- * "try again" — a key Anthropic refused is fixed by another key, not another try.
+ * and labelled as what it is. The model the user chose still routes and stays selected. One the list
+ * on screen lacks is "(not on your account)" ONLY when that list is the account's own for this key;
+ * over the catalogue — no answer yet, a first fetch that failed — nobody knows what the account has,
+ * and it is "(not listed)" (`claudeUnlistedSuffix`, the one rule).
+ *
+ * Only a list Anthropic could not be reached for offers "try again" — a key Anthropic refused is
+ * fixed by another key, not another try. THE KEYBOARD STAYS ON IT: while Anthropic is asked again the
+ * button stays where it is — busy and `aria-disabled`, never `disabled` or unmounted, either of which
+ * drops keyboard focus to `<body>` — so a retry that fails again leaves focus on the control that
+ * tries once more. When the answer takes the button away (the list came, or the key was refused),
+ * focus moves to the model select first: the control the list fills.
+ *
+ * "asking Anthropic for your models…" is the TEXT of a status region that is on the page before it
+ * speaks: a live region inserted together with its text is not announced by every screen reader.
  */
 function ClaudeKeyModelRows(): ReactElement {
   const list = useAnthropicModels();
@@ -614,6 +625,25 @@ function ClaudeKeyModelRows(): ReactElement {
   const view = anthropicModelView(list, stored);
   const note = claudeListNote(view);
   const value = stored ?? ACCOUNT_DEFAULT_CHOICE;
+  const modelSelect = useRef<HTMLSelectElement>(null);
+  const retryRow = useRef<HTMLDivElement>(null);
+  // "try again" was pressed and Anthropic has not answered it yet.
+  const [retrying, setRetrying] = useState(false);
+  const unreachable = view.failure?.code === ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE;
+  // Said while the FIRST answer for this key is on its way, and through a retry the user asked for.
+  // A refresh nobody asked for, over a list already on screen, puts nothing in doubt and says nothing.
+  const asking = list.status === 'loading' && (!view.fromAccount || retrying);
+
+  const retry = (): void => {
+    setRetrying(true);
+    void refreshAnthropicModels().then(() => {
+      // The answer is in, and unless Anthropic was unreachable again the row is about to go.
+      const again = anthropicModelsStore.get().failure?.code === ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE;
+      if (!again && retryRow.current?.contains(document.activeElement) === true) modelSelect.current?.focus();
+      setRetrying(false);
+    });
+  };
+
   return (
     <>
       <div className="provider-model-row">
@@ -623,6 +653,7 @@ function ClaudeKeyModelRows(): ReactElement {
         <select
           id="provider-model-anthropic"
           data-testid="provider-model-anthropic"
+          ref={modelSelect}
           value={value}
           onChange={(event) => setProviderModel('anthropic', event.target.value === ACCOUNT_DEFAULT_CHOICE ? undefined : event.target.value)}
         >
@@ -630,7 +661,7 @@ function ClaudeKeyModelRows(): ReactElement {
             models={view.models}
             // What a turn runs on with nothing chosen — the one derivation, by the account's name for it.
             defaultLabel={`provider default (${anthropicModelView(list, undefined).defaultName})`}
-            unlistedSuffix={CLAUDE_KEY_COPY.unlisted}
+            unlistedSuffix={claudeUnlistedSuffix(view)}
             value={value}
           />
         </select>
@@ -657,11 +688,11 @@ function ClaudeKeyModelRows(): ReactElement {
           </select>
         </div>
       ) : null}
-      {list.status === 'loading' && !view.fromAccount ? (
-        <span className="hint" role="status" data-testid="anthropic-models-loading">
-          {CLAUDE_KEY_COPY.loading}
-        </span>
-      ) : null}
+      {/* Always here, so its text CHANGES rather than arrives; empty, it is out of the layout (this
+          row is a flex column with a gap — an empty box in the flow would still take one). */}
+      <span className={asking ? 'hint' : 'visually-hidden'} role="status" data-testid="anthropic-models-loading">
+        {asking ? CLAUDE_KEY_COPY.loading : ''}
+      </span>
       {view.failure !== undefined ? (
         <p className="error-note" role="alert" data-testid="anthropic-models-failure" data-code={view.failure.code}>
           {view.failure.message}
@@ -672,9 +703,9 @@ function ClaudeKeyModelRows(): ReactElement {
           {note}
         </span>
       ) : null}
-      {view.failure?.code === ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE ? (
-        <div className="field-row">
-          <Button data-testid="anthropic-models-retry" onClick={() => void refreshAnthropicModels()}>
+      {unreachable || retrying ? (
+        <div className="field-row" ref={retryRow}>
+          <Button data-testid="anthropic-models-retry" aria-busy={retrying} aria-disabled={retrying} onClick={retrying ? undefined : retry}>
             {CLAUDE_KEY_COPY.retry}
           </Button>
         </div>
