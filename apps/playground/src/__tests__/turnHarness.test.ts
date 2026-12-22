@@ -469,6 +469,16 @@ describe('a read by line numbers, after an edit, is the lines of it that are sti
     expect(recut([10, 20], [5, 4, NEW], [16, 17, []], [8, 13, NEW])).toEqual({ range: '10–16', code: ['line 12', 'line 13', ...lines(16, 20)] });
   });
 
+  it('among lines that repeat, no line is counted both above the change and below it: two of three equal lines go, and a read of the first two keeps the first', () => {
+    const before = ['top', 'same', 'same', 'same', 'end'].join('\n');
+    const after = ['top', 'same', 'end'].join('\n');
+    const ledger = createActLedger();
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 2, endLine: 3 });
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 5, endLine: 5 });
+    ledger.noteChange(before, after, { edits: [{ oldString: 'same\nsame\nsame', newString: 'same' }] });
+    expect(ledger.reads(after, { maxChars: 10_000, maxResultChars: 4_000 })).toBe('[app code · line 2 of 3]\nsame\n\n[app code · line 3 of 3]\nend');
+  });
+
   it('several edits in ONE call are followed one by one: a read between two of them is moved by the one above it, not lost between them', () => {
     const ledger = createActLedger();
     ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 10, endLine: 20 });
@@ -479,15 +489,23 @@ describe('a read by line numbers, after an edit, is the lines of it that are sti
     expect(text.split('\n')).toEqual(['[app code · lines 9–19 of 39]', ...lines(10, 20)]);
   });
 
-  it('…and a call whose edits cannot be followed one by one is one change from its first line to its last: a read inside it is dropped, one outside it is exact', () => {
-    const ledger = createActLedger();
-    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 10, endLine: 20 });
-    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 33, endLine: 36 });
-    // The inputs named here are not what turned the one text into the other.
-    const after = FILE.replace('line 5\nline 6\n', 'line five-six\n').replace('line 30', 'line thirty');
-    ledger.noteChange(FILE, after, { edits: [{ oldString: 'no such text', newString: 'x' }, { oldString: 'line 30', newString: 'line thirty' }] });
-    const text = ledger.reads(after, { maxChars: 10_000, maxResultChars: 4_000 });
-    expect(text.split('\n')).toEqual(['[app code · lines 32–35 of 39]', ...lines(33, 36)]);
+  describe('…and a call whose edits cannot be followed one by one is ONE change from its first line to its last: a read inside it is dropped, one outside it is exact', () => {
+    const merged = FILE.replace('line 5\nline 6\n', 'line five-six\n').replace('line 30', 'line thirty');
+    const merge = { oldString: 'line 5\nline 6\n', newString: 'line five-six\n' };
+    const rewrite = { oldString: 'line 30', newString: 'line thirty' };
+    const rows: [string, string, { oldString: string; newString: string }[], string[]][] = [
+      // The first input is not in the text at all.
+      ['an input that does not apply', merged, [{ oldString: 'no such text', newString: 'x' }, rewrite], ['[app code · lines 32–35 of 39]', ...lines(33, 36)]],
+      // Both inputs apply — and the text they were said to produce has "line 2" gone as well.
+      ['inputs that apply but do not arrive at the text', merged.replace('line 2\n', ''), [merge, rewrite], ['[app code · lines 31–34 of 38]', ...lines(33, 36)]],
+    ];
+    it.each(rows)('%s', (_name, after, edits, shown) => {
+      const ledger = createActLedger();
+      ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 10, endLine: 20 });
+      ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 33, endLine: 36 });
+      ledger.noteChange(FILE, after, { edits });
+      expect(ledger.reads(after, { maxChars: 10_000, maxResultChars: 4_000 }).split('\n')).toEqual(shown);
+    });
   });
 });
 

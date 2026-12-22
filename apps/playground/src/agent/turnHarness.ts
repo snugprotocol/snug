@@ -11,7 +11,9 @@
 //   provider counted, else a calibrated estimate), when a reply is cut by the output limit, or
 //   when the provider refuses a request for its size, the segment ENDS and the next one starts
 //   from a single host-written message — the handoff note — under a per-turn block rebuilt from
-//   the draft. Nothing of the old transcript is replayed. The draft carries every edit.
+//   the draft. Nothing of the old transcript is replayed. The draft carries every edit. A cut
+//   reply ends its segment even when the act has no segment left to hand it to: the act ends
+//   there, and the reply is not sent back.
 //
 //   ONE ALLOWANCE PER USER ACT. Every segment of the act — the first call, a handoff, an overflow
 //   retry, a repair round, the follow-up, a lane's hand-over to the builder — draws from one pool
@@ -42,7 +44,7 @@ import {
 import { APP_DOC_WRITE_TOOL_NAME, RUNTIME_CONTRACT_WRITE_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
 
 import { estimateTokens } from './contextBudget.js';
-import type { EditOp } from './edits.js';
+import { applyEdits, type EditOp } from './edits.js';
 import { APP_READ_TOOL_NAME, fillWorkspacePrompt, readApp, type HandoffCause } from './workspaceTools.js';
 
 /**
@@ -188,20 +190,87 @@ function clampLine(text: string, max: number): string {
   return line.length > max ? `${line.slice(0, Math.max(0, max - 1))}…` : line;
 }
 
-function countLines(text: string, end: number = text.length): number {
+function countLines(text: string): number {
   let lines = 1;
-  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines += 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines += 1;
   return lines;
 }
 
-/** Where one change to the draft sits: the first changed line, the last changed line BEFORE the change, and how far later lines moved. */
-function editSpan(before: string, after: string): { first: number; lastBefore: number; delta: number } {
-  const shortest = Math.min(before.length, after.length);
-  let prefix = 0;
-  while (prefix < shortest && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix += 1;
-  let suffix = 0;
-  while (suffix < shortest - prefix && before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)) suffix += 1;
-  return { first: countLines(before, prefix), lastBefore: countLines(before, before.length - suffix), delta: countLines(after) - countLines(before) };
+/**
+ * One change to the draft, in whole LINES: lines `first`–`lastBefore` of the text before it became
+ * lines `first`–`lastAfter` of the text after it. A range whose last line is `first − 1` is empty:
+ * the change only inserted lines, or only deleted them.
+ */
+interface LineSpan {
+  first: number;
+  lastBefore: number;
+  lastAfter: number;
+}
+
+/**
+ * Where one change sits: the lines between those the two texts share at the top and those they
+ * share at the bottom. Measured in lines, not characters — a deleted line and the line after it
+ * often begin alike, and a span measured in characters then ends one line late.
+ */
+function editSpan(before: string, after: string): LineSpan {
+  const was = before.split('\n');
+  const now = after.split('\n');
+  const shortest = Math.min(was.length, now.length);
+  let head = 0;
+  while (head < shortest && was[head] === now[head]) head += 1;
+  let tail = 0;
+  while (tail < shortest - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
+  return { first: head + 1, lastBefore: was.length - tail, lastAfter: now.length - tail };
+}
+
+/**
+ * The texts the draft passed through as ONE call's edits were applied, in order: `before`, one
+ * more per edit, `after` last — so each edit is a change of its own, and a read that lies between
+ * two edits of a call is moved by the one above it. The edit engine applies a call's edits one
+ * after another, so applying them one at a time retraces it; where that does not arrive at
+ * `after`, the call is taken as one change from its first changed line to its last.
+ */
+function editSteps(before: string, after: string, edits: readonly EditOp[]): string[] {
+  if (edits.length < 2) return [before, after];
+  const texts = [before];
+  let text = before;
+  for (const edit of edits) {
+    const applied = applyEdits(text, [edit]);
+    if (!applied.ok) return [before, after];
+    text = applied.html;
+    texts.push(text);
+  }
+  return text === after ? texts : [before, after];
+}
+
+interface LineWindow {
+  startLine: number;
+  endLine: number;
+}
+
+/**
+ * Where a window that was read is after one change — the lines of it that are still in the file,
+ * at the numbers they have now; `undefined` when none of them is left.
+ *   - A change below the window leaves it; a change above it moves it.
+ *   - A change INSIDE it stays part of it: the window grows or shrinks around what was written.
+ *   - A change that reaches past one end of the window leaves the lines on its other side. What
+ *     replaced the rest began or ended outside what was read, and is not shown as if it had been.
+ *   - A window whose every line was changed or deleted is forgotten: the lines that now carry its
+ *     numbers are other code.
+ */
+function movedWindow(window: LineWindow, span: LineSpan): LineWindow | undefined {
+  const { startLine, endLine } = window;
+  const { first, lastBefore, lastAfter } = span;
+  const delta = lastAfter - lastBefore;
+  if (endLine < first) return window;
+  if (first < startLine && lastBefore < startLine) return { startLine: startLine + delta, endLine: endLine + delta };
+  const moved: LineWindow =
+    startLine <= first && lastBefore <= endLine
+      ? { startLine, endLine: endLine + delta }
+      : first < startLine
+        ? { startLine: lastAfter + 1, endLine: endLine + delta }
+        : { startLine, endLine: first - 1 };
+  return moved.endLine >= moved.startLine ? moved : undefined;
 }
 
 interface RememberedRead {
@@ -232,7 +301,7 @@ export interface ActLedger {
   /** The edit ledger, oldest first; when it does not fit `maxChars` the oldest are counted, not listed. */
   changes(maxChars: number): string;
   effects(maxChars: number): string;
-  /** The windows last read, cut again from `html` as it is now — names where a read was by name, lines moved by every later edit. */
+  /** The windows last read, cut again from `html` as it is now — names where a read was by name; by lines, the lines of the read that are still there, moved by every later edit (one whose lines are all gone is not shown). */
   reads(html: string, room: { maxChars: number; maxResultChars: number }): string;
 }
 
@@ -262,13 +331,16 @@ export function createActLedger(): ActLedger {
       if (step?.edits !== undefined) {
         const parts = step.edits.map((edit) => (edit.newString === '' ? `removed ${side(edit.oldString)}` : `replaced ${side(edit.oldString)} with ${side(edit.newString)}`));
         changes.push(`edit — ${parts.join('; ')}`);
-        const span = editSpan(before, after);
-        reads = reads.map((read) => {
-          if (read.startLine === undefined || read.endLine === undefined) return read;
-          if (read.endLine < span.first) return read;
-          if (read.startLine > span.lastBefore) return { ...read, startLine: Math.max(1, read.startLine + span.delta), endLine: Math.max(1, read.endLine + span.delta) };
-          return { ...read, endLine: Math.max(read.startLine, read.endLine + span.delta) };
-        });
+        // Reads by line numbers follow the file: each edit of the call moves them in its turn.
+        const texts = reads.some((read) => read.startLine !== undefined) ? editSteps(before, after, step.edits) : [];
+        for (let i = 1; i < texts.length; i++) {
+          const span = editSpan(texts[i - 1]!, texts[i]!);
+          reads = reads.flatMap((read) => {
+            if (read.startLine === undefined || read.endLine === undefined) return [read];
+            const moved = movedWindow({ startLine: read.startLine, endLine: read.endLine }, span);
+            return moved === undefined ? [] : [{ ...read, ...moved }];
+          });
+        }
       } else {
         changes.push(`whole-file write — ${after.length.toLocaleString('en-US')} characters${step?.title !== undefined ? `, titled ${side(step.title)}` : ''}`);
         // Line numbers from before a rewrite name nothing now; a name still does.
@@ -460,7 +532,9 @@ export interface RunBuilderTurnOptions {
   /**
    * Build the segment that follows a handoff, from the draft as it stands. `undefined` → the work
    * cannot go on in a fresh context (no room for it), and the run ends where it is. ABSENT → the
-   * turn is one segment: it never hands off, and a limit ends it as it always did.
+   * turn is one segment: it never hands off, and a limit ends it as it always did — a reply the
+   * output cap cut after calls that all ran is sent back with their results there, as the tool
+   * loop does for every caller with no harness. With a `next`, no cut reply is ever sent back.
    */
   next?: (handoff: Handoff) => TurnSegment | undefined | Promise<TurnSegment | undefined>;
   /**
@@ -484,7 +558,8 @@ export interface BuilderTurnRun {
   /**
    * `final` — the last segment ended by itself (a reply, a cut it could not go on from, an error).
    * `allowance` — the HOST ended the run: the act had no round trip, token or segment left for
-   * what came next, or the next segment could not be built.
+   * what came next (a budget handoff, or a cut reply's fresh segment), or the next segment of a
+   * budget handoff could not be built.
    */
   ended: 'final' | 'allowance';
   /** How many segments this run drew. */
@@ -577,9 +652,13 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
         }
         if (options.next === undefined) return false;
         // A reply the output cap cut after calls that all ran: the loop could replay it and go
-        // on — but a cut reply is never replayed when a fresh segment can take over (AC18).
-        if (state.truncated !== undefined && allowance.canBegin()) {
-          yielded = { why: 'cut', truncated: state.truncated };
+        // on — and for a turn with no `next`, above, it does. A turn that runs as segments never
+        // replays a cut reply (AC18): the reply ENDS its segment, whatever the act has left. It
+        // is handed to a fresh segment while there is one to draw; with none, this is where the
+        // act ends — the host's stop, so the draft is committed with the calls that ran and the
+        // turn says it stopped early (AC22).
+        if (state.truncated !== undefined) {
+          yielded = allowance.canBegin() ? { why: 'cut', truncated: state.truncated } : { why: 'allowance' };
           return true;
         }
         const { handoffTokens, charsPerToken } = options.numbers();
