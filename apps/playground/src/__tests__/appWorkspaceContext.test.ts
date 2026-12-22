@@ -128,7 +128,7 @@ describe('buildByokTools — workspace mode for an app that exists (AC14)', () =
   });
 
   it('offers app_read and app_search, omits artifact_write, and keeps every other tool in its place', async () => {
-    const draft = (await sink.beginDraft!())!;
+    const draft = (await sink.openDraft!())!;
     const whole = names(buildByokTools(sink, hooks, { getDb: () => Promise.resolve(db), draft }));
     const workspace = names(buildByokTools(sink, hooks, { getDb: () => Promise.resolve(db), draft, workspace: { maxResultChars: 4_000 } }));
     expect(whole).toContain(ARTIFACT_WRITE_TOOL_NAME);
@@ -152,7 +152,7 @@ describe('buildByokTools — workspace mode for an app that exists (AC14)', () =
   });
 
   it('reads and searches see the DRAFT, capped at the given size; an edit’s result carries the new range and the line shift', async () => {
-    const draft = (await sink.beginDraft!())!;
+    const draft = (await sink.openDraft!())!;
     const tools = buildByokTools(sink, hooks, { getDb: () => Promise.resolve(db), draft, workspace: { maxResultChars: 700 } });
     const tool = (name: string): AgentTool => tools.find((candidate) => candidate.def.name === name)!;
 
@@ -171,7 +171,7 @@ describe('buildByokTools — workspace mode for an app that exists (AC14)', () =
   });
 
   it('in WHOLE mode an edit’s result is the sentence it was — the line shift is the workspace’s', async () => {
-    const draft = (await sink.beginDraft!())!;
+    const draft = (await sink.openDraft!())!;
     const tools = buildByokTools(sink, hooks, { getDb: () => Promise.resolve(db), draft });
     const edit = tools.find((candidate) => candidate.def.name === ARTIFACT_EDIT_TOOL_NAME)!;
     const result = await edit.run({ edits: [{ oldString: 'increment', newString: 'add one' }] });
