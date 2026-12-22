@@ -27,6 +27,24 @@
 // text, tool INPUTS and the draft. No tool OUTPUT, no provider error body and nothing read from a
 // connection is ever copied: a limit is told as its kind and at most a number.
 
+import {
+  DEFAULT_MAX_ITERATIONS,
+  runAgentTurn,
+  type AdapterMessage,
+  type AgentAdapter,
+  type AgentTool,
+  type AgentTurnEvent,
+  type AgentTurnResult,
+  type LimitHit,
+  type ToolDef,
+  type Truncation,
+} from '@snugprotocol/adapters';
+import { APP_DOC_WRITE_TOOL_NAME, RUNTIME_CONTRACT_WRITE_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
+
+import { estimateTokens } from './contextBudget.js';
+import type { EditOp } from './edits.js';
+import { APP_READ_TOOL_NAME, fillWorkspacePrompt, readApp, type HandoffCause } from './workspaceTools.js';
+
 /**
  * What ONE user act may spend (AC17) — each pinned by a test (`turnHarnessBuilder.test.ts`).
  *
@@ -108,24 +126,6 @@ export function createActAllowance(pins: ActPins = ACT_PINS): ActAllowance {
 }
 
 // ────────────────────────────────────────────────────────────────────────── the harness's numbers
-
-import {
-  DEFAULT_MAX_ITERATIONS,
-  runAgentTurn,
-  type AdapterMessage,
-  type AgentAdapter,
-  type AgentTool,
-  type AgentTurnEvent,
-  type AgentTurnResult,
-  type LimitHit,
-  type ToolDef,
-  type Truncation,
-} from '@snugprotocol/adapters';
-import { APP_DOC_WRITE_TOOL_NAME, RUNTIME_CONTRACT_WRITE_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
-
-import { estimateTokens } from './contextBudget.js';
-import type { EditOp } from './edits.js';
-import { APP_READ_TOOL_NAME, fillWorkspacePrompt, readApp, type HandoffCause } from './workspaceTools.js';
 
 /** The harness's own fixed numbers, each with its reason (AC19: no number without one). */
 export const HARNESS_LIMITS = {
@@ -648,4 +648,8 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
   }
 }
 
-export { DEFAULT_MAX_ITERATIONS as LANE_SEGMENT_ROUND_TRIPS };
+/**
+ * The most round trips ONE segment of a turn that is not the builder's own (a lane's tool set) may
+ * make: the tool loop's own backstop, so such a turn ends as it always did.
+ */
+export const LANE_SEGMENT_ROUND_TRIPS = DEFAULT_MAX_ITERATIONS;
