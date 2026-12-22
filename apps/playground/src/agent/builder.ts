@@ -672,9 +672,11 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       //              the draft, edits it in small edits, and is offered no whole-file write.
       // The choice exists only where the builder can show the app both ways: its own tool set, an
       // app that existed before the turn, and the block's parts. A lane's turn, a turn that
-      // creates the app and a block with no parts are sent as given. A host's own brain is judged
-      // by the host's ruler (`fitHostTurn`, below), not by a share: slice 12 gives it its rungs.
-      const wholeFileChars = options.mode === 'host' ? Number.POSITIVE_INFINITY : budget.wholeFileChars;
+      // creates the app and a block with no parts are sent as given. Two brains are not held to a
+      // share at all: a host's own brain is judged by the host's ruler (`fitHostTurn`, below) —
+      // slice 12 gives it its rungs — and the demo brain is a fixed script that reads nothing it
+      // is sent, whose one answer to a change of an existing app is its sink's named refusal (AC10).
+      const wholeFileChars = options.mode === 'host' || brainKind === 'demo' ? Number.POSITIVE_INFINITY : budget.wholeFileChars;
       const canWorkspace = !toolFree && toolOverride === undefined;
       /** How one call shows the app; `undefined` when it cannot be shown at all (first call: a named refusal). */
       type Shown = { context: string | undefined; workspace: boolean };

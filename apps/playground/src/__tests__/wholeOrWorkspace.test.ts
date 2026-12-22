@@ -235,6 +235,22 @@ describe('the boundary, at ±1 character (AC13)', () => {
   });
 });
 
+describe('two brains are not held to a share', () => {
+  it('the DEMO brain is a fixed script that reads nothing it is sent: any size rides whole, with its usual tools — its sink’s refusal stays its answer (AC10)', async () => {
+    // byok with the mock provider is the demo brain; the scripted adapter stands in for its script.
+    const { requests } = await run([{ text: 'ok' }], { html: appOfChars(200_000), builder: { mode: 'byok', provider: 'mock' } });
+    expect(requests).toHaveLength(1);
+    isWhole(requests[0]!);
+  });
+
+  it('a HOST brain is judged by the host’s own ruler, not by a share: with no ruler on the seat a large app rides whole, as before', async () => {
+    const { requests } = await run([{ text: 'A plain answer.' }], { html: appOfChars(200_000), builder: { mode: 'host', provider: 'mock' } });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.system).toContain(PAD_MARK);
+    expect(requests[0]!.system).not.toContain('<app_map>');
+  });
+});
+
 describe('the local brain with no declared context works through the map (AC13)', () => {
   const local = { mode: 'local', provider: 'mock' } as const;
 
