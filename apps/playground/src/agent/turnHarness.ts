@@ -169,11 +169,6 @@ export const HARNESS_LIMITS = {
   failingLinesBefore: 14,
   failingLinesAfter: 6,
   /**
-   * The room a fresh conversation's note leaves for the map at the least: the one-line summary
-   * every file's map can be coarsened to (about a hundred characters) fits in this.
-   */
-  mapFloorChars: 160,
-  /**
    * Where halving starts when a provider refuses a reply size it does not name and the turn's
    * limits state no output cap: the smallest cap any adapter kind asks for by default (the local
    * brain's).

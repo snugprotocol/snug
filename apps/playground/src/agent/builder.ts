@@ -1240,9 +1240,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
        * thread history. No map: the block carries it. Nothing of a tool's output, a provider's
        * error or a connection's data is in it (C1).
        */
-      const handoffNote = (cause: HandoffCause, lastError: string, withHistory: boolean, extraReads?: string, mapped = false, room?: number): string => {
+      const handoffNote = (cause: HandoffCause, lastError: string, withHistory: boolean, extraReads?: string, mapped = false): string => {
         const workspace = mapped || (tracked !== undefined && appViewFor(tracked.html().length, wholeFileChars(), canWorkspace) === 'workspace');
-        const cap = noteCap();
         return renderHandoffNote({
           cause,
           request: message,
@@ -1252,7 +1251,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           includeReads: workspace,
           extraReads: workspace ? extraReads : undefined,
           lastError,
-          maxChars: room === undefined ? cap : cap === undefined ? room : Math.min(cap, room),
+          maxChars: noteCap(),
           maxResultChars: noteResultChars(),
         });
       };
@@ -1261,13 +1260,11 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const handoffSegment = async (handoff: Handoff): Promise<TurnSegment | undefined> => {
         if (tracked === undefined) return undefined;
         await refreshHead();
-        // AFTER A REFUSAL THE RETRY IS REBUILT SMALLER (slice 19, rule 4): the block's map takes a
-        // smaller share (`showApp`, under the lowered budget), and the note is held to what the
-        // request has left for it once the smallest map and one read window are set aside — less
-        // history, smaller windows. (A handoff for any other cause keeps the note's own cap: a
-        // note that does not fit there ends the work, as it always did.)
-        const left = handoff.cause === 'overflow' ? roomFor({ fixedChars: workspaceFixedChars(act.edits > 0) + HARNESS_LIMITS.mapFloorChars, windowChars: WORKSPACE_CAPS.minResultChars }) : undefined;
-        const note = handoffNote(handoff.cause, handoff.lastError, true, undefined, false, left === undefined ? undefined : Math.max(0, left));
+        // AFTER A REFUSAL THE RETRY IS REBUILT SMALLER (slice 19, rule 4), and every part of it follows
+        // the budget the refusal lowered: the note's cap and its history (a share of the lowered
+        // line, at the lowered estimate), the windows cut again inside it, and the map's share in
+        // the block below — which also gets no more than what the refusal showed would fit.
+        const note = handoffNote(handoff.cause, handoff.lastError, true);
         // Chosen again, from the draft as it stands and the budget as it stands — lowered, when
         // that is why the segment ended. No room for it → the work cannot go on, and says so.
         const view = showApp('handoff', note, []);

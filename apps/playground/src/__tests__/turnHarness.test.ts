@@ -262,6 +262,14 @@ describe('where a conversation ends: past the line AND past its own first reques
     expect(handoffs).toEqual([]);
     expect(requests[1]!.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']); // the model reads what its tool returned
     expect(run).toMatchObject({ ended: 'final', segments: 1, result: { ok: true, text: 'done' } });
+    // Even a first round trip that adds MORE than the margin — a 3,000-character result, 1,000 tokens,
+    // on a first request under the line — does not end it: a fresh context would gain nothing yet.
+    const large = await drive([call('r'.repeat(3_000), { usage: { promptTokens: 500, outputTokens: 10 } }), { text: 'done' }], { numbers });
+    expect(large.handoffs).toEqual([]);
+    expect(large.requests[1]!.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+    // (The same growth after a SECOND round trip is past the line and the margin, and ends it.)
+    const second = await drive([call('a', { usage: { promptTokens: 500, outputTokens: 10 } }), call('r'.repeat(3_000), { usage: { promptTokens: 520, outputTokens: 10 } }), { text: 'done' }], { numbers });
+    expect(second.handoffs.map((h) => h.cause)).toEqual(['budget']);
     // …and a next request that would NOT fit ends it even then: the same reply against a window of 5,001.
     const tight = await drive([call('a', { usage: { promptTokens: 5_000, outputTokens: 1 } }), { text: 'done' }], { numbers: () => ({ ...numbers(), fitTokens: 5_001 }) });
     expect(tight.handoffs.map((h) => h.cause)).toEqual(['budget']);
