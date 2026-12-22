@@ -225,6 +225,39 @@ describe('what each ending leads to', () => {
     expect(single.run.result).toMatchObject({ ok: true, text: 'done', stopReason: 'end' });
   });
 
+  // Fix 1, ruling 1: where the runner has a `next`, a cut reply ends its segment whether or not
+  // the act has another segment to hand it to.
+  it('a reply cut after whole calls with NO segment left: the act ends there — the reply is not sent back, `next` is not asked, and its call ran', async () => {
+    const ran: string[] = [];
+    const tool: AgentTool = {
+      ...echo,
+      run: (input) => {
+        ran.push(String(input.text));
+        return 'ok';
+      },
+    };
+    const cut: MockTurn = { ...call('whole', { text: 'Cut he' }), truncated: {} };
+    for (const drawn of [0, 5]) {
+      // The last segment of a pool of one; and the sixth of the act's six, five drawn before the run.
+      const allowance = createActAllowance(drawn === 0 ? { ...ACT_PINS, segments: 1 } : ACT_PINS);
+      for (let i = 0; i < drawn; i++) allowance.beginSegment();
+      ran.length = 0;
+      const { requests, handoffs, run } = await drive([cut, { text: 'never' }], { allowance, first: { system: SYSTEM, messages: [{ role: 'user', content: 'go' }], tools: [tool] } });
+      expect(requests).toHaveLength(1);
+      expect(handoffs).toEqual([]);
+      expect(ran).toEqual(['whole']);
+      expect(run).toEqual({ ended: 'allowance', segments: 1, result: { ok: true, text: 'Cut he', stopReason: 'end' } });
+      expect(allowance.canBegin()).toBe(false);
+    }
+  });
+
+  it('…and a cut reply whose next segment cannot be built stays a cut: the turn’s own ending, not sent back either', async () => {
+    const cut: MockTurn = { ...call('whole', { text: 'Cut he' }), truncated: {} };
+    const { requests, run } = await drive([cut, { text: 'never' }], { next: () => undefined });
+    expect(requests).toHaveLength(1);
+    expect(run).toEqual({ ended: 'final', segments: 1, result: { ok: true, text: 'Cut he', stopReason: 'max_tokens' } });
+  });
+
   it('a context refusal: the caller lowers the budget BEFORE the next segment is built; with no `next` the error stands', async () => {
     const order: string[] = [];
     const refused: MockTurn = { text: '', error: { code: 'E', message: 'secret words', retryable: false, limit: { kind: 'context', max: 9_000 } } };
@@ -335,6 +368,126 @@ describe('the act’s ledger is built from tool inputs', () => {
     const text = ledger.reads(FILE, { maxChars: 700, maxResultChars: 2_000 });
     expect(text).toContain('line 40');
     expect(text).not.toContain('line 1\n');
+  });
+});
+
+// Fix 1, ruling 2. A remembered read is shown again as "what you had read, as it is now": after an
+// edit it is the lines of that read which are still in the file, at the numbers they have now —
+// with what was written INSIDE it. The two corners the slice's first verification found (an edit
+// that reaches from above the read into it; a read whose every line is gone) are the first rows;
+// the rows after them were right before and stay as they were.
+describe('a read by line numbers, after an edit, is the lines of it that are still there (AC17)', () => {
+  const lines = (from: number, to: number): string[] => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => `line ${from + i}`);
+  /** `file` with its lines `from`–`to` replaced by `put`: none → deleted; `to = from − 1` → `put` is inserted before line `from`. */
+  const splice = (file: string, from: number, to: number, put: readonly string[]): string => {
+    const all = file.split('\n');
+    all.splice(from - 1, to - from + 1, ...put);
+    return all.join('\n');
+  };
+  type Step = [from: number, to: number, put: readonly string[]];
+  type Shown = { range: string; code: string[] };
+  /** What the note shows of a read of `read` after each of `steps` in turn, one edit a step: the header's line range and the code under it. `undefined` — nothing. */
+  const recut = (read: [number, number], ...steps: Step[]): Shown | undefined => {
+    const ledger = createActLedger();
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: read[0], endLine: read[1] });
+    let file = FILE;
+    for (const [from, to, put] of steps) {
+      const next = splice(file, from, to, put);
+      ledger.noteChange(file, next, { edits: [{ oldString: file.split('\n').slice(from - 1, to).join('\n'), newString: put.join('\n') }] });
+      file = next;
+    }
+    const text = ledger.reads(file, { maxChars: 10_000, maxResultChars: 4_000 });
+    if (text === '') return undefined;
+    const [header, ...code] = text.split('\n');
+    return { range: /^\[app code · lines? (\d+(?:–\d+)?) of \d+\]$/.exec(header!)?.[1] ?? `unreadable header: ${header}`, code };
+  };
+  const NEW = ['new a', 'new b'];
+
+  it('the helper cuts FILE as it says', () => {
+    expect(splice(FILE, 5, 12, NEW).split('\n')).toEqual([...lines(1, 4), ...NEW, ...lines(13, 40)]);
+    expect(splice(FILE, 8, 25, []).split('\n')).toEqual([...lines(1, 7), ...lines(26, 40)]);
+    expect(splice(FILE, 15, 14, NEW).split('\n')).toEqual([...lines(1, 14), ...NEW, ...lines(15, 40)]);
+    expect(recut([10, 20])).toEqual({ range: '10–20', code: lines(10, 20) });
+  });
+
+  describe('the two corners', () => {
+    it('an edit that reaches from above the read into it keeps the lines that are still there: read 10–20, then lines 5–12 become two lines → 13–20, now at 7–14', () => {
+      expect(recut([10, 20], [5, 12, NEW])).toEqual({ range: '7–14', code: lines(13, 20) });
+    });
+
+    it('a read whose every line was deleted is dropped: read 10–20, then lines 8–25 are deleted → nothing, not the line that now sits at 10', () => {
+      expect(recut([10, 20], [8, 25, []])).toBeUndefined();
+    });
+  });
+
+  describe('…and their neighbours', () => {
+    const rows: [string, [number, number], Step, Shown | undefined][] = [
+      ['the same reach from above, as a pure deletion (5–12 deleted)', [10, 20], [5, 12, []], { range: '5–12', code: lines(13, 20) }],
+      ['an edit that reaches from inside the read past its END keeps the lines above it (18–25 become two)', [10, 20], [18, 25, NEW], { range: '10–17', code: lines(10, 17) }],
+      ['…as a pure deletion (18–25 deleted)', [10, 20], [18, 25, []], { range: '10–17', code: lines(10, 17) }],
+      ['…and when what is written is longer than what it replaced (18–25 become twelve lines)', [10, 20], [18, 25, lines(101, 112)], { range: '10–17', code: lines(10, 17) }],
+      ['every line replaced by other code, from above to below (8–25 become two)', [10, 20], [8, 25, NEW], undefined],
+      ['exactly the read’s lines deleted (10–20)', [10, 20], [10, 20, []], undefined],
+      ['deleted from its first line to below it (10–25)', [10, 20], [10, 25, []], undefined],
+      ['deleted from above it to its last line (8–20)', [10, 20], [8, 20, []], undefined],
+      ['a one-line read whose line is deleted', [10, 10], [10, 10, []], undefined],
+      ['a deletion that ends on the line above the read moves it whole (5–9 deleted)', [10, 20], [5, 9, []], { range: '5–15', code: lines(10, 20) }],
+      ['a deletion that starts on the line below the read leaves it (21–30 deleted)', [10, 20], [21, 30, []], { range: '10–20', code: lines(10, 20) }],
+    ];
+    it.each(rows)('%s', (_name, read, step, shown) => {
+      expect(recut(read, step)).toEqual(shown);
+    });
+  });
+
+  describe('what was already exact stays exact', () => {
+    const rows: [string, Step, Shown][] = [
+      ['lines inserted above (before line 5)', [5, 4, NEW], { range: '12–22', code: lines(10, 20) }],
+      ['lines deleted above (3–4)', [3, 4, []], { range: '8–18', code: lines(10, 20) }],
+      ['lines replaced above, by fewer (2–6 become two)', [2, 6, NEW], { range: '7–17', code: lines(10, 20) }],
+      ['lines inserted inside (before line 15): the read grows around them', [15, 14, NEW], { range: '10–22', code: [...lines(10, 14), ...NEW, ...lines(15, 20)] }],
+      ['lines deleted inside (14–15): it shrinks', [14, 15, []], { range: '10–18', code: [...lines(10, 13), ...lines(16, 20)] }],
+      ['lines replaced inside (12–17 become two)', [12, 17, NEW], { range: '10–16', code: [...lines(10, 11), ...NEW, ...lines(18, 20)] }],
+      ['lines inserted below (before line 25)', [25, 24, NEW], { range: '10–20', code: lines(10, 20) }],
+      ['lines deleted below (25–26)', [25, 26, []], { range: '10–20', code: lines(10, 20) }],
+      ['its first line replaced by two', [10, 10, NEW], { range: '10–21', code: [...NEW, ...lines(11, 20)] }],
+      ['its first line deleted', [10, 10, []], { range: '10–19', code: lines(11, 20) }],
+      ['lines inserted at its first line (before line 10): they open it', [10, 9, NEW], { range: '10–22', code: [...NEW, ...lines(10, 20)] }],
+      ['its last line replaced by two', [20, 20, NEW], { range: '10–21', code: [...lines(10, 19), ...NEW] }],
+      ['its last line deleted', [20, 20, []], { range: '10–19', code: lines(10, 19) }],
+      ['lines inserted before its last line', [20, 19, NEW], { range: '10–22', code: [...lines(10, 19), ...NEW, 'line 20'] }],
+      ['lines inserted after its last line (before line 21): not part of it', [21, 20, NEW], { range: '10–20', code: lines(10, 20) }],
+      ['exactly its lines replaced by other code: what was written in their place', [10, 20, NEW], { range: '10–11', code: NEW }],
+    ];
+    it.each(rows)('%s', (_name, step, shown) => {
+      expect(recut([10, 20], step)).toEqual(shown);
+    });
+  });
+
+  it('edit after edit: each moves the read from where the one before left it', () => {
+    // Two lines go in above it (it is at 12–22); its own "line 14" and "line 15" come out (12–20);
+    // then the reach from above — the lines now at 8–13, "line 6" to "line 11", become two.
+    expect(recut([10, 20], [5, 4, NEW], [16, 17, []], [8, 13, NEW])).toEqual({ range: '10–16', code: ['line 12', 'line 13', ...lines(16, 20)] });
+  });
+
+  it('several edits in ONE call are followed one by one: a read between two of them is moved by the one above it, not lost between them', () => {
+    const ledger = createActLedger();
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 10, endLine: 20 });
+    // One call: two lines become one at line 5 (a line fewer above the read), and line 30 is rewritten below it.
+    const after = FILE.replace('line 5\nline 6\n', 'line five-six\n').replace('line 30', 'line thirty');
+    ledger.noteChange(FILE, after, { edits: [{ oldString: 'line 5\nline 6\n', newString: 'line five-six\n' }, { oldString: 'line 30', newString: 'line thirty' }] });
+    const text = ledger.reads(after, { maxChars: 10_000, maxResultChars: 4_000 });
+    expect(text.split('\n')).toEqual(['[app code · lines 9–19 of 39]', ...lines(10, 20)]);
+  });
+
+  it('…and a call whose edits cannot be followed one by one is one change from its first line to its last: a read inside it is dropped, one outside it is exact', () => {
+    const ledger = createActLedger();
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 10, endLine: 20 });
+    ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine: 33, endLine: 36 });
+    // The inputs named here are not what turned the one text into the other.
+    const after = FILE.replace('line 5\nline 6\n', 'line five-six\n').replace('line 30', 'line thirty');
+    ledger.noteChange(FILE, after, { edits: [{ oldString: 'no such text', newString: 'x' }, { oldString: 'line 30', newString: 'line thirty' }] });
+    const text = ledger.reads(after, { maxChars: 10_000, maxResultChars: 4_000 });
+    expect(text.split('\n')).toEqual(['[app code · lines 32–35 of 39]', ...lines(33, 36)]);
   });
 });
 

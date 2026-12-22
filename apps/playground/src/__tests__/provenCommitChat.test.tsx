@@ -764,6 +764,39 @@ describe('subscription mode: the note on the last reply ends once a later turn�
     expect(h.invoked[2]).not.toContain(ABOUT);
   });
 
+  // Fix 1, ruling 3. The hub accepted the request (`/invoke` answered 200) and its stream then
+  // carried NOTHING to this page — no delta, no step, no artifact, no `done`, no `error`. Only
+  // the drop's own code says the hub was reached; `stubDroppingHub` above always streams a delta
+  // first, so without these rows that code could be taken out of the rule unnoticed.
+  it.each([
+    ['ended with no event at all', (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })],
+    ['broke before any event', (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>({ start: (controller) => controller.error(new Error('connection reset')) })],
+  ])('a turn that reached the hub and whose stream %s HAS told the hub: the turn after it does not carry the note again', async (_how, body) => {
+    const { chat } = await threadWithANote('thr-hub-heard-silent');
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === '/invoke') {
+        h.invoked.push(String((JSON.parse(String(init?.body ?? '{}')) as { message?: unknown }).message));
+        return new Response(body(), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    await failedTurn(chat, 'what does it show?');
+    expect(h.invoked[1]).toContain(ABOUT); // the hub was told, in this turn's wire context
+    expect(lastAgent(chat).error).toMatchObject({ code: 'STREAM_DROPPED' });
+    expect(lastAgent(chat).displayText).toBe(''); // …and nothing of its stream reached the page
+    expect(lastAgent(chat).artifact).toBeUndefined();
+    expect(assistantRows('thr-hub-heard-silent')).toHaveLength(1); // no reply of turn 2 was stored
+
+    vi.restoreAllMocks();
+    stubHub([], {}, 'It shows 0.');
+    await turn(chat, 'thr-hub-heard-silent', 'and now?');
+    expect(h.invoked[2]).not.toContain(ABOUT);
+    expect(h.invoked[2]).not.toContain('[Host note:');
+    expect(h.invoked[2]!.endsWith('\n\n---\n\nand now?')).toBe(true);
+  });
+
   it('a turn that never reached the hub does NOT end the note: the next turn still carries it', async () => {
     const { chat } = await threadWithANote('thr-hub-unheard');
 
