@@ -172,12 +172,29 @@ export function validateLocalLimitsInput(windowText: string, outputText: string)
   return { declared: undefined, ...result };
 }
 
-/** A stored or passed pair, re-checked as numbers — nothing foreign becomes a store value (C5). */
-function validPair(value: unknown, output?: unknown): LocalLimits | undefined {
-  const [c, m] = output === undefined && typeof value === 'object' && value !== null ? [(value as LocalLimits).contextTokens, (value as LocalLimits).maxOutputTokens] : [value, output];
-  if (typeof c !== 'number' || typeof m !== 'number') return undefined;
-  if (!Number.isSafeInteger(c) || !Number.isSafeInteger(m) || c <= 0 || m <= 0 || m > c) return undefined;
-  return { contextTokens: c, maxOutputTokens: m };
+/** One stored row, parsed: a safe integer above zero, or nothing (C5 — parse, never cast). */
+function storedTokenCount(row: unknown): number | undefined {
+  return typeof row === 'number' && Number.isSafeInteger(row) && row > 0 ? row : undefined;
+}
+
+/** Two values — two rows, or a setter's two fields — made a pair only when each is a token count and the output fits the window. */
+function pairOf(contextTokens: unknown, maxOutputTokens: unknown): LocalLimits | undefined {
+  const c = storedTokenCount(contextTokens);
+  const m = storedTokenCount(maxOutputTokens);
+  return c !== undefined && m !== undefined && m <= c ? { contextTokens: c, maxOutputTokens: m } : undefined;
+}
+
+/**
+ * What the builder needs left of the window once the reply's room is set aside before it can work on
+ * an existing app: measured at about 9,000 tokens (slice 13's verification — 8,090 with no history,
+ * 8,981 with a full history share). Under it Settings CAUTIONS; it never refuses the numbers — the
+ * builder refuses a turn that does not fit, by name.
+ */
+export const LOCAL_WORKING_ROOM_TOKENS = 9000;
+
+/** True when a pair leaves the builder too little room to work on an existing app (a caution only). */
+export function leavesTooLittleRoom(limits: LocalLimits): boolean {
+  return limits.contextTokens - limits.maxOutputTokens < LOCAL_WORKING_ROOM_TOKENS;
 }
 /**
  * The ChatGPT plan's default model and thinking level — its own rows, never the keyed providers'
@@ -350,7 +367,8 @@ export function hydrateSettings(db: UserDb): void {
   // The declared local limits cross the file boundary here too: a pair that is not two safe integers
   // above zero (output within the window) is dropped, never a store value. An imported pair is HELD by
   // the endpoint-confirm flag just set: `declaredLocalLimits()` answers nothing until it is cleared.
-  localLimitsStore.set(validPair(db.getSetting(SETTING_LOCAL_CONTEXT_TOKENS), db.getSetting(SETTING_LOCAL_MAX_OUTPUT_TOKENS)));
+  // Two rows, each parsed as a number on its own; both or neither.
+  localLimitsStore.set(pairOf(db.getSetting(SETTING_LOCAL_CONTEXT_TOKENS), db.getSetting(SETTING_LOCAL_MAX_OUTPUT_TOKENS)));
   // The plan's rows cross the file boundary here too: a model id from a foreign file passes the
   // same shape check the setter applies (C5), or it is dropped — never a store value the adapter
   // would then put in a request body.
@@ -496,7 +514,7 @@ export function setLocalUrl(url: string): void {
  * the form checks it where it is typed (`validateLocalLimitsInput`); this is the last line.
  */
 export function setLocalLimits(limits: LocalLimits | undefined): void {
-  const valid = limits === undefined ? undefined : validPair(limits);
+  const valid = limits === undefined ? undefined : pairOf(limits.contextTokens, limits.maxOutputTokens);
   localLimitsStore.set(valid);
   if (valid === undefined) {
     void getUserDb().then((db) => {
