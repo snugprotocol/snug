@@ -91,7 +91,7 @@ export function renderReplyFrame(token: FrameToken, form: ReplyFrameForm): strin
   const oneBlock = [...block('exact lines from the current code', 'their replacement'), frameEndLine(token, 1)];
   const twoBlocks = [...block('old lines', 'new lines'), ...block('other old lines', 'new lines'), frameEndLine(token, 2)];
   const page = [markers.documentOpen, '(the complete document: <!doctype html> first, </html> last)', markers.documentClose, frameEndLine(token, 1)];
-  const markerRule = 'Marker lines end with this turn’s token, exactly as below, each on its own line; a line without it is plain text.';
+  const markerRule = 'Marker lines carry this turn’s token, exactly as below, each on its own line; a line without it is plain text.';
   const blockRule = 'Each SEARCH part must match exactly one place; blocks apply in order, all or none.';
   const lastRule = 'Last comes the END line, once.';
   const orNothing = 'if it is missing or wrong, nothing is installed. Write the token on these lines only.';
@@ -365,12 +365,14 @@ export const APP_CHANGE_MISSES = ['none', 'unframed', 'cut-off', 'edits-failed',
 
 export type AppChangeMiss = (typeof APP_CHANGE_MISSES)[number];
 
-const MISS_MESSAGES = {
-  unchanged: 'The reply’s code is identical to the current version, so the app was not changed.',
-  'no-current': 'Edit blocks need the app’s current code and this app has none yet — send the complete HTML document.',
-} as const;
+const UNCHANGED: AppChange = { kind: 'miss', reason: 'unchanged', message: 'The reply’s code is identical to the current version, so the app was not changed.' };
 
-const miss = (reason: keyof typeof MISS_MESSAGES): AppChange => ({ kind: 'miss', reason, message: MISS_MESSAGES[reason] });
+/** The miss for edit blocks with no code to apply them to. It asks for a whole document only where the turn takes one. */
+const noCurrent = (form: ReplyFrameForm): AppChange => ({
+  kind: 'miss',
+  reason: 'no-current',
+  message: `Edit blocks need the app’s current code and this app has none yet${form === 'blocks' ? ', so nothing was changed.' : ' — send the complete HTML document.'}`,
+});
 
 /** What a reply could have held, in the words of the form its turn takes. */
 const NO_CHANGE_OF: Record<ReplyFrameForm, string> = {
@@ -397,7 +399,7 @@ function unframedMiss(token: FrameToken, form: ReplyFrameForm): AppChange {
 }
 
 const documentChange = (html: string, currentHtml: string | undefined): AppChange =>
-  html === currentHtml ? miss('unchanged') : { kind: 'document', html, title: titleOf(html) };
+  html === currentHtml ? UNCHANGED : { kind: 'document', html, title: titleOf(html) };
 
 export function extractAppChange(reply: string, currentHtml: string | undefined): AppChange;
 export function extractAppChange(reply: string, currentHtml: string | undefined, token: FrameToken, form: ReplyFrameForm): AppChange;
@@ -417,10 +419,10 @@ export function extractAppChange(reply: string, currentHtml: string | undefined,
     case 'document':
       return documentChange(read.html, currentHtml);
     case 'edits': {
-      if (currentHtml === undefined) return miss('no-current');
+      if (currentHtml === undefined) return noCurrent(form);
       const applied = applyEdits(currentHtml, read.edits);
       if (!applied.ok) return { kind: 'miss', reason: 'edits-failed', message: describeEditFailure(applied, read.edits, 'blocks') };
-      if (applied.html === currentHtml) return miss('unchanged');
+      if (applied.html === currentHtml) return UNCHANGED;
       return { kind: 'edits', html: applied.html, title: titleOf(applied.html), count: read.edits.length };
     }
   }

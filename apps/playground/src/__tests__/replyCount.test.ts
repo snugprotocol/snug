@@ -749,13 +749,37 @@ describe('the caller says which kind of unit the turn takes (ruling 11)', () => 
   });
 
   it('the words of a miss name only what the turn takes: no DOCUMENT line in a blocks turn, no edit block in a document turn', () => {
-    const blockFaults = [blocks.replace(END(2), END(3)), [...blockOf('a')].join('\n'), [...blockOf('a'), UNCOUNTED].join('\n'), [M.replace, END(0)].join('\n'), [...blockOf('a').slice(0, 4), ...blockOf('b'), END(2)].join('\n'), [...blockOf('a'), END(1), M.search].join('\n'), document, fenced(REVISION)];
+    const blockFaults = [
+      blocks.replace(END(2), END(3)),
+      [...blockOf('a')].join('\n'),
+      [...blockOf('a'), UNCOUNTED].join('\n'),
+      [M.replace, END(0)].join('\n'),
+      [...blockOf('a').slice(0, 4), ...blockOf('b'), END(2)].join('\n'),
+      [...blockOf('a'), END(1), M.search].join('\n'),
+      document,
+      fenced(REVISION),
+      // A DOCUMENT line where only blocks are taken: inside an open block, and with nothing open.
+      [M.search, 'const a = 1;', M.documentOpen, END(1)].join('\n'),
+      [M.documentClose, END(0)].join('\n'),
+    ];
     for (const reply of blockFaults) {
       const change = expectNothingApplied(reply, ABC, 'blocks');
       expect(change.message, reply).not.toMatch(/DOCUMENT/);
       if (change.fault?.reason !== 'wrong-form') expect(change.message, reply).not.toMatch(/document/i);
     }
-    const pageFaults = [document.replace(END(1), END(2)), unit(REVISION).join('\n'), [...unit(REVISION), UNCOUNTED].join('\n'), [M.documentClose, END(0)].join('\n'), [M.documentOpen, ...unit(REVISION), END(1)].join('\n'), [...unit(REVISION), END(1), M.documentOpen].join('\n'), blocks, fenced(REVISION)];
+    const pageFaults = [
+      document.replace(END(1), END(2)),
+      unit(REVISION).join('\n'),
+      [...unit(REVISION), UNCOUNTED].join('\n'),
+      [M.documentClose, END(0)].join('\n'),
+      [M.documentOpen, ...unit(REVISION), END(1)].join('\n'),
+      [...unit(REVISION), END(1), M.documentOpen].join('\n'),
+      blocks,
+      fenced(REVISION),
+      // A block's line where only a document is taken: inside the open document, and with nothing open.
+      [M.documentOpen, '<!doctype html>', M.search, END(1)].join('\n'),
+      [M.divider, END(0)].join('\n'),
+    ];
     for (const reply of pageFaults) {
       const change = expectNothingApplied(reply, PAGE, 'document');
       expect(change.message, reply).not.toMatch(/SEARCH|REPLACE|=======/);
@@ -764,6 +788,20 @@ describe('the caller says which kind of unit the turn takes (ruling 11)', () => 
     // `wrong-form` itself says what the turn takes instead.
     expect(expectNothingApplied(document, ABC, 'blocks').message).toContain(M.search);
     expect(expectNothingApplied(blocks, PAGE, 'document').message).toContain(M.documentOpen);
+    // No sentence says more than the reader knows: a line that opens a unit inside an open
+    // one may open EITHER kind, so the words name the unit that is open, not the line's.
+    const nestedDocument = expectNothingApplied([M.search, 'const a = 1;', M.documentOpen, END(1)].join('\n'), ABC, 'blocks');
+    expect(nestedDocument).toMatchObject({ fault: { reason: 'nested-marker', line: 3 } });
+    expect(nestedDocument.message).toMatch(/^Line 3 is an opening marker line inside an edit block that is still open/);
+    const nestedBlock = expectNothingApplied([M.documentOpen, '<!doctype html>', M.search, END(1)].join('\n'), PAGE, 'document');
+    expect(nestedBlock).toMatchObject({ fault: { reason: 'nested-marker', line: 3 } });
+    expect(nestedBlock.message).toMatch(/^Line 3 is an opening marker line inside the document that is still open/);
+    for (const message of [nestedDocument.message, expectNothingApplied([M.documentClose, END(0)].join('\n'), ABC, 'blocks').message]) expect(message).toMatch(/this turn takes edit blocks only/);
+    for (const message of [nestedBlock.message, expectNothingApplied([M.divider, END(0)].join('\n'), PAGE, 'document').message]) expect(message).toMatch(/this turn takes one document only/);
+    // Edit blocks with no code to apply them to: a whole document is asked for only where the turn takes one.
+    const noCode = (form: ReplyFrameForm): unknown => extractAppChange([...blockOf('a'), END(1)].join('\n'), undefined, T, form);
+    expect(noCode('blocks')).toEqual({ kind: 'miss', reason: 'no-current', message: 'Edit blocks need the app’s current code and this app has none yet, so nothing was changed.' });
+    expect(noCode('either')).toEqual({ kind: 'miss', reason: 'no-current', message: 'Edit blocks need the app’s current code and this app has none yet — send the complete HTML document.' });
     // …and "no change found" names what the turn could have held.
     const none = (form: ReplyFrameForm): unknown => extractAppChange('Sure, here is how it works.', ABC, T, form);
     expect(none('blocks')).toEqual({ kind: 'miss', reason: 'none', message: 'The reply held no edit blocks, so the app was not changed.' });

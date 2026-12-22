@@ -449,7 +449,10 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //   KNOWN LIMIT of `second-document`: an app whose own text shows a document with its doctype
 //   at the START of a line (a tutorial's sample page in a <pre>, unescaped) cannot be sent
 //   as a whole document — the reply is refused by name. Edit blocks carry the same text
-//   unharmed: a block's parts are never read.
+//   unharmed: a block's parts are never read. And the rule reads how a unit's lines BEGIN,
+//   nothing more: a second page that starts in the middle of a line, or has no doctype of
+//   its own, is text of the one unit — telling it apart would be reading HTML, which is
+//   where this reader's wrong installs used to come from.
 //
 //   UNDER A TOKEN NOTHING UNFRAMED IS READ. A reply with no unit, and no END line that counts
 //   one, holds no change (`nothing`) — a fenced page, a bare one, blocks of another grammar
@@ -1009,7 +1012,7 @@ function faultWords(fault: ReplyFault, token: FrameToken, form: ReplyFrameForm):
       return `The END line on line ${line} says ${fault.declared}, but ${fault.found} could be read. ${byForm(
         `Its number must equal the edit blocks sent, and every block must be written exactly as the Reply frame shows: ${markers.search}, ${markers.divider}, ${markers.replace}.`,
         `Its number must be 1: one document, between ${markers.documentOpen} and ${markers.documentClose}, each written exactly so.`,
-        `Its number must equal the edit blocks sent (1 for a whole document), and every marker line must be written exactly as the Reply frame shows, ending with ${token}.`,
+        `Its number must equal the edit blocks sent (1 for a whole document), and every marker line must be written exactly as the Reply frame shows, with the token ${token}.`,
       )}`;
     case 'unclosed-block':
       return `The END line comes inside the edit block that opens on line ${line}: its ${markers.divider} or ${markers.replace} line never came.`;
@@ -1021,14 +1024,14 @@ function faultWords(fault: ReplyFault, token: FrameToken, form: ReplyFrameForm):
       return `Line ${line} is a second ${markers.divider} line in one edit block: a block has exactly one.`;
     case 'nested-marker':
       return byForm(
-        `Line ${line} opens an edit block inside one that is still open: an edit block closes with ${markers.replace}. The token goes on marker lines only, never in the code itself.`,
-        `Line ${line} opens a document inside one that is still open: a document closes with ${markers.documentClose}. The token goes on marker lines only, never in the page itself.`,
+        `Line ${line} is an opening marker line inside an edit block that is still open: an edit block closes with ${markers.replace} before anything else opens, and this turn takes edit blocks only. The token goes on marker lines only, never in the code itself.`,
+        `Line ${line} is an opening marker line inside the document that is still open: a document closes with ${markers.documentClose}, and this turn takes one document only. The token goes on marker lines only, never in the page itself.`,
         `Line ${line} opens an edit block or a document inside one that is still open: an edit block closes with ${markers.replace}, a document with ${markers.documentClose}. The token goes on marker lines only, never in the code itself.`,
       );
     case 'stray-marker':
       return `Line ${line} is a marker line with nothing open for it to continue or close: ${byForm(
-        `${markers.divider} and ${markers.replace} belong to an edit block opened by ${markers.search}.`,
-        `${markers.documentClose} closes a document opened by ${markers.documentOpen}.`,
+        `${markers.divider} and ${markers.replace} belong to an edit block opened by ${markers.search}, and this turn takes edit blocks only.`,
+        `${markers.documentClose} closes a document opened by ${markers.documentOpen}, and this turn takes one document only.`,
         `${markers.divider} and ${markers.replace} belong to an edit block opened by ${markers.search}, and ${markers.documentClose} closes a document opened by ${markers.documentOpen}.`,
       )}`;
     case 'marker-after-end':
