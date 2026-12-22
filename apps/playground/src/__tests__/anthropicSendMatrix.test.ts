@@ -813,7 +813,11 @@ describe('a reply’s thinking blocks ride the tool loop and nothing else', () =
   it('the turn’s result carries text only — nothing a thread, an export or a pin could persist', async () => {
     await listReady();
     const { result } = await toolTurn();
-    expect(Object.keys(result as object).sort()).toEqual(['ok', 'text']);
+    // TASK-20261221-proven-updates AC5 (slice 6): the result also states the turn's outcome and its
+    // stop reason — host-written values from closed sets, nothing of the provider's reply.
+    expect(Object.keys(result as object).sort()).toEqual(['ok', 'outcome', 'stopReason', 'text']);
+    expect((result as { outcome: unknown; stopReason: unknown }).stopReason).toBe('end');
+    expect((result as { outcome: { status: string; reason: string } }).outcome).toMatchObject({ status: 'unchanged', reason: 'no-change' });
     expect(JSON.stringify(result)).not.toContain('signature');
     expect(JSON.stringify(result)).not.toContain('providerContent');
   });
