@@ -12,7 +12,7 @@
 // with no file call at all is not a failure (ruling 3); the checking label ends with the check
 // (ruling 4).
 
-import type { AdapterRequest, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
+import type { AdapterRequest, AdapterResult, AgentAdapter, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 import { ARTIFACT_EDIT_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
 import { ERROR_CODES } from '@snugprotocol/protocol';
@@ -25,7 +25,13 @@ import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
 import { UNCHANGED_REASONS, noticeForOutcome } from '../agent/turnOutcome.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
-const h = vi.hoisted(() => ({ script: [] as unknown[], requests: [] as unknown[], marks: [] as string[] }));
+const h = vi.hoisted(() => ({
+  script: [] as unknown[],
+  requests: [] as unknown[],
+  marks: [] as string[],
+  /** A hand-written brain, for a reply shape the scripted one cannot make; it replaces the script. */
+  adapter: undefined as unknown,
+}));
 
 vi.mock('../agent/adapter.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../agent/adapter.js')>();
@@ -33,6 +39,7 @@ vi.mock('../agent/adapter.js', async (importOriginal) => {
   return {
     ...actual,
     createTurnAdapter: () =>
+      (h.adapter as AgentAdapter | undefined) ??
       mockAdapter(h.script as MockScriptEntry[], {
         onRequest: (request) => {
           h.requests.push(request);
@@ -145,7 +152,14 @@ beforeEach(() => {
   h.script = [];
   h.requests = [];
   h.marks = [];
+  h.adapter = undefined;
 });
+
+/** A brain that answers each call with the next of `replies`, exactly as given. */
+function answering(replies: AdapterResult[]): AgentAdapter {
+  let next = 0;
+  return { complete: () => Promise.resolve(replies[next++] ?? { ok: false, code: 'TEST_EXHAUSTED', message: 'no more replies', retryable: false }) };
+}
 
 describe('the allowance of one user act, as this slice sets it', () => {
   it('a tooled brain gets at most two repair rounds, a tool-free brain one extra call, and a turn one follow-up', () => {
@@ -292,6 +306,32 @@ describe('an attempt is what the turn TRIED, not what landed (ruling 1 after the
   it('a classified change request the provider failed before any file call stays as it was: the error line is its statement, not a notice', async () => {
     const { result } = await run([{ text: '', error: { code: 'PROVIDER_ERROR', message: 'upstream 529', retryable: true } }], { changeRequested: true });
     expect(result).toMatchObject({ ok: false, outcome: { status: 'unchanged', reason: 'failed', attempted: false } });
+  });
+
+  it('a file call the output limit cut is an attempt however the adapter reports it: named but not listed among the calls…', async () => {
+    h.adapter = answering([
+      { ok: true, text: 'Rewriting…', toolCalls: [], stopReason: 'max_tokens', truncated: { kind: 'output', completeCalls: 0, cutCall: { id: 'call_cut', name: ARTIFACT_WRITE_TOOL_NAME } } },
+    ]);
+    const { result, db, appId } = await run([]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true, retryable: true } });
+    expect(versions(db, appId)).toEqual([1]);
+  });
+
+  it('…or not named at all — a cut reply that holds a file call which was therefore never run', async () => {
+    h.adapter = answering([
+      { ok: true, text: '', toolCalls: [{ id: 'call_1', name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: 'increment', newString: 'add one' }] } }], stopReason: 'max_tokens' },
+    ]);
+    const { result, db, appId } = await run([]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true } });
+    // The call was never run: which call the limit cut is unknown, so none is.
+    expect(db.getAppHtml(appId)).toBe(V1);
+    expect(versions(db, appId)).toEqual([1]);
+  });
+
+  it('a cut reply that held no file call, in a turn nobody classified, is cut off and NOT an attempt', async () => {
+    const { result } = await run([{ text: 'It counts cli', stopReason: 'max_tokens' }]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: false } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
   });
 
   it('a classified change request whose only file call failed gets its ONE follow-up, and then the notice', async () => {

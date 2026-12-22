@@ -14,7 +14,7 @@
 
 import type { AdapterRequest, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
-import { ARTIFACT_EDIT_TOOL_NAME } from '@snugprotocol/knowledge';
+import { ARTIFACT_EDIT_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
@@ -277,6 +277,34 @@ describe('AC5 — a change that did not land is a notice, and the stored row say
     expect(users.map((m) => m.displayText)).toEqual(['spell the total', 'spell the total']);
     expect(versions(app.appId)).toEqual([2, 1]);
     expect(lastAgent(chat).notice).toBeUndefined();
+  });
+});
+
+describe('ruling 3 — a schema-only turn is not a failure', () => {
+  const schemaCall: MockTurn = { text: '', toolCalls: [{ name: SCHEMA_APPLY_TOOL_NAME, input: { statements: ['CREATE TABLE fees (id INTEGER PRIMARY KEY, amount REAL)'] } }] };
+
+  it('the chat says the database changed and the code was not touched — no retry — the row keeps it, and the next call is told exactly that', async () => {
+    h.script = [schemaCall, { text: 'I added the fees table.' }, { text: 'It has a fees table now.' }];
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-schema-only', app.appId);
+
+    await turn(chat, 'add a fees table');
+
+    expect(db.getAppSchema(app.appId)?.objects.map((o) => o.name)).toContain('fees');
+    expect(versions(app.appId)).toEqual([1]);
+    const notice = { kind: 'schema-only', message: 'your app’s database was changed — its code was not touched', retryable: false };
+    expect(lastAgent(chat).notice).toEqual(notice);
+    expect(lastAgent(chat).error).toBeUndefined();
+    const stored = rows('thr-schema-only', 'assistant');
+    expect(stored.map((m) => m.content)).toEqual(['I added the fees table.']);
+    expect(metaToUpdateNotice(stored[0]!.meta)).toEqual(notice);
+
+    await turn(chat, 'what changed?');
+    const next = requests()[requests().length - 1]!;
+    const replayed = next.messages.find((m) => m.role === 'assistant');
+    expect(String(replayed?.content)).toBe(
+      'I added the fees table.\n\n[Host note: this reply changed the app’s database schema and did not change the app’s code — the code in the context is the code that runs.]',
+    );
   });
 });
 
