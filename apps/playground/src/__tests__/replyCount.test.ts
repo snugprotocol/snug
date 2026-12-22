@@ -821,6 +821,9 @@ describe('one page per DOCUMENT unit (ruling 10)', () => {
     }
     // The page's own first line may stand after blank lines, and be indented: it is the first.
     expect(extractAppHtml([M.documentOpen, '', `  ${REVISION}`, '', M.documentClose, END(1)].join('\n'), T, 'either')?.html).toBe(REVISION);
+    // On CRLF line endings the same: the line that begins the second page is refused, and one page is the page.
+    expect(faultOf([M.documentOpen, ...pageLines, 'Wait, better:', ...pageLines, M.documentClose, END(1)].join('\r\n'))).toEqual({ reason: 'second-document', line: pageLines.length + 3 });
+    expect(extractAppHtml([M.documentOpen, ...pageLines, M.documentClose, END(1)].join('\r\n'), T, 'either')?.html).toBe(pageLines.join('\r\n'));
   });
 
   it('a doctype that does NOT begin its line is the page’s text: in a string, an attribute, a textarea, a comment, after a quote mark', () => {
