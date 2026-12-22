@@ -76,6 +76,13 @@ export type DraftHoldKind =
   | 'stopped'
   | 'save-failed';
 
+/**
+ * The holds a model can repair: each is about the candidate's own code. After one of these the
+ * draft STAYS OPEN — the turn may apply more to it and commit again (slice 6's repair rounds, AC5);
+ * nothing was saved, so the request still ends in at most one version. Every other hold closes it.
+ */
+export const REPAIRABLE_HOLD_KINDS: readonly DraftHoldKind[] = ['start-up', 'incomplete-document', 'script-origin'];
+
 export interface DraftHold {
   kind: DraftHoldKind;
   /** One host-written sentence a person can act on. Plain text — never rendered as markup. */
@@ -106,7 +113,11 @@ export interface AppDraft {
   apply(next: string, step?: { edits?: readonly EditOp[]; title?: string }): void;
   /** A runtime contract written mid-turn: saved with the version at the commit, never before. */
   stageContract(contract: RuntimeContract): void;
-  /** The ONE path to a version. Never throws; a second call, or one after `discard`, is `unchanged`. */
+  /**
+   * The ONE path to a version. Never throws. A hold the model can repair (`REPAIRABLE_HOLD_KINDS`)
+   * leaves the draft open for more edits and another commit; after anything else — a version
+   * saved, nothing to save, any other hold, `discard` — a further call is `unchanged`.
+   */
   commit(options?: { signal?: AbortSignal }): Promise<DraftCommitResult>;
   /** A stopped turn: the draft is dropped and can no longer commit. */
   discard(): void;
@@ -413,11 +424,15 @@ export function createAppTargetSink(options: CreateAppTargetSinkOptions = {}): A
           closed = true;
           if (steps.length === 0 && contract === undefined) return Promise.resolve({ status: 'unchanged' });
           return enqueueCommit(appId, async () => {
+            let result: DraftCommitResult;
             try {
-              return await save(commitOptions?.signal);
+              result = await save(commitOptions?.signal);
             } catch (err) {
-              return held('save-failed', `not installed — the new version could not be saved: ${oneLine(err instanceof Error ? err.message : String(err))}`);
+              result = held('save-failed', `not installed — the new version could not be saved: ${oneLine(err instanceof Error ? err.message : String(err))}`);
             }
+            // Nothing was saved and the fault is in the candidate's own code: the turn may repair it.
+            if (result.status === 'held' && REPAIRABLE_HOLD_KINDS.includes(result.hold.kind)) closed = false;
+            return result;
           });
         },
         discard() {

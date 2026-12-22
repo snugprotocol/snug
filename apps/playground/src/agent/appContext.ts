@@ -11,6 +11,8 @@
 
 import type { UserDb } from '@snugprotocol/db';
 
+import { historyNoteFor, metaToUpdateNotice } from './turnOutcome.js';
+
 export const CONTEXT_CAPS = {
   /**
    * Current app HTML — the biggest section, and the one that is NEVER cut: over this many
@@ -49,9 +51,23 @@ export interface AppHtmlTooLarge {
 
 export const APP_HTML_TOO_LARGE_CODE = 'APP_HTML_TOO_LARGE';
 
+/**
+ * The block's parts, for a caller that must render it again around OTHER code — a repair round's
+ * context is rebuilt from the turn's draft (TASK-20261221-proven-updates AC5), never from the
+ * pre-turn file. `head` is everything but the code section: identity, schema, docs.
+ */
+export interface AppContextSource {
+  head: string;
+  /** The app's code as the file holds it. */
+  html: string;
+  version: number;
+}
+
 export interface AppTurnContext {
   /** Markdown block describing the attached app; absent when there is nothing to attach. */
   contextBlock?: string;
+  /** Present when the block carries the app's code: `renderAppContextBlock(app, app.html, …)` IS the block. */
+  app?: AppContextSource;
   /** Persisted prior turns (newest retained within the cap), chronological order. */
   history: TurnHistoryMessage[];
   /**
@@ -75,6 +91,25 @@ function htmlTooLarge(htmlChars: number, maxChars: number): AppHtmlTooLarge {
 
 function capText(text: string, cap: number): string {
   return text.length <= cap ? text : `${text.slice(0, cap)}${TRUNCATION_MARKER}`;
+}
+
+/**
+ * The app block around `html`: the head, the code section, and how a change is made. ONE renderer
+ * for the turn's first call (the file's code) and for a repair round (`draft: true` — the turn's
+ * draft, which is not installed), so the two cannot drift.
+ *
+ * A tool-free brain is pointed at the turn's Reply frame, which the builder places right after
+ * this block with the turn's token (`renderReplyFrame`): nothing here offers an unframed reply.
+ */
+export function renderAppContextBlock(app: Pick<AppContextSource, 'head' | 'version'>, html: string, options: { toolFree?: boolean; draft?: boolean } = {}): string {
+  return [
+    app.head,
+    options.draft === true ? '### Current app code (this turn’s draft — not installed yet)' : `### Current app code (v${app.version})`,
+    '```html\n' + html + '\n```',
+    options.toolFree === true
+      ? 'When changing the app, answer in this turn’s Reply frame, below — the change lands as the next version of THIS app.'
+      : 'When changing the app, write the ENTIRE updated file via the artifact write tool — it lands as the next version of THIS app.',
+  ].join('\n\n');
 }
 
 /**
@@ -105,9 +140,13 @@ export async function buildAppTurnContext(
   let used = 0;
   for (let i = persisted.length - 1; i >= 0; i--) {
     const message = persisted[i]!;
-    if (used + message.content.length > caps.history) break;
-    used += message.content.length;
-    history.unshift({ role: message.role === 'user' ? 'user' : 'assistant', content: message.content });
+    // A stored reply whose change did not land may still claim it did (AC5): the host says so
+    // after it, in its own words for the reason — never the stored free text.
+    const notice = message.role === 'assistant' ? metaToUpdateNotice(message.meta) : undefined;
+    const content = notice !== undefined ? `${message.content}\n\n${historyNoteFor(notice)}` : message.content;
+    if (used + content.length > caps.history) break;
+    used += content.length;
+    history.unshift({ role: message.role === 'user' ? 'user' : 'assistant', content });
   }
 
   if (appId === undefined) return { history };
@@ -147,13 +186,8 @@ export async function buildAppTurnContext(
     return { contextBlock: parts.join('\n\n'), history, refusal: htmlTooLarge(html.length, caps.html) };
   }
   if (html !== undefined) {
-    parts.push(
-      `### Current app code (v${app!.currentVersion})`,
-      '```html\n' + html + '\n```',
-      options.toolFree === true
-        ? 'When changing the app, reply with the ENTIRE updated file as one complete HTML document, or with edit blocks against the code above — it lands as the next version of THIS app.'
-        : 'When changing the app, write the ENTIRE updated file via the artifact write tool — it lands as the next version of THIS app.',
-    );
+    const source: AppContextSource = { head: parts.join('\n\n'), html, version: app!.currentVersion };
+    return { contextBlock: renderAppContextBlock(source, html, options), history, app: source };
   }
 
   return { contextBlock: parts.join('\n\n'), history };

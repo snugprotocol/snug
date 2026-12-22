@@ -56,6 +56,9 @@ const TOOL_PROMPTS = [
   'app-workspace',
   'app-workspace-text',
   'builder-handoff',
+  // TASK-20261221-proven-updates (AC5): the one extra message of a turn whose change did not land —
+  // sent to the kit's own tool-free brain when the turn's frame could not read its reply.
+  'builder-follow-up',
 ] as const satisfies readonly knowledge.ToolPromptName[];
 
 describe('the kit runs on the cut store', () => {

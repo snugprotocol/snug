@@ -134,6 +134,7 @@ export function BuilderView(): ReactElement {
               onSelectCardOption={chat.selectCardOption}
               onResolveSchedule={chat.resolveSchedule}
               onResolveAccess={chat.resolveAccess}
+              onRetryUpdate={chat.retryUpdate}
               // The directive card's mount — only once an app exists to attach the
               // connection to (the wizard is keyed by appId + slot, and both come from
               // the persisted row rather than from anything the card carries).

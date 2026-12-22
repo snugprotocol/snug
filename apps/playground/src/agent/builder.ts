@@ -4,8 +4,8 @@
 //   byok   → runAgentTurn in-browser with the KB + artifact tools; SSE-shaped events
 //            are SYNTHESIZED from the turn callbacks so the view code is identical.
 
-import { parseSse, runAgentTurn, tryParseJsonRecord, type AgentTool, type AgentTurnEvent } from '@snugprotocol/adapters';
-import { buildHostSystemPrompt } from '@snugprotocol/knowledge';
+import { parseSse, runAgentTurn, tryParseJsonRecord, type AdapterMessage, type AgentTool, type AgentTurnEvent, type AgentTurnResult } from '@snugprotocol/adapters';
+import { ARTIFACT_EDIT_TOOL_NAME, buildHostSystemPrompt } from '@snugprotocol/knowledge';
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
 import { getPlatform } from '../platform/platform.js';
@@ -13,11 +13,17 @@ import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
 import { endpointsNeedConfirm, getByokKey, type ByokProvider } from '../state/mode.js';
 import { effortForSend } from '../state/effort.js';
 import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type DirectMode } from './adapter.js';
-import type { ArtifactSink, DraftHold } from './artifactSink.js';
-import { buildByokTools, type ByokToolHooks } from './tools.js';
+import { renderAppContextBlock, type AppContextSource } from './appContext.js';
+import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
+import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } from './edits.js';
+import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
-import { extractAppHtml, WEBLLM_BUILD_SUFFIX } from './webllm/appHtml.js';
+import { CHECKING_UPDATE_ACTIVITY, unchangedOutcome, type BuildOutcome, type BuildStopReason, type UnchangedReason } from './turnOutcome.js';
+import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
+import { fillWorkspacePrompt } from './workspaceTools.js';
+
+export { CHECKING_UPDATE_ACTIVITY, type BuildOutcome, type BuildStopReason } from './turnOutcome.js';
 
 export interface ArtifactEvent {
   artifactId: string;
@@ -50,6 +56,18 @@ export interface BuilderTurn {
    * answer tool-free — so the check is `!== undefined`, never truthiness.
    */
   tools?: AgentTool[];
+  /**
+   * The block's parts (`buildAppTurnContext`'s `app`), so a repair round can rebuild the block
+   * around the turn's DRAFT (TASK-20261221-proven-updates AC5). Absent → a held draft earns no
+   * repair round: the pre-turn file's code is never sent as if it were the draft's.
+   */
+  app?: AppContextSource;
+  /**
+   * The classifier routed this message to the feature lane, or another lane handed it over: it
+   * IS a change request (AC5). Only such a turn gets the follow-up call when it ends with no
+   * version — a turn nobody classified cannot tell a question from a change request.
+   */
+  changeRequested?: boolean;
 }
 
 /**
@@ -105,23 +123,59 @@ export interface BuildHandlers {
   onAccessProposal?: ByokToolHooks['onAccessProposal'];
 }
 
+/**
+ * What a turn returns. Direct mode ALWAYS states the outcome and the stop reason (AC5), on both
+ * arms: a turn the provider failed may still have committed its draft, or had it held, and says
+ * which. Subscription mode states neither — the hub has answered and the client-authoritative
+ * write (and its outcome) is the hook's.
+ */
 export type BuildResult =
-  | {
-      ok: true;
-      text: string;
-      /**
-       * The turn changed an app's draft and the commit did not install it (TASK-20261221-proven-
-       * updates AC4): nothing was saved, and this says why, by name. Direct mode only.
-       */
-      held?: DraftHold;
-    }
-  | { ok: false; code: string; message: string; retryable: boolean };
+  | { ok: true; text: string; outcome?: BuildOutcome; stopReason?: BuildStopReason }
+  | { ok: false; code: string; message: string; retryable: boolean; outcome?: BuildOutcome; stopReason?: BuildStopReason };
+
+/**
+ * What ONE user act may spend beyond its first call, as this slice sets it (AC5; slice 14 folds
+ * these into AC17's single per-act allowance): a tooled brain's repair rounds on a held draft; a
+ * tool-free brain's ONE extra call — for a reply its frame could not read OR a held draft, never
+ * both; and the one follow-up of a classified change request that ended with no version.
+ */
+export const ACT_ALLOWANCE = { repairRounds: 2, toolFreeExtraCalls: 1, followUps: 1 } as const;
+
+/** The outcome of a draft's commit, in the turn's vocabulary — the hook uses it for the hub's draft too. */
+export function outcomeOfCommit(
+  committed: DraftCommitResult,
+  act: { edits: number; schemaChanged?: boolean; attempted?: boolean; stoppedEarly?: 'failed' | 'cut-off' },
+): BuildOutcome {
+  if (committed.status === 'committed') {
+    const { id, displayName, version } = committed.artifact;
+    return { status: 'changed', appId: id, displayName, version, edits: act.edits, ...(act.stoppedEarly !== undefined ? { stoppedEarly: act.stoppedEarly } : {}) };
+  }
+  if (committed.status === 'held') {
+    return committed.hold.kind === 'stopped'
+      ? unchangedOutcome({ reason: 'stopped', attempted: false, existing: true })
+      : unchangedOutcome({ reason: 'held', attempted: true, existing: true, hold: committed.hold, schemaChanged: act.schemaChanged === true });
+  }
+  return unchangedOutcome({ reason: 'no-change', attempted: act.attempted === true || act.edits > 0 || act.schemaChanged === true, existing: true, schemaChanged: act.schemaChanged === true });
+}
 
 export interface BuilderAgent {
   send(turn: string | BuilderTurn, handlers: BuildHandlers, signal: AbortSignal): Promise<BuildResult>;
 }
 
 const asTurn = (turn: string | BuilderTurn): BuilderTurn => (typeof turn === 'string' ? { message: turn } : turn);
+
+/** `(line 12)`, `(line 12, column 3)` — a position the start-up check reported. */
+const REPORTED_POSITION = /[ \t]*\((?:line|col(?:umn)?)\b[^)\n]{0,40}\)/gi;
+
+/**
+ * What a repair round is told of a hold: the checks' own report, fenced as data by the sink's
+ * `verify` (never re-derived here), else the hold's sentence. Reported line numbers are LEFT OUT:
+ * they are the rehearsal frame document's, not the file's, and would point the model at the wrong
+ * line.
+ */
+function heldWordsForModel(hold: DraftHold): string {
+  return (hold.report ?? hold.message).replace(REPORTED_POSITION, '');
+}
 
 const CONTEXT_SEPARATOR = '\n\n---\n\n';
 
@@ -275,7 +329,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
     : buildHostSystemPrompt({ appBuilder: true, artifacts: true, platform });
   return {
     async send(turn, handlers, signal) {
-      const { message, contextBlock, history, tools: toolOverride } = asTurn(turn);
+      const { message, contextBlock, history: priorTurns, tools: toolOverride, app, changeRequested } = asTurn(turn);
+      const history: AdapterMessage[] = priorTurns ?? [];
       // F15: an imported/pulled DB is executable config — its endpoint/provider
       // settings must be re-confirmed before ANY direct turn, builder included. A
       // platform-pinned host brain never reads them (TASK-20260905-host-kit P3).
@@ -322,9 +377,28 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const adapter = createTurnAdapter(adapterConfig, 'chat');
       // ONE REQUEST, ONE PROVEN VERSION (AC4): an app that exists before the turn is changed on a
       // draft, opened here — after the brain is stamped, before any tool can run — and committed
-      // once below. No app yet → no draft: that turn writes as before. A lane's own tool set
+      // below. No app yet → no draft: that turn writes as before. A lane's own tool set
       // writes no file, so it opens none.
       const draft = toolFree || toolOverride === undefined ? await options.sink.beginDraft?.() : undefined;
+      const existing = draft !== undefined;
+      // WHAT THE ACT DID (AC5), counted where it happens: every write and edit that reached the
+      // draft or the file, a schema statement applied, the version a creating turn wrote.
+      const act: { edits: number; schemaChanged: boolean; created?: ArtifactEvent; roundTrips: number } = { edits: 0, schemaChanged: false, roundTrips: 0 };
+      const tracked: AppDraft | undefined =
+        draft === undefined
+          ? undefined
+          : {
+              ...draft,
+              apply(next, step) {
+                draft.apply(next, step);
+                act.edits += 1;
+              },
+            };
+      const noteWritten = (written: { id: string; displayName: string; version: number }): void => {
+        act.created = { artifactId: written.id, displayName: written.displayName, version: written.version };
+        act.edits += 1;
+        handlers.onArtifact?.(act.created);
+      };
       // Tool-free in webllm mode: `runAgentTurn` treats an empty list as JSON-only
       // mode and offers the adapter NO tools (which would refuse them anyway).
       const tools: AgentTool[] = toolFree
@@ -334,105 +408,331 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         : buildByokTools(
             options.sink,
             {
-              onArtifact: (artifact) =>
-                handlers.onArtifact?.({ artifactId: artifact.id, displayName: artifact.displayName, version: artifact.version }),
-              onSchemaApplied: () => handlers.onKnowledge?.(),
+              onArtifact: noteWritten,
+              onSchemaApplied: () => {
+                act.schemaChanged = true;
+                handlers.onKnowledge?.();
+              },
               onDocWritten: () => handlers.onKnowledge?.(),
               ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: handlers.onScheduleProposal } : {}),
               ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: handlers.onAccessProposal } : {}),
             },
-            draft !== undefined ? { draft } : {},
+            tracked !== undefined ? { draft: tracked } : {},
           );
       const activityLabels: Record<string, string> = {
         artifact_write: 'writing the app file…',
         schema_apply: 'designing the app’s database…',
         app_doc_write: 'updating the app’s docs…',
       };
-      // The app-attached context (code, schema, docs) rides as a per-turn system
-      // suffix; the base layers stay byte-stable for the golden assembly tests.
-      const turnSystem = contextBlock !== undefined ? `${system}${CONTEXT_SEPARATOR}${contextBlock}` : system;
-      // Budget or refuse under a capped host brain (TASK-20260905-binding-a-artifacts
-      // AC3): measured on the identical string the host adapter sends (the seat's own
-      // ruler), history dropped oldest-first, the app's html never cut — a named refusal
-      // with zero adapter calls when nothing fits. No ruler on the seat → no budget.
-      const fitted =
+      const hostBudget =
         options.mode === 'host' && pinnedBrain?.kind === 'host' && pinnedBrain.maxPromptBytes !== undefined && pinnedBrain.promptBytes !== undefined
-          ? fitHostTurn(
-              { system: turnSystem, history: history ?? [], message },
-              { maxPromptBytes: pinnedBrain.maxPromptBytes, promptBytes: pinnedBrain.promptBytes },
-            )
+          ? { maxPromptBytes: pinnedBrain.maxPromptBytes, promptBytes: pinnedBrain.promptBytes }
           : undefined;
-      if (fitted !== undefined && !fitted.ok) {
+
+      /** The reply texts of the act's calls, in order — one message for the user (AC17). */
+      const texts: string[] = [];
+
+      // ONE MODEL CALL of the act: a conversation run to its end by `runAgentTurn`. The first
+      // call, a follow-up and a repair round all go through here, so each is framed, budgeted
+      // and observed the same way.
+      interface ModelCall {
+        /** The per-turn context block: the app-attached context, as given or rebuilt from the draft. */
+        context: string | undefined;
+        /** The turns before this call's last message. */
+        history: readonly AdapterMessage[];
+        /** The last (user) message. `seed` is its text before any word about the frame — what the token is minted against. */
+        seed: string;
+        compose?: (token: FrameToken) => string;
+        /** Tool-free only: which kind of unit this call's reply may send. */
+        form?: ReplyFrameForm;
+      }
+      type Called =
+        | { sent: true; result: AgentTurnResult; stop: BuildStopReason; token?: FrameToken; form?: ReplyFrameForm }
+        | { sent: false; bytes: number; maxPromptBytes: number };
+
+      const callModel = async (call: ModelCall): Promise<Called> => {
+        // The app-attached context (code, schema, docs) rides as a per-turn system
+        // suffix; the base layers stay byte-stable for the golden assembly tests.
+        let block = call.context;
+        let lastMessage = call.seed;
+        let token: FrameToken | undefined;
+        const form: ReplyFrameForm = call.form ?? 'either';
+        if (toolFree) {
+          // EVERY TOOL-FREE CALL IS FRAMED (AC7): its own token, absent from everything else this
+          // call sends — the system layers, the code shown, the history, the message — so no line
+          // the model copies from any of it is a marker line of this call. The frame closes the
+          // per-turn block, after the code; it never enters a cached layer.
+          token = mintFrameToken([system, call.context ?? '', ...call.history.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))), call.seed].join('\n'));
+          const frame = renderReplyFrame(token, form);
+          block = call.context !== undefined ? `${call.context}\n\n${frame}` : frame;
+          if (call.compose !== undefined) lastMessage = call.compose(token);
+        }
+        const turnSystem = block !== undefined ? `${system}${CONTEXT_SEPARATOR}${block}` : system;
+        // Budget or refuse under a capped host brain (TASK-20260905-binding-a-artifacts
+        // AC3): measured on the identical string the host adapter sends (the seat's own
+        // ruler), history dropped oldest-first, the app's html never cut — a named refusal
+        // with zero adapter calls when nothing fits. No ruler on the seat → no budget.
+        const fitted = hostBudget !== undefined ? fitHostTurn({ system: turnSystem, history: call.history, message: lastMessage }, hostBudget) : undefined;
+        if (fitted !== undefined && !fitted.ok) return { sent: false, bytes: fitted.bytes, maxPromptBytes: fitted.maxPromptBytes };
+        // Round trips are numbered through the ACT, not per call: the inspector nests a tool
+        // under the trip that asked for it, by index.
+        const offset = act.roundTrips;
+        let lead = texts.length > 0 ? '\n\n' : '';
+        const result = await runAgentTurn({
+          adapter,
+          system: turnSystem,
+          messages: fitted !== undefined ? fitted.messages : [...call.history, { role: 'user', content: lastMessage }],
+          tools,
+          // AC12's direct-mode half: this is the BUILDER turn — a large system prompt plus
+          // a fixed tool list, repeated across a build. The app-frame transport (the other
+          // runAgentTurn call site) deliberately does not opt in (D0/Q2).
+          //
+          // Note the per-turn context suffix above lands at the END of `system`, after the
+          // byte-stable base layers, so the cached prefix survives it.
+          cache: true,
+          signal,
+          onDelta: (delta) => {
+            // A later call's text continues the SAME message, a paragraph below the earlier one.
+            handlers.onDelta?.(lead + delta);
+            lead = '';
+          },
+          onEvent: (event) => {
+            if (event.type === 'tool_call') {
+              handlers.onActivity?.(activityLabels[event.call.name] ?? 'consulting the knowledge base…');
+              handlers.onStep?.({ tool: event.call.name, phase: 'start' });
+            } else if (event.type === 'tool_result') {
+              // Previously received and dropped — completion is what makes the timeline
+              // a timeline rather than a list of things that merely started (AC10).
+              handlers.onStep?.({ tool: event.call.name, phase: 'end' });
+            } else {
+              act.roundTrips = Math.max(act.roundTrips, event.index + offset + 1);
+            }
+            // Every event reaches the inspector, including the tool ones above: tools
+            // nest under the round trip that requested them, each with its own time (AC5).
+            handlers.onLlmEvent?.(
+              offset === 0
+                ? event
+                : event.type === 'tool_call' || event.type === 'tool_result'
+                  ? { ...event, roundTripIndex: event.roundTripIndex + offset }
+                  : { ...event, index: event.index + offset },
+            );
+          },
+        });
+        const stop: BuildStopReason = signal.aborted
+          ? 'aborted'
+          : !result.ok
+            ? 'error'
+            : result.truncated?.kind === 'context'
+              ? 'context_window'
+              : result.stopReason === 'max_tokens'
+                ? 'max_tokens'
+                : 'end';
+        return { sent: true, result, stop, ...(token !== undefined ? { token, form } : {}) };
+      };
+
+      /** Why the latest tool-free reply is not a change. `retry` carries the miss a second call can be told about. */
+      interface Unread {
+        reason: UnchangedReason;
+        detail?: string;
+        retry?: { miss: Extract<AppChange, { kind: 'miss' }>; token: FrameToken; form: ReplyFrameForm };
+      }
+      let last: Extract<Called, { sent: true }> | undefined;
+      let failure: Extract<AgentTurnResult, { ok: false }> | undefined;
+      let unread: Unread | undefined;
+
+      // THE TOOL-FREE "artifact_write": the reply's framed document or edit blocks ARE the change
+      // (see appHtml.ts), read with the call's own token and form. ONLY A NATURAL STOP INSTALLS:
+      // a reply the output limit ended can read as whole — a cut between two blocks, or inside
+      // the END line's digits, leaves no trace in the text — so it is a miss, never a change.
+      const readReply = async (called: Extract<Called, { sent: true }>): Promise<Unread | undefined> => {
+        if (!called.result.ok || called.token === undefined || called.form === undefined) return undefined;
+        const { token, form } = called;
+        const change = extractAppChange(called.result.text, tracked?.html(), token, form);
+        const natural = called.stop === 'end';
+        if (change.kind === 'miss') {
+          if (change.reason === 'none') return undefined; // a plain answer: no change was sent
+          if (change.reason === 'unchanged') return { reason: 'no-change' };
+          // What the text shows of a cut is also what a model does on its own: the stop reason decides the name.
+          return natural ? { reason: 'incomplete-reply', retry: { miss: change, token, form } } : { reason: 'cut-off' };
+        }
+        if (!natural) return { reason: 'cut-off' };
+        try {
+          if (tracked !== undefined) {
+            tracked.apply(change.html, change.kind === 'edits' ? { edits: parseEditBlocks(called.result.text, token, form).edits } : { title: change.title });
+          } else {
+            noteWritten(await options.sink.write(change.html, change.title));
+          }
+        } catch (err) {
+          // A FAILED SINK WRITE IS SURFACED (AC5): the reply text survives — the user keeps the
+          // code in chat — and the turn says, by name, that nothing was saved.
+          return { reason: 'failed', detail: `the new version could not be saved: ${err instanceof Error ? err.message : String(err)}` };
+        }
+        return undefined;
+      };
+
+      const absorb = async (called: Extract<Called, { sent: true }>): Promise<void> => {
+        last = called;
+        unread = undefined;
+        if (!called.result.ok) {
+          failure = called.result;
+          return;
+        }
+        if (called.result.text !== '') texts.push(called.result.text);
+        if (toolFree && called.stop !== 'aborted') unread = await readReply(called);
+      };
+
+      const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: false, existing }) });
+
+      // ---- the turn's first call
+      const first = await callModel({ context: contextBlock, history, seed: message, form: existing ? 'either' : 'document' });
+      if (!first.sent) {
+        draft?.discard();
         return {
           ok: false,
           code: PROMPT_TOO_LARGE_CODE,
-          message: promptTooLargeMessage(fitted.bytes, fitted.maxPromptBytes),
+          message: promptTooLargeMessage(first.bytes, first.maxPromptBytes),
           retryable: false,
+          stopReason: 'not-run',
+          // The error line names this refusal; the outcome only records that nothing was attempted.
+          outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing }),
         };
       }
-      const result = await runAgentTurn({
-        adapter,
-        system: turnSystem,
-        messages: fitted !== undefined ? fitted.messages : [...(history ?? []), { role: 'user', content: message }],
-        tools,
-        // AC12's direct-mode half: this is the BUILDER turn — a large system prompt plus
-        // a fixed tool list, repeated across a build. The app-frame transport (the other
-        // runAgentTurn call site) deliberately does not opt in (D0/Q2).
-        //
-        // Note the per-turn context suffix above lands at the END of `system`, after the
-        // byte-stable base layers, so the cached prefix survives it.
-        cache: true,
-        signal,
-        onDelta: (delta) => handlers.onDelta?.(delta),
-        onEvent: (event) => {
-          if (event.type === 'tool_call') {
-            handlers.onActivity?.(activityLabels[event.call.name] ?? 'consulting the knowledge base…');
-            handlers.onStep?.({ tool: event.call.name, phase: 'start' });
-          } else if (event.type === 'tool_result') {
-            // Previously received and dropped — completion is what makes the timeline
-            // a timeline rather than a list of things that merely started (AC10).
-            handlers.onStep?.({ tool: event.call.name, phase: 'end' });
-          }
-          // Every event reaches the inspector, including the tool ones above: tools
-          // nest under the round trip that requested them, each with its own time (AC5).
-          handlers.onLlmEvent?.(event);
-        },
-      });
+      await absorb(first);
       if (signal.aborted) {
         draft?.discard(); // a stopped turn installs nothing
-        return cancelled();
+        return stoppedResult();
       }
-      if (result.ok && toolFree) {
-        // The webllm "artifact_write": a complete single-file document in the reply
-        // is the app (see appHtml.ts). A failed sink write must not destroy the reply
-        // text — the user keeps the code in chat, and the next build can retry.
-        const extracted = extractAppHtml(result.text);
-        if (extracted !== undefined && draft !== undefined) {
-          draft.apply(extracted.html, { title: extracted.title });
-        } else if (extracted !== undefined) {
-          try {
-            const written = await options.sink.write(extracted.html, extracted.title);
-            handlers.onArtifact?.({
-              artifactId: written.id,
-              displayName: written.displayName,
-              version: written.version,
-            });
-          } catch {
-            // Reply text survives; the artifact card simply does not appear.
-          }
+
+      /** The context for a call AFTER the first: rebuilt from the draft once the act has changed it. */
+      const contextNow = (): string | undefined =>
+        tracked !== undefined && app !== undefined && act.edits > 0 ? renderAppContextBlock(app, tracked.html(), { toolFree, draft: true }) : contextBlock;
+      let extraCalls = 0;
+
+      // ---- a tool-free reply the frame could not read: ONE more call, fresh and framed. It is
+      // told what was wrong in the words of ITS OWN token (the old one named the old frame), and
+      // does not carry the failed reply — the code it must change is in its context.
+      const missed: Unread | undefined = unread;
+      if (missed?.retry !== undefined && extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls) {
+        extraCalls += 1;
+        const { miss, token: oldToken, form } = missed.retry;
+        const retry = await callModel({
+          context: contextNow(),
+          history,
+          seed: message,
+          form,
+          compose: (token) => {
+            const words = miss.fault !== undefined ? describeReplyFault(miss.fault, token, form) : miss.message.split(oldToken).join(token);
+            return `${message}\n\n${fillWorkspacePrompt('builder-follow-up', { lastError: words }).trim()}`;
+          },
+        });
+        if (retry.sent) await absorb(retry);
+      }
+
+      // ---- THE FOLLOW-UP (AC5): a classified change request that ended, naturally, with nothing
+      // written gets exactly one more call — "make that change now, or say why not" — after the
+      // model's own reply. The follow-up text is this call's and no one else's: it is never
+      // persisted as a user message. A turn nobody classified gets none.
+      const reply = last as Extract<Called, { sent: true }> | undefined;
+      if (!toolFree && toolOverride === undefined && changeRequested === true && reply?.stop === 'end' && reply.result.ok && act.edits === 0 && !signal.aborted) {
+        const note = fillWorkspacePrompt('builder-follow-up', { lastError: '' }).trim();
+        const said = reply.result.text;
+        const followUp = await callModel(
+          said !== ''
+            ? { context: contextBlock, history: [...history, { role: 'user', content: message }, { role: 'assistant', content: said }], seed: note }
+            : // Nothing was said: joined to the user's own message, so the roles still alternate.
+              { context: contextBlock, history, seed: `${message}\n\n${note}` },
+        );
+        if (followUp.sent) await absorb(followUp);
+      }
+      if (signal.aborted) {
+        draft?.discard();
+        return stoppedResult();
+      }
+
+      // ---- THE COMMIT: static checks, the start-up check, then ONE version — the artifact card
+      // fires from here and nowhere else. A turn the provider failed mid-way still commits what
+      // its draft holds (before the draft, those edits were already versions); its error is the
+      // turn's, and the outcome says what became of the draft.
+      //
+      // A HELD DRAFT EARNS REPAIR ROUNDS (AC5): the checks' reasons go back to the model in a
+      // FRESH conversation — the handoff note, cause `held`, alone — under a context block rebuilt
+      // from the DRAFT, never a continuation of a transcript the adapter no longer has. At most
+      // `ACT_ALLOWANCE.repairRounds` for a tooled brain; for a tool-free brain the act's one extra
+      // call, if it is still unspent. None after a provider error or a cut reply, none for a hold
+      // the model cannot repair, and a round that edits nothing ends the rounds.
+      let committed: DraftCommitResult | undefined;
+      let repairs = 0;
+      while (draft !== undefined && tracked !== undefined) {
+        if (act.edits > 0) handlers.onActivity?.(CHECKING_UPDATE_ACTIVITY);
+        committed = await draft.commit({ signal });
+        if (committed.status === 'committed') {
+          const { id, displayName, version } = committed.artifact;
+          handlers.onArtifact?.({ artifactId: id, displayName, version });
         }
+        if (committed.status !== 'held') break;
+        const hold = committed.hold;
+        const left = toolFree ? extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls : repairs < ACT_ALLOWANCE.repairRounds;
+        const said = last as Extract<Called, { sent: true }> | undefined;
+        if (!REPAIRABLE_HOLD_KINDS.includes(hold.kind) || !left || app === undefined || failure !== undefined || said?.stop !== 'end') break;
+        if (toolFree) extraCalls += 1;
+        else repairs += 1;
+        const before = act.edits;
+        const note = (withHistory: boolean): string =>
+          fillWorkspacePrompt('builder-handoff', {
+            cause: 'held',
+            history: withHistory ? history.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${typeof m.content === 'string' ? m.content : ''}`).join('\n\n') : '',
+            request: message,
+            plan: texts[texts.length - 1] ?? '',
+            changes: '',
+            effects: act.schemaChanged ? 'A change to the app’s database schema was applied. It is in effect now, whatever becomes of the code.' : '',
+            appMap: '',
+            reads: '',
+            lastError: heldWordsForModel(hold),
+          }).trim();
+        const context = renderAppContextBlock(app, tracked.html(), { toolFree, draft: true });
+        let repair = await callModel({ context, history: [], seed: note(true) });
+        // Under a capped host the thread history is the one part the note can shed.
+        if (!repair.sent) repair = await callModel({ context, history: [], seed: note(false) });
+        if (!repair.sent) break;
+        await absorb(repair);
+        if (signal.aborted || failure !== undefined || act.edits === before) break;
       }
-      // The commit: static checks, the start-up check, then ONE version — the artifact card fires
-      // from here and nowhere else. A turn the provider failed mid-way still commits what its
-      // draft holds (before the draft, those edits were already versions); its error is the turn's.
-      const committed = draft !== undefined ? await draft.commit({ signal }) : undefined;
-      if (committed?.status === 'committed') {
-        const { id, displayName, version } = committed.artifact;
-        handlers.onArtifact?.({ artifactId: id, displayName, version });
+
+      // ---- THE OUTCOME (AC5): one of two states, stated on both arms of the result.
+      const ended = last as Extract<Called, { sent: true }> | undefined;
+      const stopReason: BuildStopReason = ended?.stop ?? 'not-run';
+      if (signal.aborted && committed?.status !== 'committed') {
+        draft?.discard();
+        return stoppedResult();
       }
-      return result.ok
-        ? { ok: true, text: result.text, ...(committed?.status === 'held' ? { held: committed.hold } : {}) }
-        : { ok: false, code: result.code, message: result.message, retryable: result.retryable };
+      const cut = stopReason === 'max_tokens' || stopReason === 'context_window';
+      const stoppedEarly = failure !== undefined ? ('failed' as const) : cut ? ('cut-off' as const) : undefined;
+      const tried = unread as Unread | undefined;
+      const cutCall = ended?.result.ok === true ? ended.result.truncated?.cutCall?.name : undefined;
+      let outcome: BuildOutcome;
+      if (committed?.status === 'committed' || committed?.status === 'held') {
+        outcome = outcomeOfCommit(committed, { edits: act.edits, schemaChanged: act.schemaChanged, ...(stoppedEarly !== undefined ? { stoppedEarly } : {}) });
+      } else if (act.created !== undefined) {
+        // A turn that CREATED the app (no draft): the version its last write installed.
+        const { artifactId, displayName, version } = act.created;
+        outcome = { status: 'changed', appId: artifactId, displayName, version: version ?? 1, edits: act.edits, ...(stoppedEarly !== undefined ? { stoppedEarly } : {}) };
+      } else {
+        const schemaChanged = act.schemaChanged;
+        const attempted = act.edits > 0 || schemaChanged || changeRequested === true;
+        outcome =
+          failure !== undefined
+            ? unchangedOutcome({ reason: 'failed', attempted: act.edits > 0 || schemaChanged, existing, schemaChanged })
+            : tried !== undefined
+              ? unchangedOutcome({ reason: tried.reason, attempted: true, existing, schemaChanged, ...(tried.detail !== undefined ? { detail: tried.detail } : {}) })
+              : cut
+                ? // "Cut off" is said because the stop reason says so. It was an attempt when a file call was the thing cut.
+                  unchangedOutcome({ reason: 'cut-off', attempted: attempted || cutCall === ARTIFACT_WRITE_TOOL_NAME || cutCall === ARTIFACT_EDIT_TOOL_NAME, existing, schemaChanged })
+                : unchangedOutcome({ reason: 'no-change', attempted, existing, schemaChanged });
+      }
+      const text = texts.join('\n\n');
+      return failure === undefined
+        ? { ok: true, text, stopReason, outcome }
+        : { ok: false, code: failure.code, message: failure.message, retryable: failure.retryable, stopReason, outcome };
     },
   };
 }

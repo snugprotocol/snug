@@ -651,6 +651,11 @@ export interface WorkspacePromptSlots {
     reads: string;
     lastError: string;
   };
+  /**
+   * The one extra message of a turn whose change did not land (AC5). `lastError` is what the host
+   * found — a refused reply frame, in words; `''` leaves the block and its lead-in out.
+   */
+  'builder-follow-up': { lastError: string };
 }
 
 /** A `<` that would open or close ANY of the prompts' data blocks: the primitive, not one spelling. */

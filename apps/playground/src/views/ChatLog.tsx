@@ -27,6 +27,7 @@ import { UsageLimitMessage } from '../ui/UsageLimitMessage.js';
 import { AuthChoiceCard } from './AuthChoiceCard.js';
 import { ReportErrorLink } from '../feedback/ReportErrorLink.js';
 import { StatusLine, type StatusPhase } from './StatusLine.js';
+import { UpdateChecking, UpdateNotice } from './UpdateNotice.js';
 
 export interface ChatLogProps {
   messages: ChatMessage[];
@@ -39,7 +40,10 @@ export interface ChatLogProps {
    * the signal that a turn is running.
    */
   steps?: BuildStepView[];
-  /** Tool activity label — retained for callers; no longer rendered as copy. */
+  /**
+   * Tool activity label — retained for callers; not rendered as copy, with ONE exception: while a
+   * new version's start-up check runs, the log says it is checking (TASK-20261221-proven-updates AC5).
+   */
   activity?: string | undefined;
   /**
    * Whether a turn is actually in flight — the ONLY signal the status line keys on.
@@ -109,6 +113,11 @@ export interface ChatLogProps {
    */
   onApproveAccessWrite?: (card: AccessWriteCardState, messageId: number) => void;
   onDeclineAccessWrite?: (card: AccessWriteCardState, messageId: number) => void;
+  /**
+   * The not-changed notice's retry (TASK-20261221-proven-updates AC5): ask again what the turn
+   * behind that agent message was asked. Absent ⇒ the notice offers no act.
+   */
+  onRetryUpdate?: (messageId: number) => void;
 }
 
 /**
@@ -154,6 +163,7 @@ export function ChatLog({
   onResolveAccess,
   onApproveAccessWrite,
   onDeclineAccessWrite,
+  onRetryUpdate,
 }: ChatLogProps): ReactElement {
   // Under a platform-pinned HOST brain the chat has no classifier and no `schedule` lane
   // (TASK-20261009 P2): the deterministic offer is the route, and its line says so.
@@ -179,6 +189,10 @@ export function ChatLog({
                   <ReportErrorLink context={{ surface: 'build', errorText: message.error.message }} />
                 </div>
               )
+            ) : null}
+            {/* AC5: a turn that tried to change the app and did not — or did, but stopped early — says so, in plain text, with a retry. */}
+            {message.role === 'agent' && message.notice !== undefined ? (
+              <UpdateNotice notice={message.notice} busy={busy} onRetry={onRetryUpdate !== undefined ? () => onRetryUpdate(message.id) : undefined} />
             ) : null}
             {message.directiveNote !== undefined ? <div className="hint">{message.directiveNote}</div> : null}
             {/* TASK-20261010-host-broker PR-5 (D-PR5-20; G5-17): what *fetch new data first* came to — the host's words, from the facts, on the person's own message. */}
@@ -380,6 +394,7 @@ export function ChatLog({
         confirm payload, so what the user reads is what will run.
       */}
       <ProviderConfirmCard />
+      <UpdateChecking activity={activity} busy={busy} />
       <StatusLine phase={phase} active={busy} />
     </div>
   );

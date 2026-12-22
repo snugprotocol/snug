@@ -258,7 +258,9 @@ export type ToolPromptName =
   | 'app-workspace'
   | 'app-workspace-text'
   /** TASK-20261221-proven-updates (AC17): the host-written note a fresh context is seeded with when a change continues past a handoff. */
-  | 'builder-handoff';
+  | 'builder-handoff'
+  /** TASK-20261221-proven-updates (AC5): the ONE extra message a turn is sent when it ended without changing the app although a change was asked for. */
+  | 'builder-follow-up';
 
 export function getToolPrompt(name: ToolPromptName): string {
   return renderedFile(`tools/${name}.md`);

@@ -120,9 +120,10 @@ describe('a persisted notice is read back strictly', () => {
   });
 
   it('its text is clamped and stripped of control and bidi characters — it is shown, and an imported row wrote it', () => {
-    const notice = metaToUpdateNotice({ update: { ...stored, message: `not changed‮\u0000\n${'x'.repeat(2000)}`, retryable: 'yes' } });
+    const notice = metaToUpdateNotice({ update: { ...stored, message: `not changed\u202e\u0007\n${'x'.repeat(2000)}`, retryable: 'yes' } });
     expect(notice!.message.length).toBeLessThanOrEqual(400);
-    expect(notice!.message).not.toMatch(/[\u0000-\u001f‪-‮⁦-⁩]/);
+    // eslint-disable-next-line no-control-regex
+    expect(notice!.message).not.toMatch(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/);
     expect(notice!.retryable).toBe(false);
   });
 });

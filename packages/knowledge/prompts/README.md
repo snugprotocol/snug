@@ -51,6 +51,9 @@ prompts/
 │   │                                   the change itself is the turn's own text). Both carry the app map in an <app_map> data
 │   │                                   block ({{{appMap}}}); the text one also {{{readFence}}} / {{{maxRequests}}}, the code
 │   │                                   the brain asked to see so far in <code_read> ({{{reads}}}) and {{{roundsLeft}}}
+│   ├── builder-follow-up.md         ← the ONE extra message a turn is sent when it ended without changing the app although a
+│   │                                   change was asked for (AC5): "make that change now, or say why not"; {{{lastError}}} (what
+│   │                                   the host found) alone inside its data block, left out when empty; names no tool
 │   ├── builder-handoff.md           ← the note a fresh context is seeded with when a change continues past a handoff (AC5,
 │   │                                   AC17, AC18): ONE `[cause]` paragraph of four (budget · overflow · cut · held), then
 │   │                                   {{{history}}} {{{request}}} {{{plan}}} {{{changes}}} {{{effects}}} {{{appMap}}}
