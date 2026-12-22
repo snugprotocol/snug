@@ -1,6 +1,6 @@
 ### 2026-12-22 — slice 20 (fable/high)
-- **Changed**: *Source* (`packages/adapters`): the Chat Completions route names a 401 / 403 — one fixed sentence, body unread (`OPENAI_KEY_*`; `MODEL_ENDPOINT_*` off `api.openai.com`). Any other status's excerpt and a thrown fetch's text pass the Claude route's key scrub (moved unchanged to `key-scrub.ts`) before the cap: bearer replaced; nothing forwarded when six of its characters remain; `sk-` shapes replaced. Classifier, `limit`, `retryable` untouched. *Boundary* (`agent/transport.ts`): every answer leaves by `answerForApp` — the `deliver` scrub (`failureForApp`), four fields rebuilt, an echo of the key handed over withheld whole. A scheduled Run step's failed reply takes that scrub. No protocol or runner change. Kit page 2,887,540 B (+2,057).
-- **Red**: recorded runs, no tests-only commit. Adapters 48 of 69; playground 18 of 25. Hub (14) and kit (1) rows came after the fix; they fail with it removed. Twenty mutations, each red, reverted.
+- **Changed**: *Source* (`packages/adapters`): Chat Completions names a 401 / 403 — fixed sentence, body unread (`OPENAI_KEY_*`; elsewhere `MODEL_ENDPOINT_*`). Other statuses' excerpts and thrown-fetch text pass the Claude route's key scrub (moved unchanged to `key-scrub.ts`), then the cap: bearer replaced; nothing forwarded when six of its characters remain; `sk-` shapes replaced. Classifier, `limit`, `retryable` untouched. *Boundary* (`agent/transport.ts`): every answer leaves by `answerForApp` — the `deliver` scrub (`failureForApp`), four fields rebuilt, an echo of the handed-over key withheld. Scheduled Run failures take that scrub. No protocol or runner change. Kit page 2,887,540 B (+2,057).
+- **Red**: recorded runs, no tests-only commit. Adapters 48 of 69; playground 18 of 25. Hub (14) and kit (1) rows fail with the fix removed. Twenty mutations: all red, reverted.
 - **Tests**: `pnpm --filter @snugprotocol/adapters build && pnpm --filter @snugprotocol/adapters test` · tree 40973f9 · exit 0
 - **Tests**: `pnpm --filter server test` · tree 40973f9 · exit 0
 - **Tests**: `pnpm --filter playground exec vitest run src/__tests__/appFailureScrub.test.ts src/__tests__/scheduledTransport.test.ts` · tree 40973f9 · exit 0
@@ -9,7 +9,7 @@
 - **Tests**: `pnpm --filter host build && pnpm --filter host test` · tree 40973f9 · exit 0
 - **Tests**: `node scripts/check-host-kit.mjs` · tree 40973f9 · exit 0
 - **Tests**: `pnpm run check-sandbox-guard` · tree 40973f9 · exit 0
-- **Deviations**: files beyond the plan: `key-scrub.ts`, `anthropic.ts` (scrub moved out; rows green unedited), `index.ts`, `schedule/scrub.ts`, the code map. The boundary also knows its key (`echoesKey`). One test moved: `composeLocal.test.ts`'s one-letter bearer `t`, struck from every sentence by the scrub, is a made-up hex one; assertions unchanged. `host-mcp` not run (no adapters dependency). A thrown fetch's text is capped at 200.
+- **Deviations**: files beyond the plan: `key-scrub.ts`, `anthropic.ts` (scrub moved out; rows green unedited), `index.ts`, `schedule/scrub.ts`, the code map. The boundary also knows its key (`echoesKey`). Moved: `composeLocal.test.ts`'s one-letter bearer `t` (the scrub struck it from every sentence) is now made-up hex; assertions unchanged. `host-mcp` (no adapters dependency) not run. A thrown fetch's text is capped at 200.
 
 #### Slice 20 — the trace, redone from the code (outside the entry's word limit)
 
