@@ -112,6 +112,10 @@ A request works on a turn-scoped *draft* and becomes ONE version when the turn e
 - **S13** — user-declared limits for the local model (after S11): `apps/playground/src/state/mode.ts`, `apps/playground/src/views/SettingsView.tsx`, `apps/playground/src/agent/modelLimitsSource.ts`, `apps/playground/src/__tests__/`
   - Tests first: two validated integers (context window, max output); absent means the defaults; imported values sit behind the existing endpoint-confirm guard.
   - Must not touch `builder.ts`, `packages/adapters`.
+- **S16** — the kit gets the start-up check back, and its size gate is re-baselined (Q5.1 answered; after S12 and S14, so the page measured is the page that ships): `apps/host/vite.config.ts` (the swap slice 5 added to take the rehearsal out of the kit, removed), `apps/host/src/` only as far as that swap's stub and its tests go, `scripts/check-host-kit.mjs` (`KIT_SIZE_CEILING_BYTES` and its comment), the kit's tests that pin the swap list (`kitDeadLanes.test.ts` and neighbours), tests
+  - Tests first: a kit build whose rehearsal is the real one (a held candidate is held in the kit as in the playground — the kit's own harness, no browser); the swap list's pin moved to the new truth; the size gate passing at the new number and failing one byte over it.
+  - The number, by the rule in Decisions ("Q5.1 answered"): measured on the final tree with the rehearsal in, rounded up to the next 50,000, plus 500,000. The comment beside the constant records the measurement, the date and why (as the old one did). Nothing is cut: the prompt headers and the two unused adapters stay, by the owner's answer.
+  - Must not touch `run/rehearse.ts`'s behaviour, the sandbox attributes or CSP of any frame (C2), `packages/`.
 - **S8** — close-out.
 
 **Cross-package impact.** `runner` gains exports and one optional host option (no changed signatures); `knowledge` changes two tool prompts (goldens move with them); `playground` source changes → `desktop` and `host` suites also run (both alias it in). No `protocol`, `db`, `auth`, `sdk` or `server` change.
@@ -148,8 +152,9 @@ A request works on a turn-scoped *draft* and becomes ONE version when the turn e
 | 14 | S14 — the turn harness: append-only segments, handoff, recovery, the per-act allowance, labels, the stopped-early notice (AC17, AC18, AC21, AC22) | 11 | fable | high | in-progress | |
 | 12 | S12 — workspace in text for tool-free brains, calls pinned (AC20) | 14,15 | opus | high | open | |
 | 13 | S13 — user-declared local limits in Settings (AC12 local half) | 11 | sonnet | medium | in-progress | |
-| 7 | S7 — Playwright proof with an e2e-only scripted brain (AC11, AC23) + ADR-0082 (incl. the workspace harness, the budget table, the ADR-0012 amendment), architecture, code map, security delta, lessons, next-steps :136–139 | 6,9,10,11,12,13,14,15 | opus | high | open | |
-| 8 | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1,2,3,4,5,6,7,9,10,11,12,13,14,15 | opus | high | open | |
+| 16 | S16 — the kit gets the start-up check back; the size gate re-baselined to a measured number (Q5.1 answered: raise only) | 12,14 | fable | high | open | |
+| 7 | S7 — Playwright proof with an e2e-only scripted brain (AC11, AC23) + ADR-0082 (incl. the workspace harness, the budget table, the ADR-0012 amendment), architecture, code map, security delta, lessons, next-steps :136–139 | 6,9,10,11,12,13,14,15,16 | opus | high | open | |
+| 8 | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1,2,3,4,5,6,7,9,10,11,12,13,14,15,16 | opus | high | open | |
 
 ## Owner questions
 
@@ -162,6 +167,8 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
   - Update (conductor, 2026-12-22, after slice 15 folded): the page is 2,782,718 B on tree `51324b0` — 32,718 B over 2,750,000. Slice 15 took 9,066 B off (the unframed reader is deleted). Size is still the only problem `check-host-kit.mjs` lists.
   - Update (conductor, 2026-12-22, after slice 6): the page is 2,812,600 B on tree `7de6de0` — 62,600 B over 2,750,000. Slice 6 added 29,882 B: the framed reply reader became reachable from the kit (its tool-free brains use it), plus the outcome contract. Slices 11–14 add more code the kit uses. Cuts alone (about 30 KB of prompt headers, plus two unused adapters of unmeasured size) no longer plausibly hold 2,750,000; the recommendation stays (c).
   - Update (conductor, 2026-12-22, after slice 11): the page is 2,843,517 B on tree `ff02b9c` — 93,517 B over 2,750,000. Slice 11 added 30,917 B: the app map and the workspace tools are now imported by the builder, although the kit's own brains (a host brain without tools, the demo script) cannot reach workspace mode until slice 12 — so three workspace prompts are dead weight there for now.
+  - Answer (owner, 2026-12-22): "I’ll go with Option #2 - Raise only: set a new limit"
+  - What that answers (conductor, 2026-12-22): the owner wrote it in another of their sessions, in reply to that session's list of three options, where option 2 read "Raise only: set a new limit and cut nothing" (option 1 was cut and raise, option 3 cut only); their words were relayed here verbatim. It is this question's option (a). No number was named, so the number is the conductor's to derive and record: see Decisions, "Q5.1 answered", and row 16.
 
 ## Decisions & surprises
 
@@ -240,6 +247,11 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
     4. **A limit is a safe integer above zero** (`stated` in `contextBudget.ts` reads `Number.isSafeInteger`, the adapters' own rule): a finite number near 1e306 overflows the percentages today (shares of 0 or Infinity). Only a hand-built `TurnLimits` can reach it now.
     5. Carried, unchanged: the edit ladder re-normalises the whole file per tolerant edit (slice 2's third verification, "S11/S14") — the cache belongs to `edits.ts`, which stays closed; slice 14 measures on its ~300 KB fixture whether it matters and records the number, and if it does, says so for the conductor rather than editing `edits.ts`. The handoff's failing window with line numbers re-based to the file (AC5 / AC17; carried item 4 of slice 6).
   - *Slice 13*: the two declared numbers are validated where they are typed (safe integers above zero, and a sane relation between them) and reach the budget only through `knownLimitsFor` → `modelLimits`; a declared window makes the local brain `known`, so a small app rides whole again (pinned through the injected seam in `wholeOrWorkspace.test.ts` — slice 13 pins it through Settings' real state). Know the band the verifier measured: on a declared window within about one history share of too small, a workspace call is refused rather than shedding history — say what the smallest useful window is beside the field.
+- **Q5.1 answered — raise only (owner, 2026-12-22); what the conductor does with it.** The owner chose to set a new size limit for the host kit page and cut nothing. Rulings:
+  1. *Nothing is cut for size.* The prompt header comments and the two provider adapters the kit does not use stay in the page. (Measured for the record, not acted on: about 30 KB of headers.)
+  2. *The rehearsal goes back into the kit.* Slice 5 swapped it out only to get under the old number; that was a cut, and the kit without it would ship updates with no start-up check — the opposite of this task. Row 16 restores it.
+  3. *The number.* The old gate was 2,750,000 over a measured 2,219,519 B: about 530 KB of room, chosen so a dead starter swap (about +1.04 MB) or a dead WebLLM stub (about +6 MB) trips it. The same rule again: the page measured on the final tree with the rehearsal in, rounded up to the next 50,000, plus 500,000 — still well under the +1.04 MB signal. It is set ONCE, by row 16, after slices 12 and 14, so later slices do not chase it; until then `check-host-kit.mjs` goes on failing on size alone, as recorded.
+  4. *The record.* The constant's comment carries the measurement and date; slice 7's ADR notes the re-baseline and why the page grew (the proven-update path — reply reader, outcome contract, app map, workspace tools, harness — ships in the kit).
 
 
 ## Session journal (append-only, newest last)
@@ -1497,4 +1509,9 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
 - **A race older than this task, confirmed and placed**: a version installed between the chat's gather and the draft's opening is not what the first call shows. Slice 14's binding item 1 (Decisions, "Slices 13 and 14 — what slice 11 and its two verifications leave them").
 - **Rows 14 and 13 start now, in parallel.** Their Plan paths are disjoint (14: `turnHarness.ts`, `builder.ts`, `useBuilderChat.ts`, `run/llmInspector.ts`, `views/ChatLog.tsx`, and by the ruling above `contextBudget.ts`; 13: `state/mode.ts`, `views/SettingsView.tsx`, `agent/modelLimitsSource.ts`). Slice 14 runs in this worktree on fable/high; slice 13 on the sub-branch `-s13` in its own worktree on sonnet/medium, verified on fable (the strongest model that is not the builder's). Slice 13 is folded only while no agent is working in this worktree.
 - **Open questions**: Q5.1 — unanswered.
+
+### 2026-12-22 — conductor — Q5.1 answered by the owner (raise only); row 16 added
+- The owner's answer is under Q5.1, word for word, with where it was given. Rulings in Decisions ("Q5.1 answered"); Plan bullet S16; row 16 (After 12, 14; fable/high); rows 7 and 8 now wait on it.
+- Written while slice 14's agent works in this worktree: this commit touches the task file only (the tree was clean when it was made).
+- Slice 13: rerun by the conductor on `710d045` in its worktree — all three recorded commands exit 0 (the two new files 42 tests; `tsc`; playground build + full suite 362 files / 8,645 passed, 3 skipped). Its verification (fable/high) is running.
 
