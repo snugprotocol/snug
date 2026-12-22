@@ -167,8 +167,8 @@ export function outcomeOfCommit(committed: DraftCommitResult, act: { edits: numb
   return unchangedOutcome({ reason: 'no-change', attempted: attemptedChange(act.tried), existing: true, schemaChanged });
 }
 
-/** The file tools: a call to either is the act trying to change the app's code. */
-const isFileTool = (name: string): boolean => name === ARTIFACT_WRITE_TOOL_NAME || name === ARTIFACT_EDIT_TOOL_NAME;
+/** The file tools: a call to either is the act trying to change the app's code — in this page, or on the hub. */
+export const isFileTool = (name: string): boolean => name === ARTIFACT_WRITE_TOOL_NAME || name === ARTIFACT_EDIT_TOOL_NAME;
 
 /**
  * How many file calls one reply holds. EVERY one counts (slice 6, ruling 1) — one that will be
@@ -410,6 +410,10 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // writes no file, so it opens none.
       const draft = toolFree || toolOverride === undefined ? await options.sink.beginDraft?.() : undefined;
       const existing = draft !== undefined;
+      // For the outcome's SENTENCE ("your app was not changed" / "no app was saved"): a lane turn
+      // opens no draft, but a lane's tool set is only ever sent beside an installed app — the
+      // classifier that routes to a lane runs nowhere else — so its app is there to be unchanged.
+      const appThere = existing || (!toolFree && toolOverride !== undefined);
       // WHAT THE ACT DID (AC5), counted where it happens: every write and edit that reached the
       // draft or the file (`edits`), a schema statement applied, the version a creating turn wrote.
       // And WHAT IT TRIED (`fileCalls`; slice 6, ruling 1): every change to the file it SENT,
@@ -624,7 +628,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
        */
       const tried = (): ActTried => ({ fileCalls: act.fileCalls, schemaChanged: act.schemaChanged, changeRequested: changeRequested === true && failure === undefined });
       // A stopped turn shows no notice — stopping is the user's own act — but says truly whether it had tried.
-      const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: attemptedChange(tried()), existing }) });
+      const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: attemptedChange(tried()), existing: appThere }) });
 
       // ---- the turn's first call
       const first = await callModel({ context: contextBlock, history, seed: message, form: existing ? 'either' : 'document' });
@@ -637,7 +641,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           retryable: false,
           stopReason: 'not-run',
           // The error line names this refusal; the outcome only records that nothing was attempted.
-          outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing }),
+          outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
         };
       }
       await absorb(first);
@@ -770,15 +774,15 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         const attempted = attemptedChange(tried());
         outcome =
           failure !== undefined
-            ? unchangedOutcome({ reason: 'failed', attempted, existing, schemaChanged })
+            ? unchangedOutcome({ reason: 'failed', attempted, existing: appThere, schemaChanged })
             : notRead !== undefined
-              ? unchangedOutcome({ reason: notRead.reason, attempted, existing, schemaChanged, ...(notRead.detail !== undefined ? { detail: notRead.detail } : {}) })
+              ? unchangedOutcome({ reason: notRead.reason, attempted, existing: appThere, schemaChanged, ...(notRead.detail !== undefined ? { detail: notRead.detail } : {}) })
               : cut
                 ? // "Cut off" is said because the stop reason says so.
-                  unchangedOutcome({ reason: 'cut-off', attempted, existing, schemaChanged })
+                  unchangedOutcome({ reason: 'cut-off', attempted, existing: appThere, schemaChanged })
                 : // A SCHEMA-ONLY TURN IS NOT A FAILURE (ruling 3): the database changed and no file
                   // call was made at all, beside code that exists and was left alone.
-                  unchangedOutcome({ reason: 'no-change', attempted, existing, schemaChanged, schemaOnly: schemaChanged && act.fileCalls === 0 && existing });
+                  unchangedOutcome({ reason: 'no-change', attempted, existing: appThere, schemaChanged, schemaOnly: schemaChanged && act.fileCalls === 0 && existing });
       }
       const text = texts.join('\n\n');
       return failure === undefined

@@ -71,11 +71,13 @@ export interface AppTurnContext {
   /** Persisted prior turns (newest retained within the cap), chronological order. */
   history: TurnHistoryMessage[];
   /**
-   * The host's note on the thread's NEWEST stored message, when that message is a reply that
-   * carries one (AC5) — whatever the history cap kept. It is for a transport that replays no
-   * `history`: in subscription mode the hub keeps its own, which never saw the note, so the caller
-   * puts this in the turn's wire context (`LAST_REPLY_NOTE_HEADING`). A direct-mode turn needs
-   * nothing from it: the same note is already in `history`, after the reply it is about.
+   * The host's note on the thread's NEWEST stored reply, when that reply carries one (AC5) —
+   * whatever the history cap kept. It is for a transport that replays no `history`: in
+   * subscription mode the hub keeps its own, which never saw the note, so the caller puts this in
+   * the turn's wire context (`LAST_REPLY_NOTE_HEADING`) until a newer reply is stored. A later turn
+   * that stored only the person's message (it failed, perhaps before it reached the hub) does not
+   * end it: the hub has still not been told. A direct-mode turn needs nothing from it — the same
+   * note is already in `history`, after the reply it is about.
    */
   lastReplyNote?: string;
   /**
@@ -159,9 +161,12 @@ export async function buildAppTurnContext(
     used += content.length;
     history.unshift({ role: message.role === 'user' ? 'user' : 'assistant', content });
   }
-  // The newest stored message, if it is a reply with a notice: its note, for a transport that sends no history.
-  const newest = persisted[persisted.length - 1];
-  const newestNotice = newest?.role === 'assistant' ? metaToUpdateNotice(newest.meta) : undefined;
+  // The newest stored REPLY, if it carries a notice: its note, for a transport that sends no history.
+  let newestReply: (typeof persisted)[number] | undefined;
+  for (let i = persisted.length - 1; i >= 0 && newestReply === undefined; i--) {
+    if (persisted[i]!.role === 'assistant') newestReply = persisted[i];
+  }
+  const newestNotice = newestReply !== undefined ? metaToUpdateNotice(newestReply.meta) : undefined;
   const told: Pick<AppTurnContext, 'lastReplyNote'> = newestNotice !== undefined ? { lastReplyNote: historyNoteFor(newestNotice) } : {};
 
   if (appId === undefined) return { history, ...told };

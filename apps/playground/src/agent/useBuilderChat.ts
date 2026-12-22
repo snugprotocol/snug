@@ -101,6 +101,7 @@ import { ADAPTER_KINDS, type AdapterKind } from './adapter.js';
 import {
   createDirectBuilder,
   createServerBuilder,
+  isFileTool,
   outcomeOfCommit,
   type ArtifactEvent,
   type BuilderAgent,
@@ -1346,12 +1347,14 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // go into ONE draft, committed after `artifactWork`. No app yet → none: the turn creates it.
         const hubDraft = serverTurn ? await sink.beginDraft?.() : undefined;
         /**
-         * What the hub SENT this turn and what became of it, in arrival order (AC5; slice 6, ruling
-         * 1). `sent` is every artifact event — the attempt, fetched or not. `landed` is how many
-         * reached the draft (or, for a turn that creates the app, the file). The hub's writes are
-         * whole files, so the LAST one sent is the change: `lastLanded` says whether that one made it.
+         * What the hub TRIED this turn and what became of it, in arrival order (AC5; slice 6, ruling
+         * 1). `called` is every file call its model made, as the hub reports them (`step` events) —
+         * one that failed on the hub sends no artifact and is an attempt all the same. `sent` is
+         * every artifact event, fetched or not. `landed` is how many reached the draft (or, for a
+         * turn that creates the app, the file). The hub's writes are whole files, so the LAST one
+         * sent is the change: `lastLanded` says whether that one made it.
          */
-        const hub = { sent: 0, landed: 0, lastLanded: false };
+        const hub = { called: 0, sent: 0, landed: 0, lastLanded: false };
         const handlers: BuildHandlers = {
           onDelta: (delta) => {
             setActivity(undefined);
@@ -1400,7 +1403,11 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           onActivityEnd: (label) => {
             if (session.store.get().activity === label) setActivity(undefined);
           },
-          onStep: (step: BuildStep) => setSteps((current) => applyStep(current, step)),
+          onStep: (step: BuildStep) => {
+            // Subscription mode: the hub's steps are all this page sees of its model's calls.
+            if (serverTurn && step.phase === 'start' && isFileTool(step.tool)) hub.called += 1;
+            setSteps((current) => applyStep(current, step));
+          },
           onLlmEvent,
           // ADR-0059 rule 3: the builder stamps what this turn RUNS ON from its own
           // resolved config. Patched live (the tag shows while streaming) and held on
@@ -1464,9 +1471,10 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         let outcome: BuildOutcome | undefined = result.outcome;
         if (serverTurn && controller.signal.aborted) hubDraft?.discard();
         else if (serverTurn) {
-          // AN ATTEMPT IS WHAT THE HUB SENT, NOT WHAT COULD BE FETCHED (ruling 1): the reply above
-          // may say "I updated it" over an artifact that never reached this file.
-          const tried: ActTried = { fileCalls: hub.sent };
+          // AN ATTEMPT IS WHAT THE HUB TRIED, NOT WHAT COULD BE FETCHED (ruling 1): the reply above
+          // may say "I updated it" over a file call that failed there, or an artifact that never
+          // reached this file. A call that worked is both a step and an artifact — one attempt.
+          const tried: ActTried = { fileCalls: Math.max(hub.called, hub.sent) };
           /** The hub's last write — the change itself — did not make it into the file's side. */
           const lastLost = hub.sent > 0 && !hub.lastLanded;
           const notSaved = (existing: boolean): BuildOutcome =>
@@ -1489,14 +1497,16 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
                 ? notSaved(true)
                 : // A version saved from an EARLIER write, the last one lost: the change is kept and the turn says it stopped early.
                   outcomeOfCommit(committed, { edits: hub.landed, tried, ...(lastLost ? { stoppedEarly: 'failed' as const } : {}) });
-          } else if (hub.sent > 0) {
+          } else {
             // A turn that CREATES the app wrote each artifact as it arrived (no draft): the version
-            // is its last write's — or nothing was saved at all.
+            // is its last write's — or what the hub sent was not saved — or it sent nothing at all.
             const written = turn.artifact;
             outcome =
               hub.landed > 0 && written?.version !== undefined
                 ? { status: 'changed', appId: written.artifactId, displayName: written.displayName, version: written.version, edits: hub.landed, ...(lastLost ? { stoppedEarly: 'failed' as const } : {}) }
-                : notSaved(false);
+                : hub.sent > 0
+                  ? notSaved(false)
+                  : unchangedOutcome({ reason: 'no-change', attempted: attemptedChange(tried), existing: false });
           }
         }
         // A turn that tried to change the app and did not says so, by name, with a retry — and a
