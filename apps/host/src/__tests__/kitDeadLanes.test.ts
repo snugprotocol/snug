@@ -264,7 +264,7 @@ const SWAPS_PR5 = [
   { real: 'access/AccessWriteCard.tsx', stub: 'src/stubs/AccessWriteCard.tsx' },
 ] as const;
 
-const NUMBER_WORDS: Readonly<Record<number, string>> = { 8: 'eight', 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen', 17: 'seventeen', 18: 'eighteen' };
+const NUMBER_WORDS: Readonly<Record<number, string>> = { 8: 'eight', 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen', 17: 'seventeen', 18: 'eighteen', 19: 'nineteen' };
 
 describe('6 — PR-5 D-PR5-16: the cross-app card is swapped for loud stubs, and the chat’s write verbs are reachable only through swapped modules', () => {
   const raw = read(path.join(HOST, 'vite.config.ts'));
@@ -278,10 +278,10 @@ describe('6 — PR-5 D-PR5-16: the cross-app card is swapped for loud stubs, and
     expect(table).toContain(`/${real}\``);
   });
 
-  it('the header’s count of swapped modules is the table’s: seventeen (ten before G5-1, eight before PR-5)', () => {
+  it('the header’s count of swapped modules is the table’s: nineteen (seventeen before the update check, ten before G5-1, eight before PR-5)', () => {
     // Every entry of the table — the playground keys and, since G5-1, the adapters package's own module.
     const entries = [...table.matchAll(/^\s*\[[^\n]+\]\s*:\s*here\(/gm)].length;
-    expect(entries).toBe(17);
+    expect(entries).toBe(19);
     expect(raw).toContain(`${NUMBER_WORDS[entries]} modules are swapped by resolved path`);
   });
 
@@ -564,5 +564,67 @@ describe('8 — G5-1: the Responses adapter is swapped at the adapters package�
       RESPONSES_DEFAULT_MAX_TOKENS: number;
       openaiResponsesAdapter: typeof import('@snugprotocol/adapters').openaiResponsesAdapter;
     }>();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// TASK-20261221-proven-updates slice 5: the update check stays out of the kit page
+// ---------------------------------------------------------------------------------------------
+//
+// `run/rehearse.ts` (the start-up check a chat's new version passes before it replaces the running
+// app) and `run/RehearsalHost.tsx` (its hidden frame) are swapped out — NOT because they are
+// unreachable (a kit turn does change apps), but because the page is at its size ceiling and the
+// check is a quality signal, never a guard. So these stubs are not loud: `rehearseUpdate` gives the
+// check's own "could not run" answer, which the sink reads as commit, unverified — what every
+// update was before the task — and the host renders nothing. The turn draft and its ONE commit,
+// static checks included, are NOT swapped: they ride in the kit as in the playground.
+
+const REHEARSAL_SWAPS = [
+  { real: 'run/rehearse.ts', stub: 'src/stubs/rehearse.ts' },
+  { real: 'run/RehearsalHost.tsx', stub: 'src/stubs/RehearsalHost.tsx' },
+] as const;
+
+describe('the update check (run/rehearse.ts, run/RehearsalHost.tsx) is swapped for its "could not run" answer', () => {
+  const config = stripComments(read(path.join(HOST, 'vite.config.ts')));
+
+  it.each(REHEARSAL_SWAPS)('vite.config.ts swaps $real for $stub by resolved path, inside the swapResolved table', ({ real, stub: target }) => {
+    const table = config.slice(config.indexOf('swapResolved({'), config.indexOf('}),', config.indexOf('swapResolved({')));
+    expect(table).toContain(`\`\${playgroundSrc}/${real}\`]: here('./${target}')`);
+    expect(existsSync(path.join(HOST, target))).toBe(true);
+  });
+
+  it.each(REHEARSAL_SWAPS)('$stub exports every runtime name $real exports', ({ real, stub: target }) => {
+    const realNames = valueExports(read(path.join(PLAYGROUND, real)));
+    expect(realNames.length).toBeGreaterThan(0);
+    expect(valueExports(read(path.join(HOST, target)))).toEqual(expect.arrayContaining(realNames));
+  });
+
+  it.each(REHEARSAL_SWAPS)('$stub imports no value from the playground, the runner or the db — no frame, no judge, no driver rides back in', ({ stub: target }) => {
+    const code = stripComments(read(path.join(HOST, target)));
+    const valueImports = [...code.matchAll(/^import\s+(?!type\b)[^'"]*from\s+['"]([^'"]+)['"]/gm)].map((match) => match[1]!);
+    expect(valueImports).toEqual([]);
+  });
+
+  it('rehearseUpdate answers "could not run" — which commits, unverified — and never mounts or exports anything', async () => {
+    const mod = await stub<typeof import('@playground/run/rehearse.js')>('src/stubs/rehearse.ts');
+    await expect(mod.rehearseUpdate({ appId: 'app-1', candidateHtml: '<html></html>', baselineHtml: '<html></html>' })).resolves.toEqual({
+      verdict: 'unverified',
+      cause: 'not-run',
+      warnings: [],
+    });
+    mod.rehearsalMountStore.set({} as never);
+    expect(mod.rehearsalMountStore.get()).toBeUndefined();
+    expect(() => mod.registerRehearsalHost()()).not.toThrow();
+  });
+
+  it('the stub host renders nothing', async () => {
+    const mod = await stub<{ RehearsalHost: () => unknown; REHEARSAL_HOST_TEST_ID: string }>('src/stubs/RehearsalHost.tsx');
+    expect(mod.RehearsalHost()).toBeNull();
+    const real = await import('@playground/run/RehearsalHost.js');
+    expect(mod.REHEARSAL_HOST_TEST_ID).toBe(real.REHEARSAL_HOST_TEST_ID);
+  });
+
+  it('the turn draft and its commit are NOT swapped: agent/artifactSink.ts rides in the kit', () => {
+    expect(config).not.toMatch(/agent\/artifactSink\.ts`\]/);
   });
 });
