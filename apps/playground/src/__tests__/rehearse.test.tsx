@@ -31,6 +31,19 @@ declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
 }
 
+// Whether THIS app may reach the network or other apps' data is the live frame's rule
+// (`appCapabilityRules.ts`); two rows below pin its answer each way to see what the rehearsal
+// frame is then given. `undefined` leaves the real rule in charge.
+const caps = vi.hoisted(() => ({ net: undefined as boolean | undefined, access: undefined as boolean | undefined }));
+vi.mock('../run/appCapabilityRules.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../run/appCapabilityRules.js')>();
+  return {
+    ...actual,
+    appMayReachNetwork: (id: string) => caps.net ?? actual.appMayReachNetwork(id),
+    appMayUseAccess: (id: string) => caps.access ?? actual.appMayUseAccess(id),
+  };
+});
+
 const page = (body: string): string => `<!DOCTYPE html><html><head><title>Notes</title></head><body>${body}</body></html>`;
 const CURRENT = page('<div id="root">v1</div>');
 const CANDIDATE = page('<div id="root">v2</div>');
@@ -131,6 +144,8 @@ const throwing = (frame: Frame, message = 'Uncaught TypeError: x is undefined'):
 };
 
 beforeEach(async () => {
+  caps.net = undefined;
+  caps.access = undefined;
   __resetAppHostsForTest();
   rehearsalMountStore.set(undefined);
   seenNonces.clear();
@@ -375,6 +390,54 @@ describe('AC2 — a rehearsal has no side effects', () => {
     await pending;
     controller.abort();
     await vi.waitFor(() => expect(answer).toHaveBeenCalledWith(expect.objectContaining({ ok: false })));
+  });
+
+  it('an app that may use the network and other apps’ data is told so, as on the live frame — and neither handler ever answers while the rehearsal runs', async () => {
+    caps.net = true;
+    caps.access = true;
+    await renderHost();
+    const pending = rehearseUpdate({ appId, candidateHtml: CANDIDATE, baselineHtml: CURRENT }, deps({ timing: { ...TIMING, announceGraceMs: 80 } }));
+    const frame = await nextFrame();
+    const { frameProps } = rehearsalMountStore.get()!;
+    expect(frameProps.netAppId).toBe(appId); // the host-assigned id, never one the app claims
+    expect(frameProps.accessAppId).toBe(appId);
+
+    const netAnswer = vi.fn();
+    const accessAnswer = vi.fn();
+    void frameProps.net!.handle(appId, { url: 'https://api.example/v1/charge', method: 'POST' } as never).then(netAnswer);
+    void frameProps.access!.handle(appId, { op: 'query' } as never).then(accessAnswer);
+    report(frame, { kind: 'load' });
+    announce(frame);
+    const ready = await vi.waitFor(() => {
+      const found = frame.sent.find((data) => (data as { type?: string }).type === FRAME_TYPES.hostReady) as { capabilities: Record<string, unknown> } | undefined;
+      if (found === undefined) throw new Error('no host-ready yet');
+      return found;
+    });
+    expect(ready.capabilities).toMatchObject({ net: true, access: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(netAnswer).not.toHaveBeenCalled();
+    expect(accessAnswer).not.toHaveBeenCalled();
+
+    await pending;
+    // Once the frame is gone the parked calls are let go — as refusals nobody is left to hear.
+    await vi.waitFor(() => expect(netAnswer).toHaveBeenCalledWith(expect.objectContaining({ ok: false })));
+    await vi.waitFor(() => expect(accessAnswer).toHaveBeenCalledWith(expect.objectContaining({ ok: false })));
+  });
+
+  it('where the live frame’s rule gives an app neither, the rehearsal frame is given neither', async () => {
+    caps.net = false;
+    caps.access = false;
+    await renderHost();
+    const pending = rehearseUpdate({ appId, candidateHtml: CANDIDATE, baselineHtml: CURRENT }, deps());
+    const frame = await nextFrame();
+    const { frameProps } = rehearsalMountStore.get()!;
+    healthy(frame);
+    await pending;
+    expect(frameProps.net).toBeUndefined();
+    expect(frameProps.access).toBeUndefined();
+    const ready = frame.sent.find((data) => (data as { type?: string }).type === FRAME_TYPES.hostReady) as { capabilities: Record<string, unknown> };
+    expect(ready.capabilities.net).not.toBe(true);
+    expect(ready.capabilities.access).not.toBe(true);
   });
 
   it('database calls run against the throwaway snapshot: the app’s own rows are read, and nothing it writes reaches the file', async () => {
