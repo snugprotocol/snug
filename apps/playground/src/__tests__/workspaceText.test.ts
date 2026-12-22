@@ -261,6 +261,7 @@ describe('holdsPage — a page, or only the words that name one', () => {
     expect(holdsPage('<!DOCTYPE html> then </html>, and after it a <p>')).toBe(false); // …or after its end
     expect(holdsPage('<!DOCTYPE html></html>')).toBe(false); // the closing tag is no markup of the page
     expect(holdsPage('<!doctype html </html>')).toBe(false); // a doctype that is never ended before the close
+    expect(holdsPage('<!doctype html </html>\n<html>')).toBe(false); // …whatever follows the close
     expect(holdsPage('</html>\n<!DOCTYPE html>\n<html>')).toBe(false); // the page opens after the last close
   });
 
