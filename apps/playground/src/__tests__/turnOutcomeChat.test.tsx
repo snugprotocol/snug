@@ -182,24 +182,48 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('AC8 — an app that cannot ride whole is refused by name before any model call', () => {
-  it('zero model calls; the notice names the refusal; the app is untouched; asking again cannot help', async () => {
-    h.script = [{ text: 'never' }];
+// Slice 11 (AC13): the whole-or-workspace choice is the BUILDER's, made from the resolved model's
+// limits — so a direct turn is no longer refused here for the file's size (this describe pinned the
+// pre-call refusal at 140,000 characters; that refusal is now subscription mode's alone, and is
+// pinned in `provenCommitChat.test.tsx`). The default Claude model has a 1M window and 128K out.
+describe('AC8 / AC13 — a direct turn is never refused for the file’s size before the model is asked', () => {
+  it('an app past the old fixed cap rides WHOLE on a model whose limits allow it: one call, the code in its context, no notice', async () => {
+    h.script = [{ text: 'It shows a total.' }];
     const big = page(`<script>/* ${'x'.repeat(CONTEXT_CAPS.html)} */</script>`);
     const app = db.installApp({ displayName: 'Ledger', html: big });
     const chat = renderChat('thr-ac8', app.appId);
 
-    await turn(chat, 'rename the total');
+    await turn(chat, 'what does it show?');
 
-    expect(requests()).toHaveLength(0);
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0]!.system).toContain(big);
+    expect(requests()[0]!.tools!.map((tool) => tool.name)).toContain('artifact_write');
     const message = lastAgent(chat);
     expect(message.error).toBeUndefined();
-    expect(message.notice).toMatchObject({ kind: 'not-changed', reason: 'refused', retryable: false });
-    expect(message.notice!.message).toMatch(/^your app was not changed — this app's code is [\d,]+ characters/i);
-    expect(message.notice!.message).toMatch(/never sent cut/);
-    expect(APP_HTML_TOO_LARGE_CODE).toBe('APP_HTML_TOO_LARGE');
+    expect(message.notice).toBeUndefined();
     expect(versions(app.appId)).toEqual([1]);
-    expect(rows('thr-ac8', 'user')).toHaveLength(1); // the person's message is kept
+  });
+
+  it('an app past the MODEL’s whole-file share is worked on through the map: the turn is sent with read / search / edit, no whole-file write, and lands', async () => {
+    h.script = [editCall('<p id="total">0</p>', '<p id="total">zero</p>'), { text: 'The total is spelled out now.' }];
+    const big = page(`<p id="total">0</p>\n<script>/* ${'x'.repeat(300_000)} */</script>`);
+    const app = db.installApp({ displayName: 'Ledger', html: big });
+    const chat = renderChat('thr-ac13', app.appId);
+
+    await turn(chat, 'spell the total');
+
+    expect(requests()).toHaveLength(2);
+    const names = requests()[0]!.tools!.map((tool) => tool.name);
+    expect(names).not.toContain('artifact_write');
+    expect(names).toEqual(expect.arrayContaining(['app_read', 'app_search', ARTIFACT_EDIT_TOOL_NAME]));
+    expect(requests()[0]!.system).toContain('<app_map>');
+    expect(requests()[0]!.system).not.toContain('xxxxxxxxxx');
+    const message = lastAgent(chat);
+    expect(message.error).toBeUndefined();
+    expect(message.notice).toBeUndefined();
+    expect(versions(app.appId)).toEqual([2, 1]);
+    expect(db.getAppHtml(app.appId)).toContain('<p id="total">zero</p>');
+    expect(APP_HTML_TOO_LARGE_CODE).toBe('APP_HTML_TOO_LARGE');
   });
 });
 

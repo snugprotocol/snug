@@ -19,7 +19,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildAppTurnContext } from '../agent/appContext.js';
+import { CONTEXT_CAPS, buildAppTurnContext } from '../agent/appContext.js';
 import type { UpdateVerdict, VerifyUpdateInput } from '../agent/artifactSink.js';
 import { resetThreadSessions } from '../agent/threadSessions.js';
 import { metaToUpdateNotice } from '../agent/turnOutcome.js';
@@ -251,6 +251,50 @@ describe('subscription mode: the hub’s artifacts for an app that exists go int
     expect(db.listAppVersions(app!.appId).map((v) => v.version)).toEqual([2, 1]);
     expect(db.getAppHtml(app!.appId)).toBe(HUB_B);
     expect(h.verifyCalls).toHaveLength(0);
+  });
+});
+
+// Slice 11 (AC8, AC13): the whole-or-workspace choice is the direct builder's. The hub is sent a
+// wire message and has no draft to read through, so SUBSCRIPTION turns — and only they — keep the
+// pre-call refusal at the fixed cap (moved here from `turnOutcomeChat.test.tsx`, which ran it in
+// direct mode before this slice).
+describe('subscription mode: an app that cannot ride whole is refused by name before the hub is asked (AC8)', () => {
+  beforeEach(() => {
+    modeStore.set('subscription');
+    stubHub();
+  });
+
+  it('zero /invoke calls; the notice names the refusal; the app is untouched; asking again cannot help', async () => {
+    const big = `<!DOCTYPE html>\n<html><body><script>/* ${'x'.repeat(CONTEXT_CAPS.html)} */</script></body></html>`;
+    const app = db.installApp({ displayName: 'Ledger', html: big });
+    const chat = renderChat('thr-hub-ac8', app.appId);
+
+    // No reply is stored for a turn that was never sent: wait for the notice, not for a row.
+    act(() => chat().send('rename the total'));
+    await settleUntil(() => !chat().busy && chat().messages.some((m) => m.role === 'agent' && m.notice !== undefined), 'the refusal was shown');
+
+    expect(h.invoked).toHaveLength(0);
+    const message = lastAgent(chat);
+    expect(message.error).toBeUndefined();
+    expect(message.notice).toMatchObject({ kind: 'not-changed', reason: 'refused', retryable: false });
+    expect(message.notice!.message).toMatch(/^your app was not changed — this app's code is [\d,]+ characters/i);
+    expect(message.notice!.message).toMatch(/never sent cut/);
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
+    expect(db.listChatMessages('thr-hub-ac8').filter((m) => m.role === 'user')).toHaveLength(1); // the person's message is kept
+  });
+
+  it('at the cap the hub IS asked, with the code whole in its wire message', async () => {
+    const lead = '<!DOCTYPE html>\n<html><body><script>/* ';
+    const tail = ' */</script></body></html>';
+    const exact = `${lead}${'x'.repeat(CONTEXT_CAPS.html - lead.length - tail.length)}${tail}`;
+    expect(exact).toHaveLength(CONTEXT_CAPS.html);
+    const app = db.installApp({ displayName: 'Ledger', html: exact });
+    const chat = renderChat('thr-hub-ac8b', app.appId);
+
+    await turn(chat, 'thr-hub-ac8b', 'rename the total');
+
+    expect(h.invoked).toHaveLength(1);
+    expect(h.invoked[0]).toContain(exact);
   });
 });
 
