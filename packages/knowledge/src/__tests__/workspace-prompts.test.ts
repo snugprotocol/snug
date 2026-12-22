@@ -129,6 +129,14 @@ describe('tools/app-search.md — a literal search of this app’s file (AC14, A
 describe('tools/app-workspace.md — the workspace instruction for a tooled brain (AC14)', () => {
   const text = (): string => prompt('app-workspace');
 
+  // TASK-20261221-proven-updates slice 19, rule 6: the browser proof showed this prompt telling a
+  // model that a 61-line app was "too large to show whole" — the reason was an undeclared window.
+  // The sentence says what is TRUE of every workspace turn, and gives no reason it cannot know.
+  it('does not claim the file is too large: it says the file is not shown whole in this turn, and how to work on it', () => {
+    expect(text()).not.toMatch(/too large to show/i);
+    expect(text()).toMatch(/This app's file is not shown to you whole in this turn, so you work on it the way you would in\s+an editor: find the place, read it, change only that\./);
+  });
+
   it('says what the map is', () => {
     expect(text()).toMatch(/map of the file/i);
     expect(text()).toMatch(/sections/i);

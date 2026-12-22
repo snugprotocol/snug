@@ -8,13 +8,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createTurnAdapter } from '../agent/adapter.js';
-import { contextBudgetFor } from '../agent/contextBudget.js';
+import { BUDGET_TABLE, contextBudgetFor } from '../agent/contextBudget.js';
 import { turnLimits } from '../agent/modelLimitsSource.js';
 import {
   declaredLocalLimits,
   endpointsNeedConfirmStore,
   hydrateSettings,
   leavesTooLittleRoom,
+  smallestWorkableWindow,
+  BUILDER_OWN_TOKENS,
   LOCAL_WORKING_ROOM_TOKENS,
   localLimitsStore,
   markEndpointsNeedConfirm,
@@ -232,34 +234,67 @@ describe('the caution uses the budget’s own arithmetic (fix 2, ruling 2)', () 
     expect(compared).toBeGreaterThan(250);
   });
 
-  it('under the half-window line the reserve is the max output: ±1 around 9,000 left', () => {
-    expect(leavesTooLittleRoom({ contextTokens: 13_096, maxOutputTokens: 4096 })).toBe(false); // 9,000 left
-    expect(leavesTooLittleRoom({ contextTokens: 13_096, maxOutputTokens: 4097 })).toBe(true); // 8,999
-    expect(leavesTooLittleRoom({ contextTokens: 13_095, maxOutputTokens: 4096 })).toBe(true); // 8,999
-    expect(leavesTooLittleRoom({ contextTokens: 13_097, maxOutputTokens: 4096 })).toBe(false); // 9,001
-    expect(leavesTooLittleRoom({ contextTokens: 9001, maxOutputTokens: 1 })).toBe(false);
-    expect(leavesTooLittleRoom({ contextTokens: 9000, maxOutputTokens: 1 })).toBe(true);
+  // (Slice 19, rule 5: the room is 11,000 — measured — where slice 13 had 9,000; the arithmetic is the same.)
+  it('under the half-window line the reserve is the max output: ±1 around 11,000 left', () => {
+    expect(LOCAL_WORKING_ROOM_TOKENS).toBe(11_000);
+    expect(leavesTooLittleRoom({ contextTokens: 15_096, maxOutputTokens: 4096 })).toBe(false); // 11,000 left
+    expect(leavesTooLittleRoom({ contextTokens: 15_096, maxOutputTokens: 4097 })).toBe(true); // 10,999
+    expect(leavesTooLittleRoom({ contextTokens: 15_095, maxOutputTokens: 4096 })).toBe(true); // 10,999
+    expect(leavesTooLittleRoom({ contextTokens: 15_097, maxOutputTokens: 4096 })).toBe(false); // 11,001
+    expect(leavesTooLittleRoom({ contextTokens: 11_001, maxOutputTokens: 1 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 11_000, maxOutputTokens: 1 })).toBe(true);
     expect(leavesTooLittleRoom({ contextTokens: 16_384, maxOutputTokens: 8192 })).toBe(true); // 8,192 left
+    expect(leavesTooLittleRoom({ contextTokens: 16_384, maxOutputTokens: 4096 })).toBe(false); // 12,288 left
   });
 
   it('over the half-window line the reserve is half the window, rounded down as the budget rounds it', () => {
     // The same number in both fields works once the window is big enough: half of it is set aside, not all.
-    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 18_000 })).toBe(false); // 9,000 left
+    // (Slice 19, rule 5: every number below moved with the room, 9,000 → 11,000; the rule did not.)
+    expect(leavesTooLittleRoom({ contextTokens: 22_000, maxOutputTokens: 22_000 })).toBe(false); // 11,000 left
     expect(leavesTooLittleRoom({ contextTokens: 65_536, maxOutputTokens: 65_536 })).toBe(false);
     expect(leavesTooLittleRoom({ contextTokens: 65_536, maxOutputTokens: 60_000 })).toBe(false);
     expect(leavesTooLittleRoom({ contextTokens: 32_768, maxOutputTokens: 32_768 })).toBe(false);
-    expect(leavesTooLittleRoom({ contextTokens: 20_000, maxOutputTokens: 20_000 })).toBe(false);
-    // 17,999: half is 8,999.5, the budget sets aside 8,999 and leaves 9,000 — no caution.
-    expect(leavesTooLittleRoom({ contextTokens: 17_999, maxOutputTokens: 17_999 })).toBe(false);
-    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 17_998 })).toBe(true); // 8,999 left
-    // Across the line at 18,000 (half 9,000): 8,999 / 9,000 / 9,001 out all leave at least 9,000.
-    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 8999 })).toBe(false);
-    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 9000 })).toBe(false);
-    expect(leavesTooLittleRoom({ contextTokens: 18_000, maxOutputTokens: 9001 })).toBe(false);
-    // Across the line at 17,998 (half 8,999): 8,998 out leaves 9,000; 8,999 and 9,000 leave 8,999.
-    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 8998 })).toBe(false);
-    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 8999 })).toBe(true);
-    expect(leavesTooLittleRoom({ contextTokens: 17_998, maxOutputTokens: 9000 })).toBe(true);
+    expect(leavesTooLittleRoom({ contextTokens: 24_000, maxOutputTokens: 24_000 })).toBe(false);
+    // 21,999: half is 10,999.5, the budget sets aside 10,999 and leaves 11,000 — no caution.
+    expect(leavesTooLittleRoom({ contextTokens: 21_999, maxOutputTokens: 21_999 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 21_998, maxOutputTokens: 21_998 })).toBe(true); // 10,999 left
+    // Across the line at 22,000 (half 11,000): 10,999 / 11,000 / 11,001 out all leave at least 11,000.
+    expect(leavesTooLittleRoom({ contextTokens: 22_000, maxOutputTokens: 10_999 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 22_000, maxOutputTokens: 11_000 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 22_000, maxOutputTokens: 11_001 })).toBe(false);
+    // Across the line at 21,998 (half 10,999): 10,998 out leaves 11,000; 10,999 and 11,000 leave 10,999.
+    expect(leavesTooLittleRoom({ contextTokens: 21_998, maxOutputTokens: 10_998 })).toBe(false);
+    expect(leavesTooLittleRoom({ contextTokens: 21_998, maxOutputTokens: 10_999 })).toBe(true);
+    expect(leavesTooLittleRoom({ contextTokens: 21_998, maxOutputTokens: 11_000 })).toBe(true);
+  });
+
+  // Slice 19, rule 5 — the caution's number IS the budget table's row, and the window Settings names is the caution's own boundary.
+  it('the room is the budget table’s own row, compared at ±1 with the budget’s arithmetic around it', () => {
+    expect(LOCAL_WORKING_ROOM_TOKENS).toBe(BUDGET_TABLE.workingRoomTokens.value);
+    expect(BUILDER_OWN_TOKENS).toBe(BUDGET_TABLE.builderOwnTokens.value);
+    const room = LOCAL_WORKING_ROOM_TOKENS;
+    let compared = 0;
+    for (const m of [1, 2048, 4096, 8192, room - 1, room, room + 1, 16_384, 65_536]) {
+      for (const w of [room + m - 1, room + m, room + m + 1, 2 * room - 2, 2 * room - 1, 2 * room, 2 * room + 1]) {
+        if (m > w) continue;
+        const pair = { contextTokens: w, maxOutputTokens: m };
+        expect({ pair, cautioned: leavesTooLittleRoom(pair) }).toEqual({ pair, cautioned: budgetRoomFor(w, m) < room });
+        compared += 1;
+      }
+    }
+    expect(compared).toBeGreaterThan(50);
+  });
+
+  it('the smallest window Settings names for a max output is exactly where the caution stops', () => {
+    expect(smallestWorkableWindow(4096)).toBe(15_096);
+    expect(smallestWorkableWindow(8192)).toBe(19_192);
+    for (const m of [1, 2048, 4096, 8192, 10_999, 11_000, 11_001, 16_384, 65_536, 1_000_000]) {
+      const smallest = smallestWorkableWindow(m);
+      // At that window, with that max output (or the whole window, where the max output is larger than it): no caution…
+      expect({ m, cautioned: leavesTooLittleRoom({ contextTokens: smallest, maxOutputTokens: Math.min(m, smallest) }) }).toEqual({ m, cautioned: false });
+      // …and one token less of window is cautioned.
+      expect({ m, cautioned: leavesTooLittleRoom({ contextTokens: smallest - 1, maxOutputTokens: Math.min(m, smallest - 1) }) }).toEqual({ m, cautioned: true });
+    }
   });
 });
 

@@ -237,7 +237,8 @@ describe('subscription mode: the hub’s artifacts for an app that exists go int
     expect(message.notice).toEqual({
       kind: 'not-changed',
       reason: 'held',
-      message: 'your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined (line 233)',
+      // (Slice 19, rule 6: the check's line number is the rehearsal frame's, not the file's — it is not said.)
+      message: 'your app was not changed — the new version failed its start-up check: Uncaught TypeError: x is undefined',
       retryable: true,
     });
     expect(chat().lastArtifact).toBeUndefined();
@@ -531,7 +532,9 @@ describe('direct mode: the builder’s typed hold reaches the message', () => {
     expect(message.artifact).toBeUndefined();
     expect(message.error).toBeUndefined();
     expect(message.notice).toMatchObject({ kind: 'not-changed', reason: 'held', retryable: true });
-    expect(message.notice?.message).toContain('Uncaught TypeError: x is undefined (line 233)');
+    // (Slice 19, rule 6: the error is named; the frame's line number is not.)
+    expect(message.notice?.message).toContain('Uncaught TypeError: x is undefined');
+    expect(message.notice?.message).not.toMatch(/\(line \d+/);
   });
 
   // Must-fix 1 — the verifier's probe, kept: an unrouted turn (the classifier's call fails), one
