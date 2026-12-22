@@ -43,6 +43,17 @@ prompts/
 ├── tools/                           ← tool + parameter descriptions
 │   ├── app-builder.md
 │   ├── app-doc-write.md
+│   ├── app-read.md                  ← the app WORKSPACE (TASK-20261221-proven-updates, AC14–AC20): how a brain works on an
+│   ├── app-search.md                   app too large to send whole. `app-read` / `app-search` are the two tool descriptions
+│   ├── app-workspace.md                (a bounded read, a LITERAL search — this app's code and nothing else); `app-workspace`
+│   ├── app-workspace-text.md           is the per-turn instruction for a tooled brain and `app-workspace-text` its sibling for
+│   │                                   a tool-free one (names no tool; teaches only the read-request grammar — the format of
+│   │                                   the change itself is the turn's own text). Both carry the app map in an <app_map> data
+│   │                                   block ({{{appMap}}}); the text one also {{{readFence}}} / {{{maxRequests}}}
+│   ├── builder-handoff.md           ← the note a fresh context is seeded with when a change continues past a handoff (AC17):
+│   │                                   {{{request}}} {{{plan}}} {{{changes}}} {{{effects}}} {{{reads}}} {{{lastError}}}, each
+│   │                                   alone inside its own data block; names no tool. Filled by the playground
+│   │                                   (`fillWorkspacePrompt` in `agent/workspaceTools.ts`), which defangs every block tag
 │   ├── artifact-write.md
 │   ├── auth-spec-inferrer.md        ← D8 inference prompt, v3 hints (few-shot outputs contract-tested; retired by P4)
 │   ├── connection-requirement-inferrer.md  ← Dynamic Auth v2: FULL-requirement inference (few-shot outputs contract-tested)
@@ -134,6 +145,12 @@ tests assert sources contain placeholders rather than literals:
 | `{{maxParseFailures}}` | `LIMITS.MAX_PARSE_FAILURES` |
 | `{{rawExcerptChars}}` | `LIMITS.RAW_EXCERPT_CHARS` |
 | `{{frameType:<key>}}` | a `FRAME_TYPES` literal, e.g. `{{frameType:appMessage}}` |
+
+**Untrusted text rides inside a named block.** A prompt that carries text the host did not
+write — the app's code or map, a tool's output, the user's words — puts each such placeholder
+alone on its own line inside a tag pair (`<app_map>`, `<user_request>`, …) and says, in the
+prompt, that the block is data. Whoever fills it replaces a `<` that would open or close ANY of
+the prompt's blocks, so a value can neither end its block nor forge another.
 
 **Runtime placeholders are triple-brace.** `{{{userName}}}`-style placeholders (see
 `templates/user-identity.md`, `ui/build-app-prompt.md`) are IGNORED by the strict renderer
