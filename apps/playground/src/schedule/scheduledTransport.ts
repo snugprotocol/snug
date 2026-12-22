@@ -17,7 +17,10 @@
 //   SCRUB.  The reply side of the C1 wall, `deliver` policy (`scrub.ts`, M15): the text is
 //           shape-scrubbed and, when it STILL looks like a credential, WITHHELD whole behind a
 //           named refusal. The app never sees a key the brain echoed, and nothing
-//           credential-shaped can ride a `schedule-result` into the file.
+//           credential-shaped can ride a `schedule-result` into the file. A FAILED reply's
+//           message is text the hidden frame reads too — a provider's error body can repeat a
+//           key — and takes the same policy (`failureForApp`; TASK-20261221-proven-updates
+//           S20, R-129): it used to be returned before the scrub.
 //   WHOLE.  `onDelta` is never forwarded: a streamed fragment is unscrubbed by construction, so
 //           a scheduled reply arrives once, whole, after the scrub. The hidden frame declares
 //           `streaming: false` to match (the runner's rule: the flag follows the transport).
@@ -33,7 +36,7 @@ import { ERROR_CODES } from '@snugprotocol/protocol';
 import type { AgentTransport, AgentTransportOptions, TransportResult } from '@snugprotocol/runner';
 
 import type { DelegatedRun } from './runPlacement.js';
-import { countsAsAiCall, scrubOrWithhold } from './scrub.js';
+import { countsAsAiCall, failureForApp, scrubOrWithhold } from './scrub.js';
 
 export interface ScheduledTransportOptions {
   /** Asked before every send: `false` refuses at the day's ceiling without touching the brain. */
@@ -69,7 +72,7 @@ export function createScheduledTransport(inner: AgentTransport, options: Schedul
       }
       const reply = await inner.send(wire, { signal: sendOptions.signal });
       if (countsAsAiCall(reply)) counted();
-      if (!reply.ok) return reply;
+      if (!reply.ok) return failureForApp(reply);
       const text = scrubOrWithhold(reply.text, 'deliver');
       if (text === undefined) {
         return { ok: false, code: ERROR_CODES.HOST_ERROR, message: SCHEDULED_REPLY_WITHHELD, retryable: false };

@@ -6,10 +6,10 @@
 // F15 guard: after an import/first-pull, byok/local turns are refused until the user
 // re-confirms endpoint settings — an imported DB is executable config.
 
-import { createHttpTransport, runAgentTurn, type AgentTurnEvent } from '@snugprotocol/adapters';
+import { createHttpTransport, echoesKey, runAgentTurn, type AgentTurnEvent } from '@snugprotocol/adapters';
 import { buildHostSystemPrompt, renderRuntimeContract, SYSTEM_BLOCK_SEPARATOR, type HostPlatform } from '@snugprotocol/knowledge';
 import { ERROR_CODES, parseAppRequest, type RuntimeContract } from '@snugprotocol/protocol';
-import type { AgentTransport } from '@snugprotocol/runner';
+import type { AgentTransport, TransportResult } from '@snugprotocol/runner';
 
 import { getPlatform } from '../platform/platform.js';
 import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
@@ -24,6 +24,7 @@ import {
 import { effortForSend } from '../state/effort.js';
 import { getUserDb } from '../state/userdb.js';
 import { currentBrain } from '../state/webllm.js';
+import { FAILURE_REASON_WITHHELD, failureForApp, type TransportFailure } from '../schedule/scrub.js';
 import { createTurnAdapter, type DirectMode } from './adapter.js';
 import { guardWireForApp } from './pseudonymizeEgress.js';
 
@@ -33,6 +34,33 @@ import { guardWireForApp } from './pseudonymizeEgress.js';
  * (`schedule/appAgent.ts`), which builds its adapter outside this transport, says it from here.
  */
 export const ENDPOINTS_UNCONFIRMED = 'endpoint settings came from an imported or synced file — confirm them in Settings before running';
+
+/**
+ * THE ONE DOOR an answer leaves this seam by on its way to an APP (C1; TASK-20261221-proven-updates
+ * S20, R-129). What a failed think says is an adapter's free text — a provider's error body, a
+ * thrown fetch's words, a hub's sentence — and the runner posts it into the app's sandboxed
+ * frame. A provider repeats the key it was sent, so no adapter's text is trusted here, whichever
+ * adapter it is:
+ *
+ * - every failure is rebuilt and scrubbed by the playground's one reply-side wall
+ *   (`schedule/scrub.ts` `failureForApp`: shapes redacted, withheld whole when it still looks
+ *   like a credential, four fields and no more);
+ * - where THIS seam handed the adapter a key (`key`), a message that still holds it — whole, or
+ *   any run of its characters the adapters' own rule counts as an echo (`echoesKey`: six) — is
+ *   withheld whole. A shape list knows shapes; this knows the value, so a key of no known shape
+ *   and a masked echo's visible start are caught too.
+ *
+ * The app still reads a reason: it shows this message to its user (the authoring guide's rule
+ * for `HOST_ERROR`), so a scrubbed excerpt is kept rather than replaced by fixed words — the
+ * statuses that are ABOUT the credential (401, 403) carry no provider text on any route to begin
+ * with. A success passes as it is. Every `return` of both producers below goes through here, and
+ * no failure is built anywhere else in this file (`appFailureScrub.test.ts` holds it to that).
+ */
+function answerForApp(answer: TransportResult | Pick<TransportFailure, 'code' | 'message' | 'retryable'>, key?: string): TransportResult {
+  if ('ok' in answer && answer.ok) return answer;
+  const failure = failureForApp(answer);
+  return key !== undefined && echoesKey(answer.message, key) ? { ...failure, message: FAILURE_REASON_WITHHELD } : failure;
+}
 
 export function createServerAppTransport(model?: string, appId?: string): AgentTransport {
   // App-path requests are self-contained envelopes — no threadId, no history.
@@ -50,10 +78,10 @@ export function createServerAppTransport(model?: string, appId?: string): AgentT
   return {
     async send(wire, options) {
       const guarded = await guardWireForApp(appId, wire);
-      if (!guarded.ok) {
-        return { ok: false, code: guarded.code, message: guarded.message, retryable: guarded.retryable };
-      }
-      return inner.send(guarded.wire, options);
+      if (!guarded.ok) return answerForApp(guarded);
+      // The hub's words are an adapter's words at one remove: the same door (the hub's own key
+      // is not this page's to know, so the shape scrub is the wall here).
+      return answerForApp(await inner.send(guarded.wire, options));
     },
   };
 }
@@ -167,12 +195,7 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
       // F15 guards the FILE's endpoints; a platform-pinned host brain never reads them
       // (TASK-20260905-host-kit P3 — otherwise an imported file kills every turn in the kit).
       if (options.mode !== 'host' && needsConfirm()) {
-        return {
-          ok: false,
-          code: ERROR_CODES.CONSENT_REQUIRED,
-          message: ENDPOINTS_UNCONFIRMED,
-          retryable: false,
-        };
+        return answerForApp({ code: ERROR_CODES.CONSENT_REQUIRED, message: ENDPOINTS_UNCONFIRMED, retryable: false });
       }
       // R-9 EGRESS SCRUB (TASK-20260820), guarded at the LEAF producer so any caller of
       // this export is bound — not only the RunView wrapper (Gate-5 review, altitude
@@ -180,9 +203,7 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
       // stale-capture reason: a sidecar connection approved while RunView is mounted
       // must bind the very next send. Fails closed — a refusal, never a raw wire.
       const guarded = await guardWireForApp(options.appId, wire);
-      if (!guarded.ok) {
-        return { ok: false, code: guarded.code, message: guarded.message, retryable: guarded.retryable };
-      }
+      if (!guarded.ok) return answerForApp(guarded);
       const outbound = guarded.wire;
       // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
       // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
@@ -240,11 +261,10 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
         // Forwarding nothing at all was the original bug.
         ...(options.onLlmEvent !== undefined ? { onEvent: options.onLlmEvent } : {}),
       });
-      return result.ok
-        ? // stopReason rides along so the runner bridge can tell a cap-truncated reply
-          // from model non-compliance (TASK-20260812 AC3).
-          { ok: true, text: result.text, stopReason: result.stopReason }
-        : { ok: false, code: result.code, message: result.message, retryable: result.retryable };
+      // A failure leaves by the door with the key this send handed the adapter, so that key
+      // cannot come back through it. On success stopReason rides along so the runner bridge can
+      // tell a cap-truncated reply from model non-compliance (TASK-20260812 AC3).
+      return answerForApp(result.ok ? { ok: true, text: result.text, stopReason: result.stopReason } : result, key);
     },
   };
 }

@@ -19,6 +19,11 @@
 // `WITHHELD_SUMMARY`, lives here too: the executors and the scheduled agent both say it, and
 // neither imports the other for it.
 //
+// A FAILURE IS TEXT TOO (TASK-20261221-proven-updates S20; R-129). A failed think's `message` is
+// an adapter's free text — a provider's error body, a thrown fetch's words — and it is what an
+// app's frame reads. `failureForApp` is the `deliver` policy for it, and the two seats that
+// answer an app (`agent/transport.ts`, `scheduledTransport`) say it from here.
+//
 // WHAT A SEND CHARGES. `calls.ai` is 1 whenever the transport was ASKED and answered anything
 // but F15's `CONSENT_REQUIRED` — the imported-endpoint confirm refused before any provider was
 // touched, so nothing left the page and nothing is counted.
@@ -40,6 +45,29 @@ export function scrubOrWithhold(text: string, policy: ScrubPolicy): string | und
   const scrubbed = scrubCredentialProse(text);
   if (findScheduleCredential({ text: scrubbed }) !== undefined) return undefined;
   return scrubbed;
+}
+
+/** A failed reply — the half of `TransportResult` an app reads as an error frame. */
+export type TransportFailure = Extract<TransportResult, { ok: false }>;
+
+/** What an app reads in place of a failure's reason that still looked like a credential after the scrub. */
+export const FAILURE_REASON_WITHHELD = 'the model call failed, and its reason was withheld because it looked like a credential';
+
+/**
+ * A failed reply as an APP may read it (C1): the `deliver` policy over its message — shapes
+ * redacted, the whole of it withheld when it still looks like a credential — so the app keeps a
+ * readable reason to show (nine of the twelve starters print it) and never a key. The answer is
+ * REBUILT from the four fields of the contract: whatever else an adapter put on its failure does
+ * not ride along. A `code` is a name, never prose; one that the scrub would change is not a
+ * code, and reads as `HOST_ERROR`. `retryable` is the adapter's.
+ */
+export function failureForApp(failure: Pick<TransportFailure, 'code' | 'message' | 'retryable'>): TransportFailure {
+  return {
+    ok: false,
+    code: scrubOrWithhold(failure.code, 'deliver') === failure.code ? failure.code : ERROR_CODES.HOST_ERROR,
+    message: scrubOrWithhold(failure.message, 'deliver') ?? FAILURE_REASON_WITHHELD,
+    retryable: failure.retryable,
+  };
 }
 
 /** Whether a reply counts as one AI call on the run row: everything but a refusal that never left the page. */
