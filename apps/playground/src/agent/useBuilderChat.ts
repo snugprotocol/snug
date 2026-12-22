@@ -108,7 +108,7 @@ import {
   type BuildResult,
   type BuildStep,
 } from './builder.js';
-import { CHECKING_UPDATE_ACTIVITY, metaToUpdateNotice, noticeForOutcome, unchangedOutcome, type BuildOutcome, type UpdateNotice } from './turnOutcome.js';
+import { CHECKING_UPDATE_ACTIVITY, attemptedChange, metaToUpdateNotice, noticeForOutcome, unchangedOutcome, type ActTried, type BuildOutcome, type UpdateNotice } from './turnOutcome.js';
 
 export interface ChatMessage {
   id: number;
@@ -265,8 +265,10 @@ export interface BuilderChat {
   send: (displayText: string, wireText?: string, options?: ChatSendOptions) => void;
   stop: () => void;
   /**
-   * The not-changed notice's retry action (AC5): ask again, in the same words, what the turn
-   * behind that agent message was asked. A new turn like any other — nothing is replayed.
+   * The not-changed notice's retry action (AC5): ask again WHAT WAS SENT to the turn behind that
+   * agent message — its words, its wire text, and the options the send carried (*fetch new data
+   * first*). A new turn like any other — nothing is replayed. The wire text and the options live
+   * with the page, not with the row: after a reload a retry re-sends the row's text alone.
    */
   retryUpdate: (messageId: number) => void;
   /**
@@ -657,6 +659,13 @@ interface DemoTurnStamp {
  */
 const demoTurnStamps = new WeakMap<ThreadSession, DemoTurnStamp>();
 
+/**
+ * What each send carried beside its text, by the user message it made (TASK-20261221-proven-updates,
+ * slice 6 ruling 5) — so the notice's retry re-sends what was sent. Per thread session, in memory
+ * only: an option holds a callback, and nothing of it is stored with the row.
+ */
+const sentOptions = new WeakMap<ThreadSession, Map<number, ChatSendOptions>>();
+
 export function useBuilderChat(threadId: string, options: UseBuilderChatOptions = {}): BuilderChat {
   const { pinnedAppId, onLlmEvent: onLlmEventOption, onTurnStart: onTurnStartOption } = options;
   const mode = useMode();
@@ -950,6 +959,11 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       };
       const userId = ++messageSeq;
       const agentId = ++messageSeq;
+      // Ruling 5: what this send carried beside its text is kept with its message, for a retry.
+      if (sendOptions !== undefined) {
+        const kept = sentOptions.get(session) ?? new Map<number, ChatSendOptions>();
+        sentOptions.set(session, kept.set(userId, sendOptions));
+      }
       const isFirstMessage = session.store.get().messages.length === 0;
       setMessages((current) => [
         ...current,
@@ -1322,8 +1336,13 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // Subscription mode's half of AC4: the hub's artifacts for an app that already exists
         // go into ONE draft, committed after `artifactWork`. No app yet → none: the turn creates it.
         const hubDraft = serverTurn ? await sink.beginDraft?.() : undefined;
-        /** How many of the hub's artifacts reached the draft — what its commit is an outcome OF. */
-        let hubWrites = 0;
+        /**
+         * What the hub SENT this turn and what became of it, in arrival order (AC5; slice 6, ruling
+         * 1). `sent` is every artifact event — the attempt, fetched or not. `landed` is how many
+         * reached the draft (or, for a turn that creates the app, the file). The hub's writes are
+         * whole files, so the LAST one sent is the change: `lastLanded` says whether that one made it.
+         */
+        const hub = { sent: 0, landed: 0, lastLanded: false };
         const handlers: BuildHandlers = {
           onDelta: (delta) => {
             setActivity(undefined);
@@ -1336,6 +1355,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
               // F4 client-authoritative: the hub's artifact store is a transient
               // cache — pull the HTML and write it into the user DB ourselves.
               setActivity('saving the app into your snug file…');
+              // Counted HERE, as it is sent: an artifact that cannot be fetched is an attempt all the same.
+              hub.sent += 1;
               // Chained, not replaced: with a draft the hub's writes must land in arrival order.
               artifactWork = artifactWork
                 .then(() => hubArtifacts.getHtml(artifact.artifactId))
@@ -1343,13 +1364,15 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
                   if (html === undefined) throw new Error('artifact missing from the hub cache');
                   if (hubDraft !== undefined) {
                     hubDraft.apply(html, { title: artifact.displayName });
-                    hubWrites += 1;
-                    return;
+                  } else {
+                    const written = await sink.write(html, artifact.displayName);
+                    noteArtifact({ artifactId: written.id, displayName: written.displayName, version: written.version });
                   }
-                  const written = await sink.write(html, artifact.displayName);
-                  noteArtifact({ artifactId: written.id, displayName: written.displayName, version: written.version });
+                  hub.landed += 1;
+                  hub.lastLanded = true;
                 })
                 .catch(() => {
+                  hub.lastLanded = false;
                   patchMessage(agentId, (m) => ({
                     error: m.error ?? {
                       code: 'ARTIFACT_FETCH_FAILED',
@@ -1364,6 +1387,10 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             }
           },
           onActivity: (label) => setActivity(label),
+          // Ruling 4: a label ends with the step it names — taken down only if it is still the one shown.
+          onActivityEnd: (label) => {
+            if (session.store.get().activity === label) setActivity(undefined);
+          },
           onStep: (step: BuildStep) => setSteps((current) => applyStep(current, step)),
           onLlmEvent,
           // ADR-0059 rule 3: the builder stamps what this turn RUNS ON from its own
@@ -1426,15 +1453,42 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // it; a commit the checks hold saves nothing — the hub has already answered, so the reply
         // stays and the notice sits under it.
         let outcome: BuildOutcome | undefined = result.outcome;
-        if (hubDraft !== undefined && controller.signal.aborted) hubDraft.discard();
-        else if (hubDraft !== undefined) {
-          if (hubWrites > 0) setActivity(CHECKING_UPDATE_ACTIVITY);
-          const committed = await hubDraft.commit({ signal: controller.signal });
-          setActivity(undefined);
-          if (committed.status === 'committed') {
-            noteArtifact({ artifactId: committed.artifact.id, displayName: committed.artifact.displayName, version: committed.artifact.version });
+        if (serverTurn && controller.signal.aborted) hubDraft?.discard();
+        else if (serverTurn) {
+          // AN ATTEMPT IS WHAT THE HUB SENT, NOT WHAT COULD BE FETCHED (ruling 1): the reply above
+          // may say "I updated it" over an artifact that never reached this file.
+          const tried: ActTried = { fileCalls: hub.sent };
+          /** The hub's last write — the change itself — did not make it into the file's side. */
+          const lastLost = hub.sent > 0 && !hub.lastLanded;
+          const notSaved = (existing: boolean): BuildOutcome =>
+            unchangedOutcome({
+              reason: 'failed',
+              attempted: attemptedChange(tried),
+              existing,
+              // The host's own words (the live error line's): nothing of the hub's answer is in them.
+              detail: `${existing ? 'the new version' : 'the app'} was built on the hub but could not be saved into your snug file`,
+            });
+          if (hubDraft !== undefined) {
+            if (hub.landed > 0) setActivity(CHECKING_UPDATE_ACTIVITY);
+            const committed = await hubDraft.commit({ signal: controller.signal });
+            setActivity(undefined);
+            if (committed.status === 'committed') {
+              noteArtifact({ artifactId: committed.artifact.id, displayName: committed.artifact.displayName, version: committed.artifact.version });
+            }
+            outcome =
+              committed.status === 'unchanged' && lastLost
+                ? notSaved(true)
+                : // A version saved from an EARLIER write, the last one lost: the change is kept and the turn says it stopped early.
+                  outcomeOfCommit(committed, { edits: hub.landed, tried, ...(lastLost ? { stoppedEarly: 'failed' as const } : {}) });
+          } else if (hub.sent > 0) {
+            // A turn that CREATES the app wrote each artifact as it arrived (no draft): the version
+            // is its last write's — or nothing was saved at all.
+            const written = turn.artifact;
+            outcome =
+              hub.landed > 0 && written?.version !== undefined
+                ? { status: 'changed', appId: written.artifactId, displayName: written.displayName, version: written.version, edits: hub.landed, ...(lastLost ? { stoppedEarly: 'failed' as const } : {}) }
+                : notSaved(false);
           }
-          outcome = outcomeOfCommit(committed, { edits: hubWrites });
         }
         // A turn that tried to change the app and did not says so, by name, with a retry — and a
         // change kept from a turn that stopped early says that. A demo turn's refusal is its reply.
@@ -1711,7 +1765,9 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       for (let i = at - 1; i >= 0; i -= 1) {
         const asked = all[i];
         if (asked?.role !== 'user') continue;
-        send(asked.displayText, asked.wireText);
+        // WHAT WAS SENT (ruling 5): the words, the wire text, and the options that send carried —
+        // its own, never another turn's. A message read back from the file has only its words.
+        send(asked.displayText, asked.wireText, sentOptions.get(session)?.get(asked.id));
         return;
       }
     },

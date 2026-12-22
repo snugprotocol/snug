@@ -7,7 +7,11 @@
 // but types, so the builder, the hook, the context assembler and the chat log all read ONE set
 // of names (and the host kit pays for it once).
 //
-// Two rules the names carry:
+// Three rules the names carry:
+// - AN ATTEMPT IS WHAT THE TURN TRIED, NOT WHAT LANDED. A file call that failed, was cut, or was
+//   never run, and an artifact the hub sent that could not be fetched, are attempts all the same —
+//   otherwise a reply that claims the change stands unchallenged. `attemptedChange` is the one
+//   place that is decided, from the act's own record of what it tried (`ActTried`).
 // - "cut off" is said only when the stop reason says the reply was cut (`cut-off`). A reply the
 //   turn's frame refused on a natural stop is `incomplete-reply`: what it is, not a guess at why.
 // - A notice's sentence may quote what an app's own code reported at start-up. It is plain text
@@ -47,16 +51,22 @@ export type BuildOutcome =
       version: number;
       /** How many writes and edits the act applied on the way to it. */
       edits: number;
-      /** The turn ended before it was finished — the provider failed, or the output limit cut it — and what it had made was kept. */
+      /**
+       * The turn ended before it was finished — the provider failed, or the output limit cut it —
+       * and what it had made was kept. In subscription mode `failed` is also the hub's LAST write
+       * not reaching the file while an earlier one did: the version saved is not the final one.
+       */
       stoppedEarly?: 'failed' | 'cut-off';
     }
   | {
       status: 'unchanged';
       reason: UnchangedReason;
       /**
-       * The turn TRIED to change the app: it wrote or edited, sent a change that could not be
-       * read, changed the database, or was a classified change request. Only an attempt earns
-       * the notice — an answered question changes nothing and says nothing about it.
+       * The turn TRIED to change the app — `attemptedChange` of what the act tried (`ActTried`),
+       * whatever became of it: a file call it made (applied, failed, cut or never run), a change a
+       * tool-free reply sent (read or not), an artifact the hub sent (fetched or not), a schema
+       * statement applied, or a classified change request the model answered. Only an attempt
+       * earns the notice — an answered question changes nothing and says nothing about it.
        */
       attempted: boolean;
       /** The whole sentence for the chat ("your app was not changed — …"). Plain text; may quote app output. */
@@ -67,7 +77,42 @@ export type BuildOutcome =
       hold?: DraftHold;
       /** A schema statement was applied in this turn although its code did not land. */
       schemaChanged?: true;
+      /**
+       * …and the turn made NO file call at all, and ended on its own: the database changed and the
+       * code was not touched. Not a failure — the sentence says what happened, without the
+       * "not changed" frame, and no retry is offered (`schema-only` in the chat).
+       */
+      schemaOnly?: true;
     };
+
+// ------------------------------------------------------------------ what counts as an attempt
+
+/**
+ * What ONE user act tried to do to the app, counted WHERE IT IS TRIED and whatever became of it.
+ * The builder keeps one for a direct turn and the chat hook one for the hub's; `attempted` is
+ * computed from this record and from nothing else.
+ */
+export interface ActTried {
+  /**
+   * Changes to the app's file the act SENT: every `artifact_write` / `artifact_edit` call a model
+   * made — applied, failed, cut by a limit, or never run; every tool-free reply that sent a change,
+   * read or not; and, in subscription mode, every artifact the hub sent, fetched or not.
+   */
+  fileCalls: number;
+  /** A schema statement was applied. */
+  schemaChanged?: boolean;
+  /**
+   * The message was a classified change request (or was handed over as one) AND the model answered
+   * it: an answer that changed nothing is a change that did not land. A turn the provider failed
+   * answered nothing — its error line is its statement — so its caller leaves this unset.
+   */
+  changeRequested?: boolean;
+}
+
+/** THE one place an attempt is decided (ruling 1 after slice 6's first verification). */
+export function attemptedChange(tried: ActTried): boolean {
+  return tried.fileCalls > 0 || tried.schemaChanged === true || tried.changeRequested === true;
+}
 
 /** The activity label while a draft's start-up check runs — the chat log shows it (about 2.5 s for a failing candidate, 18 s at worst). */
 export const CHECKING_UPDATE_ACTIVITY = 'checking that the new version starts…';
@@ -88,6 +133,9 @@ export const UNCHANGED_WORDS = {
 /** Appended when a schema statement was applied in a turn whose code did not land. */
 export const SCHEMA_MOVED_WORDS = 'the database changed, the code did not';
 
+/** The whole sentence for a turn that changed the schema and made no file call: what happened, not a failure. */
+export const SCHEMA_ONLY_SENTENCE = 'your app’s database was changed — its code was not touched';
+
 const NOT_INSTALLED = /^not installed — /;
 
 /** One line of plain text around a value the host did not author. */
@@ -107,10 +155,16 @@ export interface UnchangedInput {
   hold?: DraftHold;
   retryable?: boolean;
   schemaChanged?: boolean;
+  /** The schema was changed and the act made no file call at all (`BuildOutcome.schemaOnly`). */
+  schemaOnly?: boolean;
 }
 
 /** Build the `unchanged` outcome and its one sentence. */
 export function unchangedOutcome(input: UnchangedInput): Extract<BuildOutcome, { status: 'unchanged' }> {
+  if (input.schemaOnly === true) {
+    // The database changed; the code was not touched. Asking again would only run the same change twice.
+    return { status: 'unchanged', reason: input.reason, attempted: input.attempted, message: SCHEMA_ONLY_SENTENCE, retryable: false, schemaChanged: true, schemaOnly: true };
+  }
   const words =
     input.hold !== undefined
       ? input.hold.message.replace(NOT_INSTALLED, '')
@@ -132,11 +186,12 @@ export function unchangedOutcome(input: UnchangedInput): Extract<BuildOutcome, {
 
 /**
  * What the chat shows under a turn whose change did not land (`not-changed`), or landed although
- * the turn stopped early (`stopped-early`). Also the shape persisted on the assistant row
- * (`meta.update`), read back only through `metaToUpdateNotice`.
+ * the turn stopped early (`stopped-early`), or that changed the database and left the code alone
+ * (`schema-only` — said so the reply's claim is exact, never offered a retry). Also the shape
+ * persisted on the assistant row (`meta.update`), read back only through `metaToUpdateNotice`.
  */
 export interface UpdateNotice {
-  kind: 'not-changed' | 'stopped-early';
+  kind: 'not-changed' | 'stopped-early' | 'schema-only';
   /** `not-changed` only. */
   reason?: UnchangedReason;
   message: string;
@@ -159,6 +214,7 @@ export function noticeForOutcome(outcome: BuildOutcome | undefined): UpdateNotic
     };
   }
   if (!outcome.attempted || outcome.reason === 'stopped') return undefined;
+  if (outcome.schemaOnly === true) return { kind: 'schema-only', message: outcome.message, retryable: false };
   return {
     kind: 'not-changed',
     reason: outcome.reason,
@@ -181,6 +237,8 @@ export function metaToUpdateNotice(meta: unknown): UpdateNotice | undefined {
   const text = oneLine(message, NOTICE_MAX_CHARS);
   if (text === '') return undefined;
   if (kind === 'stopped-early') return { kind, message: text, retryable: retryable === true };
+  // Nothing failed, so there is nothing to ask again for — whatever the row says.
+  if (kind === 'schema-only') return { kind, message: text, retryable: false };
   if (kind !== 'not-changed') return undefined;
   if (typeof reason !== 'string' || !(UNCHANGED_REASONS as readonly string[]).includes(reason)) return undefined;
   return {
@@ -211,6 +269,7 @@ const HISTORY_WORDS: Record<UnchangedReason, string> = {
  */
 export function historyNoteFor(notice: UpdateNotice): string {
   if (notice.kind === 'stopped-early') return '[Host note: the app WAS updated by this reply, but the turn stopped before it was finished.]';
+  if (notice.kind === 'schema-only') return '[Host note: this reply changed the app’s database schema and did not change the app’s code — the code in the context is the code that runs.]';
   const words = HISTORY_WORDS[notice.reason ?? 'no-change'];
   const schema = notice.schemaChanged === true ? ' But the database schema was changed, the code was not: the code in the context is the code that runs.' : '';
   return `[Host note: the app was NOT changed by this reply — ${words}${schema}]`;

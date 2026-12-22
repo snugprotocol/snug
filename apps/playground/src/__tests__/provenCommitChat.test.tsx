@@ -427,7 +427,10 @@ describe('direct mode: the builder’s typed hold reaches the message', () => {
     h.script = [{ text: 'It shows 0.' }];
     h.requests = [];
     await turn(reloaded, 'thr-direct-failed-call', 'what does it show?');
-    const next = (h.requests as AdapterRequest[])[0]!;
+    // (The classifier's own call comes first in this harness and fails to route; the builder's is the last.)
+    const sent = h.requests as AdapterRequest[];
+    const next = sent[sent.length - 1]!;
+    expect(next.tools?.map((tool) => tool.name)).toContain(ARTIFACT_EDIT_TOOL_NAME);
     const replayed = next.messages.filter((m) => m.role === 'assistant');
     expect(replayed).toHaveLength(1);
     expect(replayed[0]!.content).toBe('I changed the total to say zero.\n\n[Host note: the app was NOT changed by this reply — no change to the app was produced.]');

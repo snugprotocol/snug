@@ -2,8 +2,10 @@
 //
 // A change asked for in chat ends in one of two states the user can trust. This is the second:
 // "your app was not changed", with the reason by name and a retry — or, for a turn that stopped
-// early after its change was kept, that it did. It is NOT an error line: nothing broke, the app on
-// screen and in the file is exactly what it was, and the one useful act is to ask again.
+// early after its change was kept, that it did — or, for a turn that changed the database and made
+// no change to the code, exactly that (`schema-only`: nothing failed, so no retry is offered). It
+// is NOT an error line: nothing broke, the app's code on screen and in the file is what the line
+// says it is, and where asking again can help, that is the one useful act.
 //
 // The sentence is PLAIN TEXT, always a React text node: a held version's reason quotes what the
 // app's own code reported at start-up, and a stored notice was written by whoever wrote the file.

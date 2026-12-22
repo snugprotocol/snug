@@ -190,7 +190,7 @@ export function ChatLog({
                 </div>
               )
             ) : null}
-            {/* AC5: a turn that tried to change the app and did not — or did, but stopped early — says so, in plain text, with a retry. */}
+            {/* AC5: a turn that tried to change the app and did not — or did, but stopped early, or changed only its database — says so, in plain text; a retry where asking again can help. */}
             {message.role === 'agent' && message.notice !== undefined ? (
               <UpdateNotice notice={message.notice} busy={busy} onRetry={onRetryUpdate !== undefined ? () => onRetryUpdate(message.id) : undefined} />
             ) : null}

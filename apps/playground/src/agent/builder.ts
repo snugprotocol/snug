@@ -4,7 +4,7 @@
 //   byok   → runAgentTurn in-browser with the KB + artifact tools; SSE-shaped events
 //            are SYNTHESIZED from the turn callbacks so the view code is identical.
 
-import { parseSse, runAgentTurn, tryParseJsonRecord, type AdapterMessage, type AgentTool, type AgentTurnEvent, type AgentTurnResult } from '@snugprotocol/adapters';
+import { parseSse, runAgentTurn, tryParseJsonRecord, type AdapterMessage, type AdapterResult, type AgentTool, type AgentTurnEvent, type AgentTurnResult } from '@snugprotocol/adapters';
 import { ARTIFACT_EDIT_TOOL_NAME, buildHostSystemPrompt } from '@snugprotocol/knowledge';
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
@@ -19,7 +19,7 @@ import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } 
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
-import { CHECKING_UPDATE_ACTIVITY, unchangedOutcome, type BuildOutcome, type BuildStopReason, type UnchangedReason } from './turnOutcome.js';
+import { CHECKING_UPDATE_ACTIVITY, attemptedChange, unchangedOutcome, type ActTried, type BuildOutcome, type BuildStopReason, type UnchangedReason } from './turnOutcome.js';
 import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
 import { fillWorkspacePrompt } from './workspaceTools.js';
 
@@ -93,6 +93,12 @@ export interface BuildHandlers {
   onStep?: (step: BuildStep) => void;
   /** Tool activity for the reasoning pill ("consulting the knowledge base…"). */
   onActivity?: (label: string) => void;
+  /**
+   * The step a label named has ENDED (TASK-20261221-proven-updates, slice 6 ruling 4): a surface
+   * still showing that label takes it down. Fired for the start-up check's label as each commit
+   * settles — what follows (a repair round, the surface's own post-turn steps) is not the check.
+   */
+  onActivityEnd?: (label: string) => void;
   /** The app's schema or wiki docs changed (direct-mode tools) — refresh panels. */
   onKnowledge?: () => void;
   /**
@@ -141,21 +147,39 @@ export type BuildResult =
  */
 export const ACT_ALLOWANCE = { repairRounds: 2, toolFreeExtraCalls: 1, followUps: 1 } as const;
 
-/** The outcome of a draft's commit, in the turn's vocabulary — the hook uses it for the hub's draft too. */
-export function outcomeOfCommit(
-  committed: DraftCommitResult,
-  act: { edits: number; schemaChanged?: boolean; attempted?: boolean; stoppedEarly?: 'failed' | 'cut-off' },
-): BuildOutcome {
+/**
+ * The outcome of a draft's commit, in the turn's vocabulary — the hook uses it for the hub's draft
+ * too. `edits` is what LANDED in the draft; `tried` is what the act tried, whatever became of it,
+ * and is all `attempted` is computed from (`attemptedChange`).
+ */
+export function outcomeOfCommit(committed: DraftCommitResult, act: { edits: number; tried: ActTried; stoppedEarly?: 'failed' | 'cut-off' }): BuildOutcome {
   if (committed.status === 'committed') {
     const { id, displayName, version } = committed.artifact;
     return { status: 'changed', appId: id, displayName, version, edits: act.edits, ...(act.stoppedEarly !== undefined ? { stoppedEarly: act.stoppedEarly } : {}) };
   }
+  const schemaChanged = act.tried.schemaChanged === true;
   if (committed.status === 'held') {
     return committed.hold.kind === 'stopped'
-      ? unchangedOutcome({ reason: 'stopped', attempted: false, existing: true })
-      : unchangedOutcome({ reason: 'held', attempted: true, existing: true, hold: committed.hold, schemaChanged: act.schemaChanged === true });
+      ? unchangedOutcome({ reason: 'stopped', attempted: attemptedChange(act.tried), existing: true })
+      : // A hold is the checks' answer to something the act asked to save: by itself the mark of an attempt.
+        unchangedOutcome({ reason: 'held', attempted: true, existing: true, hold: committed.hold, schemaChanged });
   }
-  return unchangedOutcome({ reason: 'no-change', attempted: act.attempted === true || act.edits > 0 || act.schemaChanged === true, existing: true, schemaChanged: act.schemaChanged === true });
+  return unchangedOutcome({ reason: 'no-change', attempted: attemptedChange(act.tried), existing: true, schemaChanged });
+}
+
+/** The file tools: a call to either is the act trying to change the app's code. */
+const isFileTool = (name: string): boolean => name === ARTIFACT_WRITE_TOOL_NAME || name === ARTIFACT_EDIT_TOOL_NAME;
+
+/**
+ * How many file calls one reply holds. EVERY one counts (slice 6, ruling 1) — one that will be
+ * applied, one that will fail, one a limit cut, one that never runs because an earlier call was
+ * cut. A cut call an adapter names without listing it is counted too.
+ */
+function fileCallsIn(response: AdapterResult): number {
+  if (!response.ok) return 0;
+  const cut = response.truncated?.cutCall;
+  const cutUnlisted = cut !== undefined && isFileTool(cut.name) && !response.toolCalls.some((call) => call.id === cut.id);
+  return response.toolCalls.filter((call) => isFileTool(call.name)).length + (cutUnlisted ? 1 : 0);
 }
 
 export interface BuilderAgent {
@@ -340,6 +364,11 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           code: ERROR_CODES.CONSENT_REQUIRED,
           message: 'endpoint settings came from an imported or synced file — confirm them in Settings before building',
           retryable: false,
+          // THE CONTRACT HOLDS ON EVERY DIRECT-MODE RETURN (AC5; slice 6, ruling 2): nothing ran —
+          // no draft was opened, no model was called — so nothing was tried. The error line names
+          // the refusal. (No draft yet, so "an app exists" is read from the thread's attached app.)
+          stopReason: 'not-run',
+          outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: options.appId !== undefined, detail: 'the endpoint settings have to be confirmed first', retryable: false }),
         };
       }
       // The attached app's PROVIDER pin resolves per send too (TASK-20260821, review
@@ -382,8 +411,11 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const draft = toolFree || toolOverride === undefined ? await options.sink.beginDraft?.() : undefined;
       const existing = draft !== undefined;
       // WHAT THE ACT DID (AC5), counted where it happens: every write and edit that reached the
-      // draft or the file, a schema statement applied, the version a creating turn wrote.
-      const act: { edits: number; schemaChanged: boolean; created?: ArtifactEvent; roundTrips: number } = { edits: 0, schemaChanged: false, roundTrips: 0 };
+      // draft or the file (`edits`), a schema statement applied, the version a creating turn wrote.
+      // And WHAT IT TRIED (`fileCalls`; slice 6, ruling 1): every change to the file it SENT,
+      // whatever became of it — counted where a reply is received (`callModel` for a brain with
+      // tools, `readReply` for one without), never where a change lands.
+      const act: { edits: number; fileCalls: number; schemaChanged: boolean; created?: ArtifactEvent; roundTrips: number } = { edits: 0, fileCalls: 0, schemaChanged: false, roundTrips: 0 };
       const tracked: AppDraft | undefined =
         draft === undefined
           ? undefined
@@ -506,6 +538,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
               handlers.onStep?.({ tool: event.call.name, phase: 'end' });
             } else {
               act.roundTrips = Math.max(act.roundTrips, event.index + offset + 1);
+              // The reply as it ARRIVED: its file calls are attempts before any of them is run.
+              if (event.type === 'round_trip') act.fileCalls += fileCallsIn(event.response);
             }
             // Every event reaches the inspector, including the tool ones above: tools
             // nest under the round trip that requested them, each with its own time (AC5).
@@ -549,8 +583,10 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         const { token, form } = called;
         const change = extractAppChange(called.result.text, tracked?.html(), token, form);
         const natural = called.stop === 'end';
+        if (change.kind === 'miss' && change.reason === 'none') return undefined; // a plain answer: no change was sent
+        // The reply SENT a change — this brain's file call (ruling 1), whether or not it can be read or lands.
+        act.fileCalls += 1;
         if (change.kind === 'miss') {
-          if (change.reason === 'none') return undefined; // a plain answer: no change was sent
           if (change.reason === 'unchanged') return { reason: 'no-change' };
           // What the text shows of a cut is also what a model does on its own: the stop reason decides the name.
           return natural ? { reason: 'incomplete-reply', retry: { miss: change, token, form } } : { reason: 'cut-off' };
@@ -581,7 +617,14 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         if (toolFree && called.stop !== 'aborted') unread = await readReply(called);
       };
 
-      const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: false, existing }) });
+      /**
+       * What the act TRIED, as it stands now — the ONE record `attempted` is computed from, on every
+       * outcome of a turn that ran. A classified change request counts once the model has ANSWERED
+       * it: a turn the provider failed answered nothing, and its error line is its statement.
+       */
+      const tried = (): ActTried => ({ fileCalls: act.fileCalls, schemaChanged: act.schemaChanged, changeRequested: changeRequested === true && failure === undefined });
+      // A stopped turn shows no notice — stopping is the user's own act — but says truly whether it had tried.
+      const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: attemptedChange(tried()), existing }) });
 
       // ---- the turn's first call
       const first = await callModel({ context: contextBlock, history, seed: message, form: existing ? 'either' : 'document' });
@@ -663,8 +706,12 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       let committed: DraftCommitResult | undefined;
       let repairs = 0;
       while (draft !== undefined && tracked !== undefined) {
-        if (act.edits > 0) handlers.onActivity?.(CHECKING_UPDATE_ACTIVITY);
+        const checking = act.edits > 0;
+        if (checking) handlers.onActivity?.(CHECKING_UPDATE_ACTIVITY);
         committed = await draft.commit({ signal });
+        // THE LABEL ENDS WITH THE CHECK (ruling 4): a repair round, and the surface's own steps
+        // after the turn (the connection scan, the contract), are not the check.
+        if (checking) handlers.onActivityEnd?.(CHECKING_UPDATE_ACTIVITY);
         if (committed.status === 'committed') {
           const { id, displayName, version } = committed.artifact;
           handlers.onArtifact?.({ artifactId: id, displayName, version });
@@ -707,27 +754,31 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       }
       const cut = stopReason === 'max_tokens' || stopReason === 'context_window';
       const stoppedEarly = failure !== undefined ? ('failed' as const) : cut ? ('cut-off' as const) : undefined;
-      const tried = unread as Unread | undefined;
-      const cutCall = ended?.result.ok === true ? ended.result.truncated?.cutCall?.name : undefined;
+      const notRead = unread as Unread | undefined;
       let outcome: BuildOutcome;
       if (committed?.status === 'committed' || committed?.status === 'held') {
-        outcome = outcomeOfCommit(committed, { edits: act.edits, schemaChanged: act.schemaChanged, ...(stoppedEarly !== undefined ? { stoppedEarly } : {}) });
+        outcome = outcomeOfCommit(committed, { edits: act.edits, tried: tried(), ...(stoppedEarly !== undefined ? { stoppedEarly } : {}) });
       } else if (act.created !== undefined) {
         // A turn that CREATED the app (no draft): the version its last write installed.
         const { artifactId, displayName, version } = act.created;
         outcome = { status: 'changed', appId: artifactId, displayName, version: version ?? 1, edits: act.edits, ...(stoppedEarly !== undefined ? { stoppedEarly } : {}) };
       } else {
+        // NOTHING LANDED. Whether that is worth a notice is ONE question with one answer: did the
+        // act TRY (ruling 1)? A file call that failed, was cut, or never ran is an attempt like one
+        // that was applied — the reply may claim the change either way.
         const schemaChanged = act.schemaChanged;
-        const attempted = act.edits > 0 || schemaChanged || changeRequested === true;
+        const attempted = attemptedChange(tried());
         outcome =
           failure !== undefined
-            ? unchangedOutcome({ reason: 'failed', attempted: act.edits > 0 || schemaChanged, existing, schemaChanged })
-            : tried !== undefined
-              ? unchangedOutcome({ reason: tried.reason, attempted: true, existing, schemaChanged, ...(tried.detail !== undefined ? { detail: tried.detail } : {}) })
+            ? unchangedOutcome({ reason: 'failed', attempted, existing, schemaChanged })
+            : notRead !== undefined
+              ? unchangedOutcome({ reason: notRead.reason, attempted, existing, schemaChanged, ...(notRead.detail !== undefined ? { detail: notRead.detail } : {}) })
               : cut
-                ? // "Cut off" is said because the stop reason says so. It was an attempt when a file call was the thing cut.
-                  unchangedOutcome({ reason: 'cut-off', attempted: attempted || cutCall === ARTIFACT_WRITE_TOOL_NAME || cutCall === ARTIFACT_EDIT_TOOL_NAME, existing, schemaChanged })
-                : unchangedOutcome({ reason: 'no-change', attempted, existing, schemaChanged });
+                ? // "Cut off" is said because the stop reason says so.
+                  unchangedOutcome({ reason: 'cut-off', attempted, existing, schemaChanged })
+                : // A SCHEMA-ONLY TURN IS NOT A FAILURE (ruling 3): the database changed and no file
+                  // call was made at all, beside code that exists and was left alone.
+                  unchangedOutcome({ reason: 'no-change', attempted, existing, schemaChanged, schemaOnly: schemaChanged && act.fileCalls === 0 && existing });
       }
       const text = texts.join('\n\n');
       return failure === undefined
