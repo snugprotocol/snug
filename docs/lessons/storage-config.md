@@ -62,4 +62,5 @@ Part of the [lessons index](../lessons.md).
 - **Delete a derived cache whenever the config that stamps it changes.** Astro's `data-store.json` predated a schema, so `draft === false` dropped every entry: dev green, build red. (2026-08-21)
 - **Make a dev tool's "don't touch tracked files" flag durable where its background path reads it, and read what an installer wrote, not its dry run.** trail hooks re-added `/graft/` until `GRAFT_NO_GITIGNORE` was set in `.claude/settings.local.json`. (2026-10-14)
 - **Overlays opened from the header `createPortal` to `<body>`; pin "not a descendant of the mount point".** `backdrop-filter`, `transform` and `filter` contain `position: fixed` children. (2026-08-26)
+- **Read `$?` on the line right after the command itself: assign first (`out=$(cmd); code=$?`), then use it.** After `echo "$(cmd)"`, `local out=$(cmd)` or `for f in $(cmd)` it is the outer command's status, so a rerun loop reported every file green. (2026-12-21)
 - **A unix socket path is capped near 104 bytes; keep smoke sockets under `mktemp -d` in `$TMPDIR`, not a session scratchpad.** (2026-08-26)
