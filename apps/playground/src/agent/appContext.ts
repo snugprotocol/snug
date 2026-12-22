@@ -71,12 +71,23 @@ export interface AppTurnContext {
   /** Persisted prior turns (newest retained within the cap), chronological order. */
   history: TurnHistoryMessage[];
   /**
+   * The host's note on the thread's NEWEST stored message, when that message is a reply that
+   * carries one (AC5) — whatever the history cap kept. It is for a transport that replays no
+   * `history`: in subscription mode the hub keeps its own, which never saw the note, so the caller
+   * puts this in the turn's wire context (`LAST_REPLY_NOTE_HEADING`). A direct-mode turn needs
+   * nothing from it: the same note is already in `history`, after the reply it is about.
+   */
+  lastReplyNote?: string;
+  /**
    * Present when the turn must not be sent (AC8). OPTIONAL so every existing reader still
    * compiles; the caller that sends the turn checks it first. The block then carries no code
    * section and no rewrite instruction.
    */
   refusal?: AppHtmlTooLarge;
 }
+
+/** The line above `lastReplyNote` where it rides outside the history: it says which reply the note is about. */
+export const LAST_REPLY_NOTE_HEADING = '### About your last reply in this conversation';
 
 const formatCount = (n: number): string => n.toLocaleString('en-US');
 
@@ -148,12 +159,16 @@ export async function buildAppTurnContext(
     used += content.length;
     history.unshift({ role: message.role === 'user' ? 'user' : 'assistant', content });
   }
+  // The newest stored message, if it is a reply with a notice: its note, for a transport that sends no history.
+  const newest = persisted[persisted.length - 1];
+  const newestNotice = newest?.role === 'assistant' ? metaToUpdateNotice(newest.meta) : undefined;
+  const told: Pick<AppTurnContext, 'lastReplyNote'> = newestNotice !== undefined ? { lastReplyNote: historyNoteFor(newestNotice) } : {};
 
-  if (appId === undefined) return { history };
+  if (appId === undefined) return { history, ...told };
   const app = db.getApp(appId);
   const schema = db.getAppSchema(appId);
   const docs = db.listAppDocs(appId);
-  if (app === undefined && schema === undefined && docs.length === 0) return { history };
+  if (app === undefined && schema === undefined && docs.length === 0) return { history, ...told };
 
   const parts: string[] = ['## The app you are working on'];
   if (app !== undefined) {
@@ -183,12 +198,12 @@ export async function buildAppTurnContext(
   // AC8: the html is the one section that is never cut. Over the cap, the block carries no
   // code and no rewrite instruction, and the context names the refusal.
   if (html !== undefined && html.length > caps.html) {
-    return { contextBlock: parts.join('\n\n'), history, refusal: htmlTooLarge(html.length, caps.html) };
+    return { contextBlock: parts.join('\n\n'), history, ...told, refusal: htmlTooLarge(html.length, caps.html) };
   }
   if (html !== undefined) {
     const source: AppContextSource = { head: parts.join('\n\n'), html, version: app!.currentVersion };
-    return { contextBlock: renderAppContextBlock(source, html, options), history, app: source };
+    return { contextBlock: renderAppContextBlock(source, html, options), history, ...told, app: source };
   }
 
-  return { contextBlock: parts.join('\n\n'), history };
+  return { contextBlock: parts.join('\n\n'), history, ...told };
 }

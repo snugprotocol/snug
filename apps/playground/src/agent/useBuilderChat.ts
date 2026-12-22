@@ -74,7 +74,7 @@ import { getUserDb } from '../state/userdb.js';
 import { initialLlmInspectorState, llmInspectorReduce, type LlmInspectorState } from '../run/llmInspector.js';
 import { rehearseUpdate } from '../run/rehearse.js';
 import { patchSession, peekThreadSession, stopThread, useThreadSession, type ThreadSession } from './threadSessions.js';
-import { buildAppTurnContext } from './appContext.js';
+import { LAST_REPLY_NOTE_HEADING, buildAppTurnContext } from './appContext.js';
 import { buildIntentTurnContext } from './intentContext.js';
 import { classifierApplies, routeChatMessage, type ChatRoute, type RoutedLane } from './chatRouter.js';
 import { HOST_CONTEXT_CAPS } from './promptBudget.js';
@@ -1207,7 +1207,16 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             : await buildIntentTurnContext(db, contextTarget, route.intent, threadId, door !== undefined ? { shared: door.shared, now: door.now } : undefined);
         const { contextBlock: laneBlock, history } = turnContext;
         // PR-5 (D-PR5-20): what the fetch came to joins the turn's context ONCE, as a host line after the lane's block.
-        const contextBlock = fetchContextLine === undefined ? laneBlock : laneBlock === undefined ? fetchContextLine : `${laneBlock}\n\n${fetchContextLine}`;
+        const laneContext = fetchContextLine === undefined ? laneBlock : laneBlock === undefined ? fetchContextLine : `${laneBlock}\n\n${fetchContextLine}`;
+        /**
+         * WHAT THE HUB IS TOLD OF ITS LAST REPLY (AC5; slice 6, ruling 1). A direct turn replays the
+         * file's history, where the host's note follows the reply it is about. Subscription mode
+         * replays none of it — the hub keeps its own history, which never saw the note — so the note
+         * on the thread's newest reply rides in THIS turn's wire context, after the app's code and
+         * under a line that says which reply it means. Host words only (`historyNoteFor`).
+         */
+        const hubNote = serverTurn && turnContext.lastReplyNote !== undefined ? `${LAST_REPLY_NOTE_HEADING}\n${turnContext.lastReplyNote}` : undefined;
+        const contextBlock = hubNote === undefined ? laneContext : laneContext === undefined ? hubNote : `${laneContext}\n\n${hubNote}`;
         persistUserMessage();
 
         /**
