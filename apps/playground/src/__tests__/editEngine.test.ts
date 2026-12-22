@@ -7,17 +7,17 @@
 // so the model can repair in the same turn.
 //
 // `parseEditBlocks` reads the tool-free grammar out of a FRAMED reply (row 15): SEARCH/REPLACE
-// blocks whose marker lines carry the turn's token, then the end line. Every block
+// blocks whose marker lines END with the turn's token, then the END line, last. Every block
 // well-formed, or NO edits and a named fault — a damaged or cut-off block never leaves the
-// other blocks standing as if they were the whole change, and a line without the token is
-// never a marker.
+// other blocks standing as if they were the whole change. A line without the token is never
+// a marker: it is text, in a block and beside one (the whole grammar: framedReply.test.ts).
 import { describe, expect, it } from 'vitest';
 
 import { EDIT_BLOCK_MARKERS, applyEdits, describeEditFailure, frameMarkers, parseEditBlocks, type EditOp } from '../agent/edits.js';
 
 import { tokenFor } from './frameTokens.js';
 
-/** This turn's frame token and its four marker lines. */
+/** This turn's frame token and its marker lines. */
 const T = tokenFor('');
 const M = frameMarkers(T);
 
@@ -367,14 +367,15 @@ describe('parseEditBlocks — the framed tool-free grammar', () => {
 
   it('a block cut off before its REPLACE marker makes the reply incomplete — and no partial edit list is offered', () => {
     const reply = `${block('one', 'uno')}\n${M.search}\ntwo\n${M.divider}\ndo`;
-    // Cut there, the reply has no end line; with the end line written inside the block, it names the block.
+    // Cut there, the reply has no END line; with the END line written inside the block, it names the block.
     expect(parseEditBlocks(reply, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'no-end-line', line: 9 } });
     expect(parseEditBlocks(framed(reply), T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-block', line: 6 } });
   });
 
-  it('prose with no blocks yields nothing', () => {
+  it('prose with no blocks yields nothing — with its END line or without: a reply that never used the frame is not a change that went wrong', () => {
     expect(parseEditBlocks(framed('just chatting'), T)).toEqual({ edits: [], incomplete: false });
-    expect(parseEditBlocks('just chatting', T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'no-end-line', line: 1 } });
+    expect(parseEditBlocks('just chatting', T)).toEqual({ edits: [], incomplete: false });
+    expect(parseEditBlocks('', T)).toEqual({ edits: [], incomplete: false });
   });
 
   it('a divider line without the token is content, not a marker — in the REPLACE part and in the SEARCH part', () => {
@@ -407,11 +408,16 @@ describe('parseEditBlocks — the framed tool-free grammar', () => {
       expect(parseEditBlocks(framed(block('one', 'uno'), end), T), end).toEqual({ edits: [{ oldString: 'one', newString: 'uno' }], incomplete: false });
     }
   });
+
+  it('a reply that sends a whole document holds no edits, and is not incomplete', () => {
+    const reply = framed(M.documentOpen, '<!doctype html>', '<html><body></body></html>', M.documentClose);
+    expect(parseEditBlocks(reply, T)).toEqual({ edits: [], incomplete: false });
+  });
 });
 
 describe('parseEditBlocks — every block well-formed, or no edits and a named fault (verify slice 2 second pass, finding 1)', () => {
   const { search, divider, replace } = M;
-  /** The old grammar's marker lines: what a marker looks like without this turn's token. */
+  /** The marker stems: what a marker looks like without this turn's token. */
   const BARE = EDIT_BLOCK_MARKERS;
   const A = [search, 'const a = 1;', divider, 'const a = 2;', replace];
   const B = [search, 'const b = 1;', divider, 'const b = 2;', replace];
@@ -420,9 +426,13 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
   const EDIT_B = { oldString: 'const b = 1;', newString: 'const b = 2;' };
   const EDIT_C = { oldString: 'const c = 1;', newString: 'const c = 2;' };
 
-  /** `lines`, then the end line: refused, naming `reason` on `line`. */
+  /** `lines`, then the END line: refused, naming `reason` on `line`. */
   function refused(lines: readonly string[], reason: string, line: number): void {
     expect(parseEditBlocks([...lines, M.end].join('\n'), T), lines.join(' / ')).toEqual({ edits: [], incomplete: true, fault: { reason, line } });
+  }
+  /** `lines`, then the END line: read as exactly `edits`. */
+  function reads(lines: readonly string[], edits: readonly EditOp[]): void {
+    expect(parseEditBlocks([...lines, M.end].join('\n'), T), lines.join(' / ')).toEqual({ edits, incomplete: false });
   }
 
   it('a block that lost its OWN opening line refuses the reply — the other blocks are not the whole change (the verifier’s first probe)', () => {
@@ -432,11 +442,17 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
   });
 
   it('an opener with anything else on its line is not an opener, and refuses the reply (the second probe)', () => {
-    refused([...A, `${search} index.html`, ...B.slice(1)], 'malformed-marker', 6);
+    // Text after the token: the token stands in the middle of the line, so the line is text
+    // and opens nothing — the divider under it has no block, the block above it no closing line.
+    refused([...A, `${search} index.html`, ...B.slice(1)], 'stray-marker', 8);
+    refused([`${search} index.html`, ...A.slice(1)], 'stray-marker', 3);
+    refused([...A.slice(0, 4), `${replace} // done`], 'unclosed-block', 1);
+    // Text before the token: the line ends with the token and is not a marker line — named itself.
     refused([...A, `${BARE.search} index.html ${T}`, ...B.slice(1)], 'malformed-marker', 6);
-    refused([`${search} index.html`, ...A.slice(1)], 'malformed-marker', 1);
-    refused([...A, `${replace} index.html`], 'malformed-marker', 6);
-    refused([...A.slice(0, 4), `${replace} // done`], 'malformed-marker', 5);
+    refused([`${BARE.search} index.html ${T}`, ...A.slice(1)], 'malformed-marker', 1);
+    refused([...A.slice(0, 4), `${BARE.replace} done ${T}`], 'malformed-marker', 5);
+    // Beside a complete block, a marker line with text after its token is prose like any other.
+    reads([...A, `${replace} index.html`], [EDIT_A]);
   });
 
   it('a lost divider', () => {
@@ -466,18 +482,20 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     refused([...A, replace, ...B], 'stray-marker', 6);
   });
 
-  it('a marker of THIS turn inside a SEARCH or REPLACE part is never content', () => {
-    // A line that carries the token is structure wherever it stands: a block's text cannot hold one.
+  it('a marker line of THIS turn inside a SEARCH or REPLACE part is never content', () => {
+    // A line that ends with the token is structure wherever it stands: a block's text cannot hold one.
     refused([search, 'keep', replace, divider, 'x', replace], 'missing-divider', 3);
     refused([search, 'x', divider, 'keep', search, replace], 'nested-marker', 5);
     refused([search, 'x', divider, `<<<<<<< ${T}`, replace], 'malformed-marker', 4);
     refused([search, M.end, divider, 'x', replace], 'unclosed-block', 1);
+    // …the two DOCUMENT lines included: a block is never split by one, and never holds one.
+    refused([search, 'x', M.documentOpen, divider, 'y', replace], 'nested-marker', 3);
+    refused([search, 'x', divider, 'y', M.documentClose, replace], 'stray-marker', 5);
   });
 
   it('…and a marker WITHOUT the token inside a part is content: an app whose code holds the old grammar can be edited', () => {
-    const body = [BARE.search, 'x', BARE.divider, 'y', BARE.replace, '<<<<<<<', '>>>>>>>', 'END'];
-    const reply = [search, ...body, divider, ...body.slice().reverse(), replace, M.end].join('\n');
-    expect(parseEditBlocks(reply, T)).toEqual({ edits: [{ oldString: body.join('\n'), newString: body.slice().reverse().join('\n') }], incomplete: false });
+    const body = [BARE.search, 'x', BARE.divider, 'y', BARE.replace, BARE.documentOpen, BARE.documentClose, '<<<<<<<', '>>>>>>>', 'END'];
+    reads([search, ...body, divider, ...body.slice().reverse(), replace], [{ oldString: body.join('\n'), newString: body.slice().reverse().join('\n') }]);
   });
 
   it('stray marker lines outside any block', () => {
@@ -493,33 +511,49 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     // A divider outside any block: a block that lost both its marker lines leaves exactly this behind.
     refused([...A, 'const b = 1;', divider, 'const b = 2;'], 'stray-marker', 7);
     refused(['const b = 1;', divider, 'const b = 2;', ...A], 'stray-marker', 2);
-    // A whole block that lost its token on every line is not skipped beside the ones that kept it.
-    refused([...A, BARE.search, 'const b = 1;', BARE.divider, 'const b = 2;', BARE.replace], 'unframed-marker', 6);
-    refused([...A, 'const b = 1;', BARE.divider, 'const b = 2;', BARE.replace], 'unframed-marker', 9);
+    refused([...A, M.documentClose], 'stray-marker', 6);
+  });
+
+  it('text without the token is prose, whatever it looks like (ruling 2): a whole block that is not this turn’s stands beside the framed ones as text', () => {
+    reads([...A, BARE.search, 'const b = 1;', BARE.divider, 'const b = 2;', BARE.replace], [EDIT_A]);
+    reads([...A, 'const b = 1;', BARE.divider, 'const b = 2;', BARE.replace], [EDIT_A]);
+    reads([BARE.search, 'const b = 1;', BARE.divider, 'const b = 2;', BARE.replace, ...A, ...C], [EDIT_A, EDIT_C]);
   });
 
   it('a `=======` line without the token is a markdown underline — beside blocks too — and lookalike lines are prose', () => {
     expect(parseEditBlocks(`Summary\n=======\nAll good.\n${M.end}`, T)).toEqual({ edits: [], incomplete: false });
-    for (const line of ['<<<<<<< SEARCHING for more', '<<<<<<< HEAD', '>>>>>>> feature/replace', '==========', '=======', '> quoted', '<<<< four', 'a >>>>>>> REPLACE b', '<<<<<<<', '>>>>>>>', 'END']) {
-      expect(parseEditBlocks([...A, line, ...B, M.end].join('\n'), T), line).toEqual({ edits: [EDIT_A, EDIT_B], incomplete: false });
+    for (const line of ['<<<<<<< SEARCHING for more', '<<<<<<< HEAD', '>>>>>>> feature/replace', '==========', '=======', '> quoted', '<<<< four', 'a >>>>>>> REPLACE b', '<<<<<<<', '>>>>>>>', 'END', BARE.search, BARE.replace]) {
+      reads([...A, line, ...B], [EDIT_A, EDIT_B]);
     }
   });
 
-  it('cut after ANY line, a reply offers nothing: its end line never came', () => {
+  it('cut after ANY line, a reply offers nothing: its END line never came', () => {
     const reply = [...A, ...B, ...C];
-    for (let lines = 0; lines <= reply.length; lines += 1) {
+    // (With no line at all there is no reply: nothing, and nothing wrong.)
+    expect(parseEditBlocks('', T)).toEqual({ edits: [], incomplete: false });
+    for (let lines = 1; lines <= reply.length; lines += 1) {
       const parsed = parseEditBlocks(reply.slice(0, lines).join('\n'), T);
-      expect(parsed, `${lines} lines`).toEqual({ edits: [], incomplete: true, fault: { reason: 'no-end-line', line: Math.max(1, lines) } });
+      expect(parsed, `${lines} lines`).toEqual({ edits: [], incomplete: true, fault: { reason: 'no-end-line', line: lines } });
     }
   });
 
-  it('with its end line after ANY line, a reply offers exactly its whole blocks so far — or nothing, naming the open block', () => {
+  it('cut after ANY line and then ended, a reply offers exactly its whole blocks so far — or nothing, naming the open block', () => {
     const reply = [...A, ...B, ...C];
     const edits = [EDIT_A, EDIT_B, EDIT_C];
     for (let lines = 0; lines <= reply.length; lines += 1) {
-      const parsed = parseEditBlocks([...reply.slice(0, lines), M.end, ...reply.slice(lines)].join('\n'), T);
+      const parsed = parseEditBlocks([...reply.slice(0, lines), M.end].join('\n'), T);
       if (lines % 5 === 0) expect(parsed, `${lines} lines`).toEqual({ edits: edits.slice(0, lines / 5), incomplete: false });
       else expect(parsed, `${lines} lines`).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-block', line: lines - (lines % 5) + 1 } });
+    }
+  });
+
+  it('with its END line written EARLY — after any line but the last — a reply is refused: the END line is last (ruling 3)', () => {
+    const reply = [...A, ...B, ...C];
+    for (let lines = 0; lines < reply.length; lines += 1) {
+      const parsed = parseEditBlocks([...reply.slice(0, lines), M.end, ...reply.slice(lines)].join('\n'), T);
+      // Inside a block the open block is named; between blocks, the marker line that follows the END line.
+      const fault = lines % 5 === 0 ? { reason: 'marker-after-end', line: lines + 2 } : { reason: 'unclosed-block', line: lines - (lines % 5) + 1 };
+      expect(parsed, `${lines} lines`).toEqual({ edits: [], incomplete: true, fault });
     }
   });
 
@@ -555,33 +589,36 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     expect(variants).toBe(9 * 7);
   });
 
-  it('EVERY sequence of up to 7 lines of markers, an end line and text parses as the grammar says: whole blocks, or a fault and nothing', () => {
-    // The reference knows only the grammar — reply := (text | block)* END anything*, block :=
+  it('EVERY sequence of up to 7 lines of markers, an END line and text parses as the grammar says: whole blocks, or a fault and nothing', () => {
+    // The reference knows only the grammar — reply := (text | block)* [END text*], block :=
     // SEARCH text* DIVIDER text* REPLACE, every marker carrying the token — and nothing of the
     // parser: 97,656 replies, every way a marker line can be missing, extra or out of place.
+    // A reply with no marker line at all holds no blocks and nothing wrong; one with blocks
+    // needs its END line, and no marker line may follow that.
     const LINES = { S: search, D: divider, R: replace, E: M.end, t: 'x' } as const;
     type Kind = keyof typeof LINES;
     const KINDS: Kind[] = ['S', 'D', 'R', 'E', 't'];
-    /** How many blocks the sequence holds, or -1 when it is not whole blocks and then an end line. */
+    /** How many blocks the sequence holds, or -1 when the grammar refuses it. */
     function blocksIn(kinds: readonly Kind[]): number {
       const end = kinds.indexOf('E');
-      if (end === -1) return -1;
+      const body = end === -1 ? kinds : kinds.slice(0, end);
+      if (end !== -1 && kinds.slice(end + 1).some((kind) => kind !== 't')) return -1;
       let at = 0;
       let blocks = 0;
-      while (at < end) {
-        const kind = kinds[at];
+      while (at < body.length) {
+        const kind = body[at];
         at += 1;
         if (kind === 't') continue;
         if (kind !== 'S') return -1;
-        while (at < end && kinds[at] === 't') at += 1;
-        if (at >= end || kinds[at] !== 'D') return -1;
+        while (at < body.length && body[at] === 't') at += 1;
+        if (at >= body.length || body[at] !== 'D') return -1;
         at += 1;
-        while (at < end && kinds[at] === 't') at += 1;
-        if (at >= end || kinds[at] !== 'R') return -1;
+        while (at < body.length && body[at] === 't') at += 1;
+        if (at >= body.length || body[at] !== 'R') return -1;
         at += 1;
         blocks += 1;
       }
-      return blocks;
+      return end === -1 && blocks > 0 ? -1 : blocks;
     }
 
     let checked = 0;
@@ -604,34 +641,27 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     expect(checked).toBe(97_656);
   });
 
-  it('EVERY sequence of up to 6 lines of framed markers and UNFRAMED ones, then the end line: the unframed are text in a block, a refusal beside one', () => {
-    // u, d, r: the old grammar's SEARCH, divider and REPLACE lines — no token. Inside a block
-    // they are its text; a `=======` is text anywhere; a SEARCH or REPLACE stem in the prose
-    // around blocks refuses the reply (a block that lost its token is not skipped), and so
-    // does a block whose REPLACE part holds MORE of them than its SEARCH part (two blocks
-    // merged by lost tokens would add marker lines to the app). 55,987 replies.
+  it('EVERY sequence of up to 6 lines of framed markers and UNFRAMED ones, then the END line: the unframed are text — in a block and beside one', () => {
+    // u, d, r: the old grammar's SEARCH, divider and REPLACE lines — no token. They are text
+    // wherever they stand: a block's part holds them, and beside blocks they are prose
+    // (ruling 2: text without the token is prose, whatever it looks like). 55,987 replies.
     const LINES = { S: search, D: divider, R: replace, u: BARE.search, d: BARE.divider, r: BARE.replace } as const;
     type Kind = keyof typeof LINES;
     const KINDS: Kind[] = ['S', 'D', 'R', 'u', 'd', 'r'];
     const isText = (kind: Kind | undefined): boolean => kind === 'u' || kind === 'd' || kind === 'r';
-    /** The SEARCH and REPLACE stems among `kinds[from, to)`. */
-    const stems = (kinds: readonly Kind[], from: number, to: number): number => kinds.slice(from, to).filter((kind) => kind === 'u' || kind === 'r').length;
     function blocksIn(kinds: readonly Kind[]): number {
       let at = 0;
       let blocks = 0;
       while (at < kinds.length) {
         const kind = kinds[at];
         at += 1;
-        if (kind === 'd') continue;
+        if (isText(kind)) continue;
         if (kind !== 'S') return -1;
-        const searchFrom = at;
         while (isText(kinds[at])) at += 1;
         if (kinds[at] !== 'D') return -1;
-        const divider = at;
         at += 1;
         while (isText(kinds[at])) at += 1;
         if (kinds[at] !== 'R') return -1;
-        if (stems(kinds, divider + 1, at) > stems(kinds, searchFrom, divider)) return -1;
         at += 1;
         blocks += 1;
       }
@@ -657,27 +687,33 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
     expect(checked).toBe(55_987);
   });
 
-  it('a reply that holds a document cut short offers no edits either — the change the model was sending is not complete', () => {
+  it('an unframed document beside a block is prose, cut short or whole; a FRAMED one beside a block refuses the reply', () => {
     const reply = [...A, '', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
     expect(parseEditBlocks(reply, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'no-end-line', line: 9 } });
-    // With its end line the reply is whole, and the unfinished page is a quoted snippet: prose.
+    // With its END line the reply is whole, and the page under the block is text — unfinished or finished.
     expect(parseEditBlocks([reply, M.end].join('\n'), T)).toEqual({ edits: [EDIT_A], incomplete: false });
-    // A page that reached its </html> beside the block is a second change: refused.
-    expect(parseEditBlocks([reply, '</body></html>', M.end].join('\n'), T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'blocks-and-document', line: 7 } });
+    expect(parseEditBlocks([reply, '</body></html>', M.end].join('\n'), T)).toEqual({ edits: [EDIT_A], incomplete: false });
+    // One kind of unit per reply: blocks, or one document.
+    refused([...A, M.documentOpen, '<!doctype html>', '<html><body></body></html>', M.documentClose], 'blocks-and-document', 6);
+    refused([M.documentOpen, '<!doctype html>', '<html><body></body></html>', M.documentClose, ...A], 'blocks-and-document', 5);
   });
 
-  it('a document’s own `=======` line is its text; a marker line of this turn is structure there too', () => {
+  it('a page’s own `=======` line is its text; a marker line of this turn is structure there too', () => {
     const page = ['<!doctype html>', '<html><body>', '<pre>', BARE.divider, '</pre>', '</body>', '</html>'];
-    expect(parseEditBlocks([...page, M.end].join('\n'), T)).toEqual({ edits: [], incomplete: false });
-    // A SEARCH marker ends an unfinished document (a snippet quoted before the edit): the block
-    // is read, never the document around it.
-    expect(parseEditBlocks(['```html', ...page.slice(0, 2), '```', 'The change:', ...A, M.end].join('\n'), T)).toEqual({ edits: [EDIT_A], incomplete: false });
-    expect(parseEditBlocks([...page.slice(0, 3), ...A, ...page.slice(4), M.end].join('\n'), T)).toEqual({ edits: [EDIT_A], incomplete: false });
+    reads(page, []);
+    // A block beside a quoted snippet, and a block in the middle of an unframed page: the
+    // block is read, never the text around it.
+    reads(['```html', ...page.slice(0, 2), '```', 'The change:', ...A], [EDIT_A]);
+    reads([...page.slice(0, 3), ...A, ...page.slice(4)], [EDIT_A]);
     refused([...page.slice(0, 3), ...A.slice(1), ...page.slice(4)], 'stray-marker', 5);
-    refused([...page.slice(0, 3), `${search} index.html`, ...page.slice(4)], 'malformed-marker', 4);
+    refused([...page.slice(0, 3), `${BARE.search} index.html ${T}`, ...page.slice(4)], 'malformed-marker', 4);
     refused([...page.slice(0, 3), ...A.slice(0, 4), ...page.slice(4)], 'unclosed-block', 4);
-    // …while the old grammar's lines, with no token, are a document's text like any other.
+    // …while the old grammar's lines, with no token, are a page's text like any other.
     const shows = [...page.slice(0, 3), BARE.search, 'x', BARE.divider, 'y', BARE.replace, ...page.slice(4)];
-    expect(parseEditBlocks([...shows, M.end].join('\n'), T)).toEqual({ edits: [], incomplete: false });
+    reads(shows, []);
+    // In a DOCUMENT unit the same holds: the stems are the page's text, a marker line of this turn refuses.
+    reads([M.documentOpen, ...shows, M.documentClose], []);
+    refused([M.documentOpen, ...page.slice(0, 3), divider, ...page.slice(4), M.documentClose], 'stray-marker', 5);
+    refused([M.documentOpen, ...page.slice(0, 3), ...A, ...page.slice(4), M.documentClose], 'nested-marker', 5);
   });
 });

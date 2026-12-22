@@ -1,15 +1,22 @@
-// appHtml.ts — the webllm builder's app "envelope": with tools refused by the engine
-// (see webllmAdapter.ts), the builder asks the model to emit the app as one fenced
-// single-file HTML document and this module extracts it for the artifact sink. The
-// instruction (out) and the extractor (in) live together so they cannot drift apart.
+// appHtml.ts — the tool-free builder's app "envelope": with tools refused by the engine
+// (see webllmAdapter.ts), the builder asks the model to send the app's code in its reply and
+// this module extracts it for the artifact sink. The instruction (out) and the extractor (in)
+// live together so they cannot drift apart.
 //
-// Chosen over a constrained-JSON envelope on purpose: one fenced HTML block is the
-// easiest structure a 1–3B model reliably produces; JSON-escaping a whole HTML
-// document is precisely where small models break. Blast radius of this path vs the
-// tool path is documented in the task file (no KB consult round trip, no
-// schema_apply/app_doc_write in webllm mode).
+// Chosen over a constrained-JSON envelope on purpose: plain text between marker lines is the
+// easiest structure a 1–3B model reliably produces; JSON-escaping a whole HTML document is
+// precisely where small models break. Blast radius of this path vs the tool path is
+// documented in the task file (no KB consult round trip, no schema_apply/app_doc_write in
+// webllm mode).
+//
+// Two readers, chosen by whether the turn was given a frame token (edits.ts, the reply
+// grammar):
+// - WITH a token the reply is read by the frame alone (`readFramedReply`): a document unit,
+//   or edit blocks, closed by the END line. Nothing unframed is read.
+// - WITHOUT one the reader is the one this file had before the frame — a fenced or bare
+//   document, found by two patterns — with one rule added (`lastCompleteDocument`).
 
-import { applyEdits, describeEditFailure, describeReplyFault, frameMarkers, scanReply, type FrameToken } from '../edits.js';
+import { applyEdits, describeEditFailure, describeReplyFault, frameMarkers, readFramedReply, type FrameToken, type ReplyFault } from '../edits.js';
 
 /**
  * Appended to the builder system prompt on EVERY tool-free arm (after the base layers):
@@ -17,30 +24,30 @@ import { applyEdits, describeEditFailure, describeReplyFault, frameMarkers, scan
  * situation (no file tools), never the brain (Gate-5 review: "in-browser model" was
  * riding into a Claude artifact's prompt).
  *
- * TASK-20261221-proven-updates AC7: a change may come back as edit blocks instead of the
- * whole file — a small brain re-emitting a 30 KB app loses its tail to the output cap. The
- * block grammar is NOT taught here: its marker lines carry a per-turn token (row 15), and a
- * volatile token must never enter a cached system layer. This text only points at the frame;
- * `renderReplyFrame` writes the frame itself into the turn's own text. It names no tool
- * (ADR-0066). Its bytes count against `HOST_BUILDER_SYSTEM_MAX_BYTES` (measured by the host
- * kit's `brains.test.ts`; the ceiling is not raised for it).
+ * TASK-20261221-proven-updates AC7 (row 15): HOW a reply carries the code is the turn's
+ * "Reply frame" (`renderReplyFrame`), whose marker lines carry a per-turn token — and a
+ * volatile token must never enter a cached system layer. So this text teaches no grammar: it
+ * says what an app is, defers to the frame, and keeps the plain ```html fence only for a turn
+ * that gives no frame. It names no tool (ADR-0066). Its bytes count against
+ * `HOST_BUILDER_SYSTEM_MAX_BYTES` (measured by the host kit's `brains.test.ts`; the ceiling is
+ * not raised for it).
  */
 export const WEBLLM_BUILD_SUFFIX = `## Building Apps Without File Tools
 
-No file tools here. To build or change an app, reply with the COMPLETE single-file
-HTML document (<!doctype html> through </html>; styles in <style>, logic in <script>,
-a <title> naming the app) in ONE \`\`\`html fence; the host installs it. Keep any
-explanation brief and outside the fence.
+No file tools here. To build or change an app, send the COMPLETE single-file HTML
+document (<!doctype html> through </html>; styles in <style>, logic in <script>, a
+<title> naming the app); the host installs it. Keep any explanation brief.
 
-When a message gives you a "Reply frame", follow it to the letter: it says how to end
-the reply, and how to send a small change as edit blocks instead of the whole file.`;
+When a message gives you a "Reply frame", answer in that frame, to the letter: it says
+how to send the document or a small change. Only if no frame is given, send the
+document in ONE \`\`\`html fence, explanation outside it.`;
 
 /** What a turn's frame lets the model send: a whole document, edit blocks, or either. */
 export type ReplyFrameForm = 'document' | 'blocks' | 'either';
 
 /**
  * The reply grammar as ONE turn is taught it (AC7, row 15), for the caller to place in that
- * turn's own text — the per-turn block, beside the app's code — and never in a cached system
+ * turn's own text — the per-turn block, after the app's code — and never in a cached system
  * layer: the token is minted per turn (`mintFrameToken`) and read back by `extractAppChange`
  * with the same token.
  *
@@ -49,50 +56,54 @@ export type ReplyFrameForm = 'document' | 'blocks' | 'either';
  * parts of the code were shown and a whole document cannot be written from them. The reader
  * does not depend on it: a framed whole document is always accepted.
  *
- * The token stands on marker lines only, and the end line stands once — so the text itself
- * reads under `scanReply` as the one worked example it shows (pinned by test: the instruction
- * and the parser cannot drift). It names no tool (ADR-0066).
+ * One short example per form, each ending with the END line, and the token on marker lines
+ * only — so every example reads under `readFramedReply` as the unit it shows (pinned by test:
+ * the instruction and the reader cannot drift). It names no tool (ADR-0066).
  */
 export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): string {
   const markers = frameMarkers(token);
+  const blockExample = [markers.search, 'exact lines from the current code', markers.divider, 'their replacement', markers.replace, markers.end];
+  const documentExample = [markers.documentOpen, '<!doctype html>', '...', '</html>', markers.documentClose, markers.end];
+  const blockRule = 'Each SEARCH part must match exactly one place; blocks apply in order, all or none.';
+  const endRule = 'a reply without the END line counts as cut off, and nothing is installed. Write the token nowhere but on these marker lines.';
   if (accepts === 'document') {
     return [
       '## Reply frame',
       '',
-      'Send the complete HTML document in a fence opened by the first line below — exactly as written — and put the END line right after the closing fence. Anything you want to say goes before the fence:',
+      'Send the app as ONE complete HTML document between the two DOCUMENT lines, then the END line. Write the three marker lines exactly as below, each on a line of its own:',
       '',
-      markers.open,
-      '<!doctype html> … </html>',
-      '```',
-      markers.end,
+      ...documentExample,
       '',
-      'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on these two lines.',
+      `Between the DOCUMENT lines goes the document and nothing else: no \`\`\` fence, no words. Say anything else before them. The END line comes once, last: ${endRule}`,
     ].join('\n');
   }
-  const document =
-    accepts === 'either'
-      ? [
-          'Or send the complete document instead of blocks — never both. Open its fence with the next line, exactly as written; close it with ``` and put the END line right after:',
-          '',
-          markers.open,
-          '',
-        ]
-      : [];
+  if (accepts === 'blocks') {
+    return [
+      '## Reply frame',
+      '',
+      'To change the code you were shown, reply with edit blocks, then the END line. Every marker line ends with this turn’s token, exactly as below, on a line of its own; a line without it is read as plain text:',
+      '',
+      ...blockExample,
+      '',
+      `${blockRule} The END line comes once, after the last block: ${endRule}`,
+    ].join('\n');
+  }
   return [
     '## Reply frame',
     '',
-    'To change the code you were shown, reply with edit blocks. Every marker line ends with this turn’s token, exactly as below; a marker line without it is read as plain text:',
+    'Reply in ONE of two forms, never both. Every marker line ends with this turn’s token, exactly as below, on a line of its own; a line without it is read as plain text.',
     '',
-    markers.search,
-    'exact lines from the current code',
-    markers.divider,
-    'their replacement',
-    markers.replace,
-    markers.end,
+    'To change parts of the code you were shown: edit blocks, then the END line.',
     '',
-    'Each SEARCH part must match exactly one place; blocks apply in order, all or none. The END line comes after the last block.',
-    ...document,
-    'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on these marker lines.',
+    ...blockExample,
+    '',
+    blockRule,
+    '',
+    'Or the complete HTML document between the two DOCUMENT lines, and nothing else between them (no ``` fence), then the END line:',
+    '',
+    ...documentExample,
+    '',
+    `The END line comes once, last: ${endRule}`,
   ].join('\n');
 }
 
@@ -124,91 +135,215 @@ function titleOf(html: string): string {
   return 'your app';
 }
 
+// ── The reader without a token ──────────────────────────────────────────────────────────────
+//
+// What this file read before the frame, and still reads for a caller that gives none: the LAST
+// complete document among the reply's fenced blocks (a model that revises itself mid-reply
+// means the last one), else a bare unfenced document — small models forget fences. Two
+// patterns said it all:
+//
+//     a fence      /```(?:html)?\s*\n([\s\S]*?)```/g
+//     a document   /<!doctype html[\s\S]*?<\/html\s*>/gi
+//
+// The functions below answer exactly what those patterns answer, by walking the text once
+// instead of backtracking over it (an opening fence followed by a megabyte of line breaks took
+// the patterns minutes) — with ONE rule added (AC7): a document runs through the LAST
+// `</html>` of the text it was found in, so an app whose script carries the string "</html>"
+// is not cut in half.
+//
+// It reads no HTML and sees no cut: a whole draft before a revision that was cut short is
+// answered as the draft, and a bare page followed by prose that names `</html>` takes that
+// prose with it. That is why a turn that can be given a frame token is given one.
+
+const DOCTYPE = /<!doctype html/gi;
+const HTML_CLOSE = /<\/html\s*>/gi;
+const SPACE_RUN = /\s+/y;
+const FENCE = '```';
+const BACKTICK = 96;
+
 /**
- * The app document in a builder reply, if any: the LAST complete document the reply holds —
- * fenced, plain-fenced or bare (small models forget fences); a model that revises itself
- * mid-reply means the last one. `undefined` for prose and snippets, and for any reply that is
- * not a complete change (`scanReply`'s fault): one that ends inside a document — even after a
- * complete earlier draft, which is never installed in its place. A document is read as HTML
- * reads it (edits.ts, the reply grammar).
+ * The last complete document in `region` — the last match of the document pattern — from its
+ * doctype through the LAST `</html>` of the region.
+ */
+function lastCompleteDocument(region: string): string | undefined {
+  let start = -1;
+  let end = 0;
+  for (;;) {
+    DOCTYPE.lastIndex = end;
+    const doctype = DOCTYPE.exec(region);
+    if (doctype === null) break;
+    HTML_CLOSE.lastIndex = doctype.index + doctype[0].length;
+    const close = HTML_CLOSE.exec(region);
+    // No `</html>` after this doctype: none after a later one either.
+    if (close === null) break;
+    start = doctype.index;
+    end = close.index + close[0].length;
+  }
+  if (start === -1) return undefined;
+  HTML_CLOSE.lastIndex = end;
+  for (let close = HTML_CLOSE.exec(region); close !== null; close = HTML_CLOSE.exec(region)) end = close.index + close[0].length;
+  return region.slice(start, end);
+}
+
+/**
+ * What each fence of `text` holds, as the fence pattern reads it: ``` (and `html`, if it
+ * follows), white space through a line break, then everything up to the next ```.
+ */
+function fenceContents(text: string): string[] {
+  const contents: string[] = [];
+  let at = text.indexOf(FENCE);
+  while (at !== -1) {
+    const label = at + FENCE.length;
+    // (In a longer run of backticks only the last three can open a fence: the others are followed by one.)
+    if (text.charCodeAt(label) === BACKTICK) {
+      let runEnd = label + 1;
+      while (text.charCodeAt(runEnd) === BACKTICK) runEnd += 1;
+      at = runEnd - FENCE.length;
+      continue;
+    }
+    const space = text.startsWith('html', label) ? label + 4 : label;
+    // The white space after the opener must hold a line break; the content starts after its
+    // last one. (A printable ASCII character there is no white space: skip the pattern.)
+    const next = text.charCodeAt(space);
+    SPACE_RUN.lastIndex = space;
+    let lineBreak = (next <= 32 || next >= 128) && SPACE_RUN.test(text) ? SPACE_RUN.lastIndex - 1 : -1;
+    while (lineBreak >= space && text[lineBreak] !== '\n') lineBreak -= 1;
+    if (lineBreak < space) {
+      at = text.indexOf(FENCE, at + 1);
+      continue;
+    }
+    const close = text.indexOf(FENCE, lineBreak + 1);
+    // An opener with nothing to close it: no later one has, either.
+    if (close === -1) break;
+    contents.push(text.slice(lineBreak + 1, close));
+    at = text.indexOf(FENCE, close + FENCE.length);
+  }
+  return contents;
+}
+
+/** The document a reply read WITHOUT a token holds: the last fence's that has one, else a bare one. */
+function plainDocument(text: string): string | undefined {
+  let last: string | undefined;
+  for (const content of fenceContents(text)) last = lastCompleteDocument(content) ?? last;
+  return last ?? lastCompleteDocument(text);
+}
+
+/** Whether `text` holds a doctype with a `</html>` somewhere after it: what the reader above would find a document in. */
+function holdsDocument(text: string): boolean {
+  DOCTYPE.lastIndex = 0;
+  const doctype = DOCTYPE.exec(text);
+  if (doctype === null) return false;
+  HTML_CLOSE.lastIndex = doctype.index + doctype[0].length;
+  return HTML_CLOSE.test(text);
+}
+
+/**
+ * The app document in a builder reply, if any.
  *
- * With the turn's `token` the reply is read as FRAMED: no document without its end line, and
- * none when the reply also holds edit blocks; a document in the frame's own fence
- * (```html <token>) is taken exactly as it stands, unread. Without one — today's caller, a
- * brain that was given no frame — only a whole document is read, as before the frame.
+ * With the turn's `token` the reply is read as FRAMED: the document is the one unit between
+ * the turn's two DOCUMENT lines, taken exactly as it stands, in a reply closed by its END
+ * line — `undefined` for a reply that sends edit blocks, is refused, or does not use the
+ * frame.
+ *
+ * Without one — today's caller in builder.ts, a brain that was given no frame — it is the
+ * LAST complete document the reply holds, fenced or bare, as before the frame.
  */
 export function extractAppHtml(text: string, token?: FrameToken): ExtractedAppHtml | undefined {
-  const { documents } = scanReply(text, token);
-  const html = documents[documents.length - 1];
+  let html: string | undefined;
+  if (token === undefined) {
+    html = plainDocument(text);
+  } else {
+    const read = readFramedReply(text, token);
+    if (read.kind === 'document') html = read.html;
+  }
   return html === undefined ? undefined : { html, title: titleOf(html) };
 }
 
 /**
  * What a tool-free reply changes (AC7), for the tool-free arm to hand to the sink. `token` is
- * the frame token the turn was given (`mintFrameToken`, taught by `renderReplyFrame`):
+ * the frame token the turn was given (`mintFrameToken`, taught by `renderReplyFrame`); with it
+ * the reply is read by the frame alone:
  *
- * - `document` — a complete document (still accepted for every change). In the frame's own
- *   fence — the form `renderReplyFrame` teaches — it is exact: nothing inside is interpreted.
- *   Sent the old way (a plain fence, bare) it is found by reading the text as HTML, with that
- *   reader's known limits (edits.ts, `scanLines`);
+ * - `document` — the one complete document between the turn's DOCUMENT lines (still accepted
+ *   for every change), byte for byte: nothing inside the unit is interpreted;
  * - `edits` — the current code with the reply's edit blocks applied (the same engine, ladder
- *   and atomicity as the `artifact_edit` tool). Only a FRAMED reply has edit blocks: without
- *   a token none is read;
+ *   and atomicity as the `artifact_edit` tool);
  * - `miss` — NAMED, and nothing is applied:
- *   - `none`: no change found — prose, a snippet, a mention of `<!doctype html>`;
- *   - `cut-off`: the reply is NOT A COMPLETE CHANGE. Framed: it has no end line (whatever
- *     else it parses as — whole blocks, a whole draft), an edit block is damaged (a marker
- *     line missing, repeated, out of order, garbled or without its token), the end line came
- *     inside a block or a document, it holds edit blocks AND a whole document, or its own
- *     fence does not hold one complete document closed right before the end line. Unframed: it
- *     ended inside a document or on the opening of one, even after a complete earlier draft.
- *     Either way: a document starts inside one that never reached its `</html>` and was not
- *     plainly abandoned (a page that shows an unescaped sample document) — never a merge.
- *     `message` says which and on what line. The name is the reply's state, not its cause:
- *     whether the output limit cut it is the turn's stop reason, which this reader does not see;
+ *   - `none`: no change found — the reply holds no unit of its turn and no code that looks
+ *     like one: prose, a snippet, a mention of `<!doctype html>`. With its END line or without;
+ *   - `unframed`: the reply DID NOT USE THIS TURN'S FRAME — it holds no unit of its turn, but
+ *     visibly holds a whole document, or lines that begin like edit-block or DOCUMENT markers,
+ *     without the token. None of it is read; `message` re-teaches the six marker lines so the
+ *     repair call can re-ask in the frame;
+ *   - `cut-off`: the reply is NOT A COMPLETE CHANGE — it used the frame and the frame refuses
+ *     it: no END line (whatever else it holds — whole blocks, a whole document), a unit
+ *     damaged (a marker line missing, repeated, out of place or misspelled; the END line
+ *     inside a unit), a document unit that is not one complete document, two documents, a
+ *     document AND blocks, a marker line after the END line. `fault` names which and on what
+ *     line; `message` says it in words. The name is the reply's state, not its cause: whether
+ *     the output limit cut it is the turn's stop reason, which this reader does not see;
  *   - `edits-failed`: a block did not apply — the message quotes the nearest lines;
  *   - `unchanged`: the result is byte-identical to the current code;
  *   - `no-current`: edit blocks with no code to apply them to.
  *
  *   `message` is for the model's repair turn and names no tool.
  *
- * ONE RULE for blocks and a document in one framed reply: it is refused (`cut-off`), never
- * read as one of the two. Block bodies are text: a block whose SEARCH part holds
- * `<!doctype html` is not a document.
- *
  * Read with a token, a cut is always seen: every prefix of a framed reply that stops short of
- * its end line is `cut-off`. Read WITHOUT one, a cut between two documents — after a whole
- * draft — is a finished reply as far as its text goes, and is answered as one; only the turn's
- * stop reason tells. That is the case the frame closes.
+ * its END line is a miss. Text without the token is prose whatever it looks like, so prose
+ * beside a unit — an unframed page, a block of another grammar — never changes what the unit
+ * means, and is never a reason to refuse it.
+ *
+ * WITHOUT a token only a whole document is accepted, found as `extractAppHtml` finds it:
+ * `document`, `unchanged` or `none` — never edits, and never `cut-off`: that reader sees no
+ * cut, so its caller must not install its document unless the model's stop was natural.
  */
 export type AppChange =
   | { kind: 'document'; html: string; title: string }
   | { kind: 'edits'; html: string; title: string; count: number }
-  | { kind: 'miss'; reason: AppChangeMiss; message: string };
+  | { kind: 'miss'; reason: AppChangeMiss; message: string; fault?: ReplyFault };
 
-export type AppChangeMiss = 'none' | 'cut-off' | 'edits-failed' | 'unchanged' | 'no-current';
+export type AppChangeMiss = 'none' | 'unframed' | 'cut-off' | 'edits-failed' | 'unchanged' | 'no-current';
 
-const MISS_MESSAGES: Record<Exclude<AppChangeMiss, 'edits-failed'>, string> = {
+const MISS_MESSAGES = {
   none: 'The reply held no complete HTML document and no edit blocks, so the app was not changed.',
-  'cut-off': 'The reply ended inside an ```html code block that holds no complete HTML document, so the app was not changed.',
   unchanged: 'The reply’s code is identical to the current version, so the app was not changed.',
   'no-current': 'Edit blocks need the app’s current code and this app has none yet — send the complete HTML document.',
-};
+} as const;
 
-const miss = (reason: Exclude<AppChangeMiss, 'edits-failed'>): AppChange => ({ kind: 'miss', reason, message: MISS_MESSAGES[reason] });
+const miss = (reason: keyof typeof MISS_MESSAGES): AppChange => ({ kind: 'miss', reason, message: MISS_MESSAGES[reason] });
+
+function unframedMiss(token: FrameToken): AppChange {
+  const markers = frameMarkers(token);
+  const message =
+    `The reply did not use this turn’s frame, so none of its code was read. ` +
+    `Send a whole document between the lines ${markers.documentOpen} and ${markers.documentClose}, ` +
+    `or each edit as ${markers.search}, the lines to find, ${markers.divider}, their replacement, ${markers.replace} — ` +
+    `and end the reply with the line ${markers.end}. Nothing was changed.`;
+  return { kind: 'miss', reason: 'unframed', message };
+}
+
+const documentChange = (html: string, currentHtml: string | undefined): AppChange =>
+  html === currentHtml ? miss('unchanged') : { kind: 'document', html, title: titleOf(html) };
 
 export function extractAppChange(reply: string, currentHtml: string | undefined, token?: FrameToken): AppChange {
-  const scan = scanReply(reply, token);
-  if (scan.fault !== undefined) return { kind: 'miss', reason: 'cut-off', message: describeReplyFault(scan.fault, token) };
-  if (scan.edits.length > 0) {
-    if (currentHtml === undefined) return miss('no-current');
-    const applied = applyEdits(currentHtml, scan.edits);
-    if (!applied.ok) return { kind: 'miss', reason: 'edits-failed', message: describeEditFailure(applied, scan.edits, 'blocks') };
-    if (applied.html === currentHtml) return miss('unchanged');
-    return { kind: 'edits', html: applied.html, title: titleOf(applied.html), count: scan.edits.length };
+  if (token === undefined) {
+    const html = plainDocument(reply);
+    return html === undefined ? miss('none') : documentChange(html, currentHtml);
   }
-  const html = scan.documents[scan.documents.length - 1];
-  if (html !== undefined) return html === currentHtml ? miss('unchanged') : { kind: 'document', html, title: titleOf(html) };
-  // No change at all. An unframed reply that ends in an ```html fence was going to hold one.
-  return token === undefined && scan.openFence === 'html' ? miss('cut-off') : miss('none');
+  const read = readFramedReply(reply, token);
+  switch (read.kind) {
+    case 'refused':
+      return { kind: 'miss', reason: 'cut-off', message: describeReplyFault(read.fault, token), fault: read.fault };
+    case 'nothing':
+      return read.unframedMarkers || holdsDocument(reply) ? unframedMiss(token) : miss('none');
+    case 'document':
+      return documentChange(read.html, currentHtml);
+    case 'edits': {
+      if (currentHtml === undefined) return miss('no-current');
+      const applied = applyEdits(currentHtml, read.edits);
+      if (!applied.ok) return { kind: 'miss', reason: 'edits-failed', message: describeEditFailure(applied, read.edits, 'blocks') };
+      if (applied.html === currentHtml) return miss('unchanged');
+      return { kind: 'edits', html: applied.html, title: titleOf(applied.html), count: read.edits.length };
+    }
+  }
 }

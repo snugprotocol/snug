@@ -84,14 +84,23 @@ describe('mintFrameToken', () => {
 });
 
 describe('frameMarkers', () => {
-  it('writes the five marker lines of a turn: each a stem, one space, the token', () => {
+  it('writes the six marker lines of a turn: each a stem, one space, the token', () => {
     const token = mintFrameToken('', seeded(3));
     expect(frameMarkers(token)).toEqual({
+      documentOpen: `<<<<<<< DOCUMENT ${token}`,
+      documentClose: `>>>>>>> DOCUMENT ${token}`,
       search: `<<<<<<< SEARCH ${token}`,
       divider: `======= ${token}`,
       replace: `>>>>>>> REPLACE ${token}`,
-      open: `\`\`\`html ${token}`,
       end: `END ${token}`,
     });
+  });
+
+  it('every marker line ENDS with the token, and none is a fence: a page’s own ``` lines can never be one', () => {
+    const token = mintFrameToken('', seeded(4));
+    for (const line of Object.values(frameMarkers(token))) {
+      expect(line.endsWith(` ${token}`), line).toBe(true);
+      expect(line, line).not.toContain('`');
+    }
   });
 });
