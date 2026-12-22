@@ -160,7 +160,7 @@ describe('app_read — raw text under one header line (AC14)', () => {
     const { read } = tools(BABEL_APP);
     const style = parts(await read({ name: 'style-1' }));
     expect(style.header).toMatch(/^\[app code · style-1 · lines \d+–\d+ of \d+\]$/);
-    expect(style.body).toContain('.row { color: red; }');
+    expect(style.body).toContain('.entry { color: red; }');
     expect(parts(await read({ name: 'useledger' })).header).toContain('useLedger');
   });
 

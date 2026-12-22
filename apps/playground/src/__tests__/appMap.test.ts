@@ -75,7 +75,7 @@ describe('the section scan — a Babel JSX app (AC16)', () => {
     const style = map.sections[3] as AppMapRange;
     expect(style.startLine).toBe(lineOfText(BABEL_APP, '<style>'));
     expect(style.endLine).toBe(lineOfText(BABEL_APP, '</style>'));
-    expect(textOf(BABEL_APP, style)).toContain('.row { color: red; }');
+    expect(textOf(BABEL_APP, style)).toContain('.entry { color: red; }');
     const babel = map.sections[5] as AppMapRange;
     expect(babel.startLine).toBe(lineOfText(BABEL_APP, '<script type="text/babel">'));
     expect(babel.endLine).toBe(lineOfText(BABEL_APP, '  </script>\n</body>'));
