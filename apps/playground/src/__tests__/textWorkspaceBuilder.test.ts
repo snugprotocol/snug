@@ -533,7 +533,8 @@ describe('a parroted example is not a request (as a parroted frame is never inst
     const { requests, db, appId, result } = await run([parrotAndFrame, asks('read step3'), edits([[NEED, PUT]]), { text: 'never' }]);
     expect(requests).toHaveLength(3);
     // The second call is the act’s one extra call for a frame that could not be read — not an answered round.
-    expect(lastUserText(requests[1]!)).toContain(`END ${tokenOf(requests[1]!)}`);
+    expect(lastUserText(requests[1]!)).toContain('The END line on line'); // told what was wrong with its frame…
+    expect(lastUserText(requests[1]!)).toContain(tokenOf(requests[1]!)); // …in this call’s token
     expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
     expect(requests[1]!.system).not.toContain('<code_read>');
     // A real request, made next, is the FIRST round.
@@ -631,7 +632,7 @@ describe('code that holds one of the prompt store’s block tags is shown defang
   // quote alone shows the model the very spelling it had copied, so it would copy it again. The
   // host's own sentence says what `‹` is and what the SEARCH part should do about it.
   const HOW_TO_EDIT_IT =
-    'In the code you are shown, ‹ stands in for < wherever the app’s own code holds a tag with the name of one of the blocks these messages use, so a SEARCH part that copies such a tag cannot match the file: leave that tag out of the SEARCH part, and match the line by the rest of its text or by the lines beside it.';
+    'Where the code you are shown has ‹ before the name of one of the blocks these messages use, the ‹ stands in for a < in the file, so a SEARCH part that copies that tag cannot match: leave the tag out of the SEARCH part, and match the line by the rest of its text or by the lines beside it.';
   const TAGGED = "const closing = '</code_read>'; // the tag itself";
   const SHOWN = "const closing = '‹/code_read>'; // the tag itself";
   const tagged = (): string => appOf(60_000, `function showTag() {\n  ${TAGGED}\n  return closing;\n}\n`);
@@ -695,6 +696,26 @@ describe('code that holds one of the prompt store’s block tags is shown defang
     expect(second.requests).toHaveLength(3);
     expect(lastUserText(second.requests[2]!)).toContain('Edit block 1 did not match');
     expect(lastUserText(second.requests[2]!)).not.toContain('stands in for');
+  });
+
+  it('…nor does a SEARCH part that spells the tag with its real <, missing on a line the quote does not reach: the model copied no ‹, and is shown none', async () => {
+    // Ten lines, the tag — written with the file's own `<` — on the last, and the first line
+    // wrong: the miss quotes the eight lines of the file nearest to it, which stop before the tag.
+    const html = appOf(60_000, `function showTag() {\n${Array.from({ length: 9 }, (_, i) => `  const before${i} = ${i};`).join('\n')}\n  ${TAGGED}\n  return closing;\n}\n`);
+    const realTag: MockScriptEntry = (request) => {
+      const lines = codeRead(request).split('\n');
+      const at = lines.findIndex((text) => text.includes('const closing'));
+      const copied = lines.slice(at - 9, at + 1).join('\n').split('‹').join('<').replace('const before0 = 0;', 'const before0 = 100;');
+      expect(copied).toContain(TAGGED);
+      return { text: editText(request, [[copied, '  // gone']]) };
+    };
+    const { requests } = await run([asks('read showTag'), realTag, { text: 'I will leave it.' }], { html });
+    expect(requests).toHaveLength(3);
+    const told = lastUserText(requests[2]!);
+    expect(told).toContain('Edit block 1 did not match');
+    expect(told).toContain('The nearest lines in the file (from line');
+    expect(told).not.toContain('‹');
+    expect(told).not.toContain('stands in for');
   });
 });
 

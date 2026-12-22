@@ -17,7 +17,7 @@ import { APP_HTML_TOO_LARGE_CODE, renderAppContextBlock, renderAppWorkspaceBlock
 import { buildAppMap, renderAppMap } from './appMap.js';
 import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
 import { BUDGET_TABLE, appViewFor, calibrateCharsPerToken, contextBudgetFor, fitHistory, messagesChars, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
-import { describeReplyFault, mintFrameToken, parseEditBlocks, readFramedReply, type FrameToken } from './edits.js';
+import { describeReplyFault, mintFrameToken, parseEditBlocks, readFramedReply, type EditOp, type FrameToken } from './edits.js';
 import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
 import { HARNESS_LIMITS, LANE_SEGMENT_ROUND_TRIPS, createActAllowance, createActLedger, failingWindow, loweredTokens, renderHandoffNote, runBuilderTurn, type ActAllowance, type Handoff, type TurnSegment } from './turnHarness.js';
@@ -36,7 +36,7 @@ import {
   type UnchangedReason,
 } from './turnOutcome.js';
 import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
-import { TEXT_WORKSPACE, answerReadRequests, parseReadRequests, roundsLeftFor, textWorkspaceRungs, type ReadRequests } from './workspaceText.js';
+import { TEXT_WORKSPACE, answerReadRequests, isPromptExample, parseReadRequests, roundsLeftFor, textWorkspaceRungs, type ReadRequests } from './workspaceText.js';
 import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt, type HandoffCause } from './workspaceTools.js';
 
 export { CHECKING_UPDATE_ACTIVITY, type BuildOutcome, type BuildStopReason } from './turnOutcome.js';
@@ -372,6 +372,40 @@ export const ACT_ALLOWANCE_SPENT_CODE = 'ACT_ALLOWANCE_SPENT';
 const NO_ROUNDS_LEFT = 'Your reply asked to see more of the app, and this turn has no rounds of requests left: nothing more can be shown. Make the change now with what you were shown, in this turn’s reply frame — or say plainly why it cannot be made.';
 /** …and what the turn says when it ends there. */
 const STILL_ASKING = 'the model was still asking to see parts of the app when this request had used the model calls it may make';
+
+/**
+ * THE MISS SAYS HOW TO EDIT A DEFANGED LINE (slice 12 fix 1, ruling 5). App code that holds one of
+ * the prompt store's block tags is shown with that tag defanged (`‹` for `<`) wherever it rides in
+ * a named block: in a window the model asked for, and in the nearest lines an edit's miss quotes,
+ * which ride in the follow-up's own block. So a model that copied the shown spelling into its
+ * SEARCH part is quoted the very spelling it copied, and would copy it again. The host says what
+ * the mark is and what to do about it — in its own words, in code, like the words of a refused
+ * frame (`describeReplyFault`): the edit engine and the prompt store are not touched. The sentence
+ * rides in the same block as the miss, so it holds no tag of its own; and it is true of a call that
+ * showed the code whole as well — there the miss's quote is the one place a tag is shown defanged.
+ */
+const DEFANGED_TAG_HINT =
+  'Where the code you are shown has ‹ before the name of one of the blocks these messages use, the ‹ stands in for a < in the file, so a SEARCH part that copies that tag cannot match: leave the tag out of the SEARCH part, and match the line by the rest of its text or by the lines beside it.';
+
+/**
+ * Whether a prompt's data block shows `text` CHANGED: it holds a `<` that would open or close one
+ * of the store's blocks, which every slot shows as `‹`. Asked of the filler itself — the list of
+ * tags is its alone — by filling a block with the text and looking at what comes out.
+ */
+function shownDefanged(text: string): boolean {
+  if (text.trim() === '') return false;
+  const SLOT = '\u0000'; // a character no template and no slot value holds
+  const asGiven = fillWorkspacePrompt('builder-follow-up', { lastError: SLOT }).split(SLOT).join(text);
+  return fillWorkspacePrompt('builder-follow-up', { lastError: text }) !== asGiven;
+}
+
+/**
+ * An edit missed where a store tag is shown defanged: the nearest lines its miss quotes hold such
+ * a tag (the quote is what the model would copy next), or a SEARCH part copied the shown spelling
+ * — a `‹` that is a store tag's, not one the app's own text happens to hold.
+ */
+const missedOnDefangedTag = (miss: string, edits: readonly EditOp[]): boolean =>
+  shownDefanged(miss) || edits.some((edit) => edit.oldString.includes('‹') && shownDefanged(edit.oldString.split('‹').join('<')));
 
 /** A map one character long: what the workspace block weighs WITHOUT its map is its length less this. */
 const MAP_SLOT = '·';
@@ -808,13 +842,26 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         const { token, form } = called;
         const natural = called.stop === 'end';
         reading.askedPast = false;
+        const change = extractAppChange(called.result.text, tracked?.html(), token, form);
+        // THE REPLY SENT A CHANGE — this brain's file call (slice 6, ruling 1) — unless it holds
+        // nothing of one: a plain answer, a question, read requests alone. Counted HERE, as the
+        // reply is received and before anything decides what becomes of the change: whether it can
+        // be read, whether it lands — and whether read requests beside it are answered in its
+        // place (slice 12 fix 1, ruling 1). A change dropped for the requests beside it is an
+        // attempt like any other; uncounted, the next reply's "done" stood with no notice.
+        const sentChange = !(change.kind === 'miss' && change.reason === 'none');
+        if (sentChange) act.fileCalls += 1;
         // A TEXT-WORKSPACE REPLY IS A READ REQUEST OR A CHANGE, NEVER BOTH (AC20). The read block is
         // looked for first — nothing outside a framed unit is otherwise read — and it yields only to
         // a frame that reads as a complete, counted change: a frame that is damaged, cut or
         // miscounted applies nothing, and the requests beside it are answered instead. A reply a
         // limit cut is not answered at all: it ends the turn, as every cut tool-free reply does.
         if (called.mapped && natural && tracked !== undefined) {
-          const asked = parseReadRequests(called.result.text);
+          const block = parseReadRequests(called.result.text);
+          // A PARROTED EXAMPLE IS NOT A REQUEST (slice 12 fix 1, ruling 3): a block whose requests
+          // are the prompt's own example is prose — it is not answered and spends no round — and
+          // the reply is read below like any reply without a read block.
+          const asked = block !== undefined && !isPromptExample(block) ? block : undefined;
           if (asked !== undefined && readFramedReply(called.result.text, token, form).kind !== 'edits') {
             // (`roundsLeftFor` is what this call's block stated: a round is answered only if it said one was left.)
             if (roundsLeftFor(allowance.spent.segments, reading.roundsUsed) > 0) return { reason: 'no-change', asked };
@@ -822,16 +869,19 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
             return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words: () => NO_ROUNDS_LEFT, form } };
           }
         }
-        const change = extractAppChange(called.result.text, tracked?.html(), token, form);
-        if (change.kind === 'miss' && change.reason === 'none') return undefined; // a plain answer: no change was sent
-        // The reply SENT a change — this brain's file call (ruling 1), whether or not it can be read or lands.
-        act.fileCalls += 1;
+        if (!sentChange) return undefined; // a plain answer: no change was sent
         if (change.kind === 'miss') {
           if (change.reason === 'unchanged') return { reason: 'no-change' };
           // What the text shows of a cut is also what a model does on its own: the stop reason decides the name.
-          // (An edit that did not apply is told with the nearest lines of the real file — `describeEditFailure`.)
+          // (An edit that did not apply is told with the nearest lines of the real file — `describeEditFailure` —
+          // and, where a store tag is shown defanged on them or was copied so, with how to edit such a line.)
           const miss = change;
-          const words = (fresh: FrameToken): string => (miss.fault !== undefined ? describeReplyFault(miss.fault, fresh, form) : miss.message.split(token).join(fresh));
+          const blocks = parseEditBlocks(called.result.text, token, form).edits;
+          const words = (fresh: FrameToken): string => {
+            if (miss.fault !== undefined) return describeReplyFault(miss.fault, fresh, form);
+            const told = miss.message.split(token).join(fresh);
+            return missedOnDefangedTag(told, blocks) ? `${told} ${DEFANGED_TAG_HINT}` : told;
+          };
           return natural ? { reason: 'incomplete-reply', retry: { words, form } } : { reason: 'cut-off' };
         }
         if (!natural) return { reason: 'cut-off' };

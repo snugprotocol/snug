@@ -134,11 +134,20 @@ describe('isPromptExample — the prompt’s own example block, sent back, is no
   });
 
   it('a block that differs from it in any ONE line is a request: each line changed in turn, one fewer, one more, another order', () => {
-    const OTHER = ['read Header', 'read 120-181', 'search Save change'];
+    // Per line: another request of the same form (for the range, each end in turn), and a request of each other form.
+    const OTHER = [
+      ['read Header', 'read 1-2', 'search App'],
+      ['read 120-181', 'read 121-180', 'read lines', 'search 120-180'],
+      ['search Save change', 'read Save changes', 'read 3-4'],
+    ];
     asked.forEach((_line, index) => {
-      const near = asked.map((line, at) => (at === index ? OTHER[index]! : line));
-      expect(isPromptExample(parsed(block(...near))), near.join(' | ')).toBe(false);
+      for (const other of OTHER[index]!) {
+        const near = asked.map((line, at) => (at === index ? other : line));
+        expect(isPromptExample(parsed(block(...near))), near.join(' | ')).toBe(false);
+      }
     });
+    // A line that is no request at all — refused by the parser — in the place of one of them.
+    expect(isPromptExample(parsed(block(asked[0]!, 'open the file', asked[2]!)))).toBe(false);
     expect(isPromptExample(parsed(block(...asked.slice(0, 2))))).toBe(false);
     expect(isPromptExample(parsed(block(...asked.slice(1))))).toBe(false);
     expect(isPromptExample(parsed(block(...asked, 'read Header')))).toBe(false); // a fourth line is not read — and is not the example's

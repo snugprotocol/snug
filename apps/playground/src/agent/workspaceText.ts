@@ -10,6 +10,7 @@
 // builder applies to the full draft. This module is the pure half of that:
 //
 //   parseReadRequests     the reply's read block → at most three requests, strictly
+//   isPromptExample       whether those requests are the prompt's own example, sent back
 //   answerReadRequests    each request → the read tool's own text, inside the room it is given
 //   renderTextWorkspaceBlock / textWorkspaceRungs
 //                         the block, and the rungs the seat's ladder gains below "whole"
@@ -129,6 +130,45 @@ export function parseReadRequests(reply: string): ReadRequests | undefined {
   }
   if (asked.length === 0) return undefined;
   return { lines: asked.slice(0, READ_REQUESTS_MAX).map(requestOf), dropped: Math.max(0, asked.length - READ_REQUESTS_MAX) };
+}
+
+/** Two lines of a read block ask for the same thing. (A refused line asks for nothing: it is never the same request as another.) */
+function sameRequest(a: ReadRequestLine, b: ReadRequestLine): boolean {
+  switch (a.kind) {
+    case 'read':
+      return b.kind === 'read' && b.name === a.name;
+    case 'lines':
+      return b.kind === 'lines' && b.startLine === a.startLine && b.endLine === a.endLine;
+    case 'search':
+      return b.kind === 'search' && b.text === a.text;
+    case 'refused':
+      return false;
+  }
+}
+
+/**
+ * A PARROTED EXAMPLE IS NOT A REQUEST (slice 12 fix 1, ruling 3). The prompt that teaches the
+ * grammar shows ONE example block, and a small model sends it back as readily as a request of its
+ * own. Whether a parsed block is that example is asked here, of the REQUESTS: they are compared
+ * with what this module's own parser reads in the rendered prompt — so the example and this check
+ * cannot drift — and never by their bytes: the same three in a spelling the parser forgives are
+ * the same three. A block that differs in any line — another name, a request fewer, a fourth
+ * line — is a request like any other.
+ *
+ * `parseReadRequests` does not ask: to the GRAMMAR the example is three well-formed requests, and
+ * its test reads it from the prompt. The BUILDER asks, of the block it is about to answer: a reply
+ * whose block is the example is read as prose — nothing is answered, no round is spent — as a
+ * parroted frame is never installed.
+ */
+export function isPromptExample(requests: ReadRequests): boolean {
+  // With nothing in its slots the prompt holds one block labelled for reads: its example.
+  const example = parseReadRequests(fillWorkspacePrompt('app-workspace-text', { appMap: '', reads: '', roundsLeft: 0 }));
+  return (
+    example !== undefined &&
+    requests.dropped === example.dropped &&
+    requests.lines.length === example.lines.length &&
+    requests.lines.every((line, index) => sameRequest(line, example.lines[index]!))
+  );
 }
 
 // ── Answering ────────────────────────────────────────────────────────────────────────────────
