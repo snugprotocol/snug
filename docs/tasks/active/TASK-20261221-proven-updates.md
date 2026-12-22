@@ -1,6 +1,6 @@
 # TASK-20261221-proven-updates: a change asked for in an app's chat always lands in the running app — or says exactly why not
 
-- **Status**: in-progress — rows 1–6, 9, 10, 11, 14, 15 done (14 awaits its rerun and verification); 13 in progress on its sub-branch; next: 12, 7, 8; Q5.1 open (the kit page is 2,859,694 B after slice 14)
+- **Status**: in-progress — rows 1–6, 9, 10, 11, 14, 15 done (14 awaits its rerun and verification); 13 in its fix on its sub-branch; next: 12, then 16, 7, 8; Q5.1 answered by the owner — raise only (row 16); the kit page is 2,859,694 B after slice 14
 - **Owner**: Jeetu (conductor session: Fable 5.2)
 - **Risk tier**: high (`packages/runner` is touched — a second sandboxed frame and a host-injected boot reporter; C2 negative tests required)
 - **Branch**: `feat/TASK-20261221-proven-updates` (worktree `/Users/jeetu/SnugProtocol/snug-proven-updates`, off `origin/main` @ `d02e433`)
@@ -1537,7 +1537,7 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
 - **Tests**: `pnpm --filter host build && pnpm --filter host test` · tree 448deb4 · exit 0
 - **Tests**: `pnpm --filter desktop test` · tree 448deb4 · exit 0
 - **Tests**: `pnpm run check-sandbox-guard` · tree 448deb4 · exit 0
-- **Tests**: `node scripts/check-host-kit.mjs` · tree 448deb4 · exit 1 — size alone, its only line: 2,859,694 B (+16,030 on 2,843,664). Q5.1.
+- **Tests**: `node scripts/check-host-kit.mjs` · tree 448deb4 · exit 1 — size alone, its only line: 2,859,694 B (+16,030 on 2,843,664). Q5.1 / row 16.
 - **Deviations**: (1) `artifactSink.ts`: `AppDraft.baseVersion`. (2) Five files outside the paths; `llmInspector.ts` untouched. (3) A tool-free turn stays one segment. (4) A cut PLAIN reply ends the turn. (5) An output-cap refusal re-sends the same request. (6) An unnamed overflow lowers the window to the refused request's size. (7) The failing window is a range. (8) The harness was drafted before its tests ran. (9) A fork wrote the hook part. In full below.
 
 **Slice 14 — detail** (outside the word limit)
