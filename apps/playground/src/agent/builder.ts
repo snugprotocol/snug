@@ -11,7 +11,7 @@ import { ERROR_CODES } from '@snugprotocol/protocol';
 import { getPlatform } from '../platform/platform.js';
 import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
 import { endpointsNeedConfirm, getByokKey, type ByokProvider } from '../state/mode.js';
-import { chatgptEffortFor } from '../state/chatgptPlan.js';
+import { effortForSend } from '../state/effort.js';
 import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type DirectMode } from './adapter.js';
 import type { ArtifactSink } from './artifactSink.js';
 import { buildByokTools, type ByokToolHooks } from './tools.js';
@@ -288,16 +288,17 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         options.mode === 'byok' && options.provider !== 'mock' && options.appId !== undefined
           ? (byokProviderPinFor(options.appId) ?? options.provider)
           : options.provider;
-      // local talks to an unauthenticated endpoint; webllm runs IN the page; the host
-      // brain is the host's own; the ChatGPT plan is the keeper's session — none reads a
-      // provider key.
-      const key = options.mode === 'local' || isWebllm || options.mode === 'host' || options.mode === 'chatgpt' ? undefined : await readKey(provider);
       // PER SEND, never at construction — useBuilderChat memoizes this agent, so a model
       // captured here at creation would freeze the thread on whatever was chosen when the
       // view mounted. An explicit `options.model` still wins (test pins, existing callers).
       const model = options.model ?? resolveModelForApp(options.appId);
       // The plan's thinking level rides per send too; a builder turn is always attended.
-      const effort = options.mode === 'chatgpt' ? chatgptEffortFor(model, false) : undefined;
+      const effort = await effortForSend({ mode: options.mode, provider }, model, false);
+      // local talks to an unauthenticated endpoint; webllm runs IN the page; the host
+      // brain is the host's own; the ChatGPT plan is the keeper's session — none reads a
+      // provider key. Read LAST: the level's read above can wait for the account's model list,
+      // and the turn must go out on the key the file holds now, never one replaced meanwhile.
+      const key = options.mode === 'local' || isWebllm || options.mode === 'host' || options.mode === 'chatgpt' ? undefined : await readKey(provider);
       // ONE config object feeds both the provenance stamp and the constructor
       // (ADR-0059 rule 2): building them from separate spreads is how a stamp
       // starts lying about the route.

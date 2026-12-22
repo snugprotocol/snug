@@ -21,22 +21,25 @@
 // half lives in the local section, its subscription half in the subscription section,
 // and byok defaults are per-provider now.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
 
-import { popularModelsFor } from '@snugprotocol/adapters';
+import { ANTHROPIC_ERROR_CODES, popularModelsFor } from '@snugprotocol/adapters';
 
+import { anthropicModelView, anthropicModelsStore, refreshAnthropicModels, useAnthropicModels } from '../state/anthropicModels.js';
 import {
   availableModes,
   confirmEndpoints,
   getByokKey,
+  setAnthropicEffort,
   setByokKey,
   setLocalUrl,
   setMode,
   setModel,
   setProvider,
   setProviderModel,
+  useAnthropicEffort,
   useByokKeyPresence,
   useEndpointsNeedConfirm,
   useLocalUrl,
@@ -78,8 +81,10 @@ import { unwrapOpenedWrapper } from '../platform/openFile.js';
 import { receiveSharedBundle, sharedOpenRequestStore } from '../share/sharedInbox.js';
 import { FeedbackCard } from '../feedback/FeedbackCard.js';
 import { ADAPTER_DEFAULTS, labelFor, PROVIDER_LABELS } from '../run/ModelSelect.js';
+import { ACCOUNT_DEFAULT_CHOICE, AccountModelOptions } from '../ui/AccountModelOptions.js';
 import { Button } from '../ui/Button.js';
 import { Card } from '../ui/Card.js';
+import { CLAUDE_KEY_COPY, claudeListNote, claudeUnlistedSuffix } from '../ui/claudeKeyCopy.js';
 import { ExternalLink } from '../ui/ExternalLink.js';
 import { EULA_TEXT } from '../legal/eula.js';
 import { isLocalEndpointHost, localEndpointHostOf } from '../security/privateHost.js';
@@ -465,7 +470,8 @@ function AboutLinks(): ReactElement {
  * The multi-provider BYOK rows (TASK-20260821 AC8/AC9): one row per keyed provider —
  * key field, saved-state chip, and (once keyed) that provider's default model — plus
  * the default-provider control. The demo brain is a first-class default choice, so a
- * keyless install still says what it is running on.
+ * keyless install still says what it is running on. Anthropic's model row is the ACCOUNT's
+ * (`ClaudeKeyModelRows`); the account's list is asked for again each time these rows open.
  */
 function ByokProvidersRows(): ReactElement {
   const provider = useProvider();
@@ -483,6 +489,14 @@ function ByokProvidersRows(): ReactElement {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // AC1 (TASK-20261221-claude-key-models): Settings opening asks Anthropic for the account's models
+  // again, whatever this page holds. Here, not in the keyed row below — that row mounts on the first
+  // keystroke of a new key, and a key still being typed is the debounce's to wait out. The store's
+  // gate makes this nothing without a key or off the key option.
+  useEffect(() => {
+    void refreshAnthropicModels();
   }, []);
 
   const defaultChoices: Array<{ id: ByokProvider; label: string; disabled: boolean }> = [
@@ -513,7 +527,9 @@ function ByokProvidersRows(): ReactElement {
               void setByokKey(p, value);
             }}
           />
-          {keys[p] ? (
+          {!keys[p] ? null : p === 'anthropic' ? (
+            <ClaudeKeyModelRows />
+          ) : (
             <div className="provider-model-row">
               <label htmlFor={`provider-model-${p}`} className="provider-model-label">
                 default model
@@ -532,11 +548,17 @@ function ByokProvidersRows(): ReactElement {
                 ))}
               </select>
             </div>
-          ) : null}
+          )}
           <span className="hint">
             stored in your snug file on this device, sent straight to {PROVIDER_LABELS[p]} from your browser — never
             to the hub, and stripped from hub sync and default exports.
           </span>
+          {p === 'anthropic' ? (
+            // AC9 (ADR-0083): where a Max, Ultra or Team subscriber's key comes from — Anthropic's words.
+            <span className="hint" data-testid="anthropic-plan-credits">
+              {CLAUDE_KEY_COPY.planCredits}
+            </span>
+          ) : null}
           {keys[p] ? (
             /* THE BYOK BAND (ADR-0055 §3, AC6): the custody hint above says where the KEY
                goes; this says what the PROVIDER receives, under whose terms, on whose bill.
@@ -573,6 +595,127 @@ function ByokProvidersRows(): ReactElement {
           {provider === 'mock' ? ' no key? the demo brain builds a tiny offline oracle so you can try the flow.' : ''}
         </span>
       </div>
+    </>
+  );
+}
+
+/**
+ * The Claude key's own rows, once a key is saved (TASK-20261221-claude-key-models AC1/AC2/AC5/AC8):
+ * the default model over the ACCOUNT's list — what `GET /v1/models` answered for this key, in its
+ * order, by `display_name` as text — and the thinking level, only for levels the chosen model marks
+ * supported, plus "model default" (nothing is sent). The list arrives in this row the moment the key
+ * is saved: no second step, no reload.
+ *
+ * A list that could not be fetched is named HERE, by `failure.message` exactly as page state holds it
+ * (the adapter's sentence for what Anthropic answered, the page's own for a key it never sent — never
+ * retyped, never matched on), with this session's earlier list or else the reviewed catalogue offered
+ * and labelled as what it is. The model the user chose still routes and stays selected. One the list
+ * on screen lacks is "(not on your account)" ONLY when that list is the account's own for this key;
+ * over the catalogue — no answer yet, a first fetch that failed — nobody knows what the account has,
+ * and it is "(not listed)" (`claudeUnlistedSuffix`, the one rule).
+ *
+ * Only a list Anthropic could not be reached for offers "try again" — a key Anthropic refused is
+ * fixed by another key, not another try. THE KEYBOARD STAYS ON IT: while Anthropic is asked again the
+ * button stays where it is — busy and `aria-disabled`, never `disabled` or unmounted, either of which
+ * drops keyboard focus to `<body>` — so a retry that fails again leaves focus on the control that
+ * tries once more. When the answer takes the button away (the list came, or the key was refused),
+ * focus moves to the model select first: the control the list fills.
+ *
+ * "asking Anthropic for your models…" is the TEXT of a status region that is on the page before it
+ * speaks: a live region inserted together with its text is not announced by every screen reader.
+ */
+function ClaudeKeyModelRows(): ReactElement {
+  const list = useAnthropicModels();
+  const stored = useProviderModels().anthropic;
+  const effort = useAnthropicEffort();
+  const view = anthropicModelView(list, stored);
+  const note = claudeListNote(view);
+  const value = stored ?? ACCOUNT_DEFAULT_CHOICE;
+  const modelSelect = useRef<HTMLSelectElement>(null);
+  const retryRow = useRef<HTMLDivElement>(null);
+  // "try again" was pressed and Anthropic has not answered it yet.
+  const [retrying, setRetrying] = useState(false);
+  const unreachable = view.failure?.code === ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE;
+  // Said while the FIRST answer for this key is on its way, and through a retry the user asked for.
+  // A refresh nobody asked for, over a list already on screen, puts nothing in doubt and says nothing.
+  const asking = list.status === 'loading' && (!view.fromAccount || retrying);
+
+  const retry = (): void => {
+    setRetrying(true);
+    void refreshAnthropicModels().then(() => {
+      // The answer is in, and unless Anthropic was unreachable again the row is about to go.
+      const again = anthropicModelsStore.get().failure?.code === ANTHROPIC_ERROR_CODES.MODELS_UNAVAILABLE;
+      if (!again && retryRow.current?.contains(document.activeElement) === true) modelSelect.current?.focus();
+      setRetrying(false);
+    });
+  };
+
+  return (
+    <>
+      <div className="provider-model-row">
+        <label htmlFor="provider-model-anthropic" className="provider-model-label">
+          default model
+        </label>
+        <select
+          id="provider-model-anthropic"
+          data-testid="provider-model-anthropic"
+          ref={modelSelect}
+          value={value}
+          onChange={(event) => setProviderModel('anthropic', event.target.value === ACCOUNT_DEFAULT_CHOICE ? undefined : event.target.value)}
+        >
+          <AccountModelOptions
+            models={view.models}
+            // What a turn runs on with nothing chosen — the one derivation, by the account's name for it.
+            defaultLabel={`provider default (${anthropicModelView(list, undefined).defaultName})`}
+            unlistedSuffix={claudeUnlistedSuffix(view)}
+            value={value}
+          />
+        </select>
+      </div>
+      {view.levels.length > 0 ? (
+        // Only when the chosen model HAS levels: a control the model ignores is a dead control.
+        <div className="provider-model-row">
+          <label htmlFor="provider-effort-anthropic" className="provider-model-label">
+            thinking level
+          </label>
+          {/* A stored level this model does not offer is not sent, so it is not shown as chosen. */}
+          <select
+            id="provider-effort-anthropic"
+            data-testid="provider-effort-anthropic"
+            value={effort !== undefined && view.levels.includes(effort) ? effort : ''}
+            onChange={(event) => setAnthropicEffort(event.target.value === '' ? undefined : event.target.value)}
+          >
+            <option value="">{CLAUDE_KEY_COPY.levelDefault}</option>
+            {view.levels.map((level) => (
+              <option key={level} value={level}>
+                {level}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      {/* Always here, so its text CHANGES rather than arrives; empty, it is out of the layout (this
+          row is a flex column with a gap — an empty box in the flow would still take one). */}
+      <span className={asking ? 'hint' : 'visually-hidden'} role="status" data-testid="anthropic-models-loading">
+        {asking ? CLAUDE_KEY_COPY.loading : ''}
+      </span>
+      {view.failure !== undefined ? (
+        <p className="error-note" role="alert" data-testid="anthropic-models-failure" data-code={view.failure.code}>
+          {view.failure.message}
+        </p>
+      ) : null}
+      {note !== undefined ? (
+        <span className="hint" data-testid="anthropic-models-note">
+          {note}
+        </span>
+      ) : null}
+      {unreachable || retrying ? (
+        <div className="field-row" ref={retryRow}>
+          <Button data-testid="anthropic-models-retry" aria-busy={retrying} aria-disabled={retrying} onClick={retrying ? undefined : retry}>
+            {CLAUDE_KEY_COPY.retry}
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 }

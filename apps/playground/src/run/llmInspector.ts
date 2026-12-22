@@ -26,6 +26,18 @@ import type {
 
 import { redactCredentialShapes } from '../security/credentialShapes.js';
 
+/**
+ * A message as the inspector RETAINS it: the conversation as sent, except that a reply's opaque
+ * provider blocks (`providerContent` — Anthropic's thinking blocks with their signatures, which the
+ * tool loop sends back unchanged; TASK-20261221-claude-key-models, plan §4) are replaced by a one-line
+ * marker. The blocks are not a credential, but they are opaque bytes the user cannot read, they repeat
+ * every tool input a second time against the memory budget below, and they belong to the loop that
+ * produced them — nothing outside it keeps a copy.
+ */
+export type LlmInspectorMessage =
+  | Exclude<AdapterMessage, { role: 'assistant' }>
+  | (Omit<Extract<AdapterMessage, { role: 'assistant' }>, 'providerContent'> & { providerContent?: string });
+
 /** One tool the model requested, nested under the round trip that asked for it (AC5). */
 export interface LlmInspectorTool {
   id: string;
@@ -45,8 +57,8 @@ export interface LlmInspectorEntry {
   index: number;
   /** The system prompt AS SENT, redacted. */
   system: string;
-  /** The conversation AS SENT, redacted. */
-  messages: AdapterMessage[];
+  /** The conversation AS SENT, redacted — a reply's provider blocks as a marker (see `LlmInspectorMessage`). */
+  messages: LlmInspectorMessage[];
   /** Tool NAMES offered on this round trip (the schemas are noise at this altitude). */
   toolNames: string[];
   /** Assistant text returned — or, on a failed round trip, the partial text salvaged. */
@@ -138,7 +150,23 @@ function redactValue<T>(value: T): T {
   return value;
 }
 
-const redactMessages = (messages: AdapterMessage[]): AdapterMessage[] => messages.map((m) => redactValue(m));
+/**
+ * The marker a reply's provider blocks become. A count and fixed words only: a block's `type` is text
+ * from a network response, and none of it is copied here.
+ */
+const providerContentMarker = (count: number): string => `[${count} anthropic reply ${count === 1 ? 'block' : 'blocks'} sent back unchanged — not shown]`;
+
+/**
+ * Redact one message for retention. The provider blocks are dropped BEFORE the deep copy, so their
+ * bytes are never walked or held; the message that was sent is not touched (a new object is built).
+ */
+function redactMessage(message: AdapterMessage): LlmInspectorMessage {
+  if (message.role !== 'assistant' || message.providerContent === undefined) return redactValue(message) as LlmInspectorMessage;
+  const { providerContent, ...shown } = message;
+  return { ...redactValue(shown), providerContent: providerContentMarker(providerContent.blocks.length) };
+}
+
+const redactMessages = (messages: AdapterMessage[]): LlmInspectorMessage[] => messages.map(redactMessage);
 const redactCalls = (calls: ToolCall[]): ToolCall[] => calls.map((call) => redactValue(call));
 
 /**

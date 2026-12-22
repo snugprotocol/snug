@@ -23,7 +23,7 @@ import { type RequirementInferrerComplete } from '@snugprotocol/auth';
 import { resolveModelForApp, resolveProviderForApp } from '../state/appModel.js';
 import { getByokKey, localUrlStore, modeStore, providerStore, type ByokProvider } from '../state/mode.js';
 import { currentBrain } from '../state/webllm.js';
-import { chatgptEffortFor } from '../state/chatgptPlan.js';
+import { effortForSend } from '../state/effort.js';
 import { createTurnAdapter, type DirectMode } from './adapter.js';
 
 /**
@@ -133,7 +133,7 @@ export async function liveInferenceAdapter(appId?: string): Promise<LiveAdapterR
   if (wire.kind === 'chatgpt') {
     // No key on this route (D2): the adapter asks the keeper for a bearer per attempt. An
     // inference is the user's own act, so it runs on the stored interactive level.
-    const effort = chatgptEffortFor(model, false);
+    const effort = await effortForSend({ mode: 'chatgpt', provider: providerStore.get() }, model, false);
     return {
       ok: true,
       adapter: createTurnAdapter(
@@ -153,12 +153,23 @@ export async function liveInferenceAdapter(appId?: string): Promise<LiveAdapterR
       ),
     };
   }
+  // The same one read the other send paths take: a Claude key turn carries the stored interactive
+  // level when the model lists it (an inference is the user's own act); an OpenAI key carries none.
+  // Read BEFORE the key, so the key is the last thing read before the adapter is built.
+  const effort = await effortForSend({ mode: 'byok', provider: wire.provider }, model, false);
   const key = await getByokKey(wire.provider);
   if (key === undefined) return { ok: false }; // key cleared between decision and use — same honest failure
   return {
     ok: true,
     adapter: createTurnAdapter(
-      { mode: 'byok', provider: wire.provider, key, ...(model !== undefined ? { model } : {}), localUrl: localUrlStore.get() },
+      {
+        mode: 'byok',
+        provider: wire.provider,
+        key,
+        ...(model !== undefined ? { model } : {}),
+        localUrl: localUrlStore.get(),
+        ...(effort !== undefined ? { effort } : {}),
+      },
       'chat',
     ),
   };

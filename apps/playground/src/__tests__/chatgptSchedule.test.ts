@@ -16,7 +16,11 @@
 //     `CHATGPT_SIGN_IN_NEEDED` / `CHATGPT_PLAN_NOT_GRANTED` mid-run → `failed`, one AI call, no retry;
 //   - unattended steps run on the model's DEFAULT level (from the cached list), never the stored
 //     `providerEffort:chatgpt` (ADR-0078 §8) — through the scheduled agent's `configFrom` (L4-8, built
-//     with NO secret read) and through the tool-free step's transport (AC14 — see the report);
+//     with NO secret read) and through the tool-free step's transport (AC14 — see the report); and, as
+//     the 2026-10-24 amendment says, on EVERY unattended path: a scheduled *Run [app]* in the hidden
+//     frame and a run delegated to the open app's frame (TASK-20261221-claude-key-models, slice 3
+//     fix 1 — the one `unattended` read in `run/appRuntime.ts` closes the gap for the plan and the
+//     Claude key alike; the key's half is pinned in `anthropicSendMatrix.test.ts`);
 //   - F15 (row 17): an imported `.snug` whose mode is chatgpt refuses turns and scheduled steps
 //     until the user confirms its endpoints.
 //
@@ -86,10 +90,14 @@ vi.mock('../state/mode.js', async (importOriginal) => {
 import { chatBrainRoute } from '../access/egress.js';
 import { ENDPOINTS_UNCONFIRMED, createAppTransport } from '../agent/transport.js';
 import { setPlatform } from '../platform/platform.js';
+import { composeAppRuntime } from '../run/appRuntime.js';
 import { KEYLESS_BRAIN_REFUSAL, defaultTransportFor, executeAppThink, keylessBrainGate, type AppThinkStep } from '../schedule/appThink.js';
-import { blockedAppRunDeps } from '../schedule/appRun.js';
+import { blockedAppRunDeps, defaultAppRunDeps } from '../schedule/appRun.js';
 import type { StepContext } from '../schedule/engine-types.js';
 import { createStepExecutor } from '../schedule/executors.js';
+import { beginDelegatedRun, endDelegatedRun } from '../schedule/runPlacement.js';
+import { createScheduledConfirmGate } from '../schedule/scheduledConfirmGate.js';
+import { createScheduledTransport } from '../schedule/scheduledTransport.js';
 import { bootChatgptPlan, resetChatgptPlanForTests } from '../state/chatgptPlan.js';
 import {
   byokKeyPresenceStore,
@@ -592,6 +600,44 @@ describe('unattended steps run on the model’s DEFAULT level, never the stored 
     await createAppTransport('chatgpt', 'openai', { appId }).send(wire, { signal: new AbortController().signal });
     expect(h.responses.at(-1)).toMatchObject({ effort: 'ultra' });
   });
+
+  // TASK-20261221-claude-key-models, slice 3 fix 1 — the amendment's "EVERY unattended path": the two
+  // seats the app's OWN code thinks through while nobody chose the turn.
+  const appWire = (): string => buildAppRequest({ appId, instanceId: 'inst', requestId: 'req', action: 'ask', payload: {} });
+
+  it('a scheduled Run [app] in the HIDDEN frame (the scheduler’s own runtime) runs on the default level — never the stored one', async () => {
+    setChatgptEffort('ultra');
+    await settle();
+    // Exactly what `dispatchHidden` builds: the production runtime seam under the counting wrapper.
+    const runtime = defaultAppRunDeps().runtimeFor({ appId, driver: db.driver, confirmGate: createScheduledConfirmGate(), onNetCall: () => true });
+    const transport = createScheduledTransport(runtime.transport, { onCall: () => true });
+    const reply = await transport.send(appWire(), { signal: new AbortController().signal });
+    expect(reply.ok).toBe(true);
+    expect(h.responses).toHaveLength(1);
+    expect(h.responses[0]).toMatchObject({ model: 'gpt-6.1-sol', effort: 'medium' });
+    expect(getByokKeySpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['schedule', 'refresh'] as const)(
+    'a run DELEGATED to the open app’s frame (%s) runs on the default level for exactly its window — the stored level before and after it',
+    async (posture) => {
+      setChatgptEffort('ultra');
+      await settle();
+      const { transport } = composeAppRuntime({ appId, mode: 'chatgpt', provider: 'openai', driver: db.driver, attended: true, generation: 1 });
+      const send = (): Promise<unknown> => transport.send(appWire(), { signal: new AbortController().signal });
+      await send();
+      const begun = beginDelegatedRun({ appId, appName: 'Ledger', runId: 'run-1', taskId: 'task-1', title: 'morning check', generation: 1, posture });
+      expect(begun.ok).toBe(true);
+      try {
+        await send();
+      } finally {
+        endDelegatedRun(appId, 'run-1');
+      }
+      await send();
+      expect(h.responses.map((options) => options.effort)).toEqual(['ultra', 'medium', 'ultra']);
+      for (const options of h.responses) expect(options).toMatchObject({ model: 'gpt-6.1-sol' });
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------------------------

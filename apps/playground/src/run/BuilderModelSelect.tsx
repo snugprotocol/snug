@@ -13,12 +13,17 @@
 //   threads follow the global default (an Ollama pick is already a Settings concern),
 //   subscription's provider lives hub-side, and the webllm/demo brains override the mode
 //   entirely (rule 2 of ModelSelect).
+//
+// On the key option the groups are `ModelSelect`'s own (`byokModelGroup`, `byokInheritLabel`): the
+// account's Claude models in its order, asked for when this picker first renders, a pick the list
+// lacks kept visible and selected, and a list that could not be fetched named in the list itself by
+// `failure.message` as page state holds it (TASK-20261221-claude-key-models, AC4/AC5).
 
+import { useId } from 'react';
 import type { ReactElement } from 'react';
 
-import { popularModelsFor } from '@snugprotocol/adapters';
-
-import { setBuilderPick, useBuilderPick } from '../state/builderModel.js';
+import { useAnthropicModels } from '../state/anthropicModels.js';
+import { setBuilderPick, useBuilderPick, type BuilderPick } from '../state/builderModel.js';
 import { chatgptModelView, useChatgptPlan } from '../state/chatgptPlan.js';
 import { CHATGPT_DEFAULT_CHOICE, ChatgptModelOptions } from '../ui/ChatgptModelOptions.js';
 import {
@@ -32,7 +37,7 @@ import {
   type KeyedProvider,
 } from '../state/mode.js';
 import { useBrain } from '../state/webllm.js';
-import { ADAPTER_DEFAULTS, labelFor, ModelSelect, PROVIDER_LABELS } from './ModelSelect.js';
+import { ByokGroupOptions, byokInheritLabel, byokListNote, byokModelGroup, ModelSelect } from './ModelSelect.js';
 
 const INHERIT_CHOICE = '';
 
@@ -45,8 +50,6 @@ export function BuilderModelSelect({ attachedAppId }: BuilderModelSelectProps): 
   const brain = useBrain();
   const mode = useMode();
   const provider = useProvider();
-  const keys = useByokKeyPresence();
-  const providerModels = useProviderModels();
   const pick = useBuilderPick();
   const plan = useChatgptPlan();
   const planDefault = useChatgptModel();
@@ -79,18 +82,28 @@ export function BuilderModelSelect({ attachedAppId }: BuilderModelSelectProps): 
   }
 
   if (mode !== 'byok' || provider === 'mock') return null;
+  // Its own component, so the Claude list is asked for only where this arm renders.
+  return <ByokBuilderModelSelect provider={provider} pick={pick} />;
+}
+
+/** The key option's fresh-thread select: provider-labelled groups over every keyed provider. */
+function ByokBuilderModelSelect({ provider, pick }: { provider: ByokProvider; pick: BuilderPick | undefined }): ReactElement | null {
+  const keys = useByokKeyPresence();
+  const providerModels = useProviderModels();
+  // The account's Claude models, asked for on this picker's first render (the store's gate decides).
+  const claude = useAnthropicModels();
+  const noteId = useId();
+
   // A pick of another family (a chatgpt pick left from a mode switch) is not this thread's pick (ADR-0078 §6).
   const byokPick = pick !== undefined && pick.provider !== 'chatgpt' ? pick : undefined;
 
   const defaultProvider: KeyedProvider = provider === 'openai' ? 'openai' : 'anthropic';
-  const groups = KEYED_PROVIDERS.filter((p) => keys[p]).map((p) => ({
-    provider: p,
-    options: popularModelsFor(p).map((m) => ({ id: m.id, label: m.label })),
-  }));
+  // A pick the offered list lacks (made before the account's list landed, or under an earlier key)
+  // still routes, so it stays listed and selected in its own group — never shown as "default".
+  const groups = KEYED_PROVIDERS.filter((p) => keys[p]).map((p) => byokModelGroup(p, claude, byokPick?.provider === p ? byokPick.model : undefined));
   if (groups.length === 0) return null;
-
-  const inheritedModel = providerModels[defaultProvider] ?? ADAPTER_DEFAULTS[defaultProvider];
-  const inheritLabel = `default (${PROVIDER_LABELS[defaultProvider]} · ${labelFor(defaultProvider, inheritedModel)})`;
+  // Why the Claude list is not a fresh one from the account — the group's own last row says it too.
+  const listNote = byokListNote(groups);
 
   return (
     <label className="app-model-select">
@@ -99,6 +112,7 @@ export function BuilderModelSelect({ attachedAppId }: BuilderModelSelectProps): 
         data-testid="builder-model-select"
         value={byokPick === undefined ? INHERIT_CHOICE : `${byokPick.provider}:${byokPick.model}`}
         title="which model builds this app — it becomes the app’s model when it installs"
+        {...(listNote !== undefined ? { 'aria-describedby': noteId } : {})}
         onChange={(event) => {
           const value = event.target.value;
           if (value === INHERIT_CHOICE) {
@@ -109,17 +123,16 @@ export function BuilderModelSelect({ attachedAppId }: BuilderModelSelectProps): 
           setBuilderPick({ provider: value.slice(0, split) as ByokProvider, model: value.slice(split + 1) });
         }}
       >
-        <option value={INHERIT_CHOICE}>{inheritLabel}</option>
+        <option value={INHERIT_CHOICE}>{byokInheritLabel(defaultProvider, providerModels[defaultProvider], claude)}</option>
         {groups.map((group) => (
-          <optgroup key={group.provider} label={PROVIDER_LABELS[group.provider]}>
-            {group.options.map((option) => (
-              <option key={option.id} value={`${group.provider}:${option.id}`}>
-                {option.label}
-              </option>
-            ))}
-          </optgroup>
+          <ByokGroupOptions key={group.provider} group={group} />
         ))}
       </select>
+      {listNote !== undefined ? (
+        <span className="visually-hidden" role="status" id={noteId} data-testid="builder-model-list-note">
+          {listNote}
+        </span>
+      ) : null}
     </label>
   );
 }

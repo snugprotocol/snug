@@ -58,8 +58,11 @@ export const THIRD_PARTIES: readonly ThirdParty[] = [
   {
     id: 'model-provider',
     name: 'Your model provider (Anthropic, OpenAI, or the endpoint you configured)',
-    sees: 'Your prompts, the app data an app puts in front of the model, and the results of any connected-service calls the model asked for.',
-    when: 'Whenever the agent runs in "bring your own key" mode. Requests go straight from your browser or the desktop app to the provider, under their own terms, on your own bill. Nothing routes through us. In "local model" mode with an endpoint on this machine or your own network, no model traffic leaves it — if the endpoint you typed is elsewhere, Settings tells you so.',
+    // TASK-20261221-claude-key-models (plan §9): a saved Anthropic key is ALSO sent to Anthropic to list
+    // the models the account may use (`GET /v1/models` — the key and no content) — a second use of the
+    // key, said here with exactly when it happens (the four triggers of `state/anthropicModels.ts`).
+    sees: 'Your prompts, the app data an app puts in front of the model, and the results of any connected-service calls the model asked for. With an Anthropic key saved, Anthropic also receives a request for the list of models that key may use — it carries the key and nothing else of yours.',
+    when: 'Whenever the agent runs in "bring your own key" mode. Requests go straight from your browser or the desktop app to the provider, under their own terms, on your own bill. Nothing routes through us. The model list is asked for when you save an Anthropic key, when Settings or a page with a model menu opens, or when you send a request with that key. In "local model" mode with an endpoint on this machine or your own network, no model traffic leaves it — if the endpoint you typed is elsewhere, Settings tells you so.',
   },
   {
     // TASK-20261023-siwc-chatgpt-plan (D9; ADR-0078 §9): a new egress, a new row. `sees` is the data-use

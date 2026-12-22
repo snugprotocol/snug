@@ -21,7 +21,7 @@ import {
   type ByokProvider,
   type PlaygroundMode,
 } from '../state/mode.js';
-import { chatgptEffortFor } from '../state/chatgptPlan.js';
+import { effortForSend } from '../state/effort.js';
 import { getUserDb } from '../state/userdb.js';
 import { currentBrain } from '../state/webllm.js';
 import { createTurnAdapter, type DirectMode } from './adapter.js';
@@ -88,9 +88,11 @@ export interface DirectTransportOptions {
   /** Injectable for tests; default reads the contract from the user DB per send. */
   getRuntimeContract?: (appId: string) => Promise<RuntimeContract | undefined>;
   /**
-   * Nobody is watching this turn (a scheduled step — TASK-20261023-siwc-chatgpt-plan, ADR-0078
-   * §8): on the ChatGPT plan it runs on the model's DEFAULT thinking level instead of the stored
-   * interactive one. The other arms carry no level and ignore it.
+   * Nobody is watching this turn (a scheduled step, the hidden frame, the open frame for the window
+   * of a run the user did not start — TASK-20261023-siwc-chatgpt-plan, ADR-0078 §8): on the ChatGPT
+   * plan it runs on the model's DEFAULT thinking level instead of the stored interactive one; on a
+   * Claude key it carries no level at all and asks for no model list (TASK-20261221-claude-key-models,
+   * AC7). The other arms carry no level and ignore it.
    */
   unattended?: boolean;
 }
@@ -182,16 +184,20 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
         return { ok: false, code: guarded.code, message: guarded.message, retryable: guarded.retryable };
       }
       const outbound = guarded.wire;
+      // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
+      // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
+      // default (ADR-0078 §8) and, on a Claude key, no level at all. Read BEFORE the key: on a Claude
+      // key this can wait (bounded) for the account's model list, and a key replaced or removed in
+      // Settings meanwhile must not be the one this turn goes out on.
+      const effort = await effortForSend({ mode: options.mode, provider: options.provider }, options.model, options.unattended === true);
       // local talks to an unauthenticated endpoint; webllm runs IN the page; the host
       // brain is the host's own; the ChatGPT plan is a signed-in session the keeper holds —
       // none reads a provider key (webllm, host and chatgpt must not touch snug_secrets at all).
+      // The key is the LAST thing read before the adapter is built.
       const key =
         options.mode === 'local' || options.mode === 'webllm' || options.mode === 'host' || options.mode === 'chatgpt'
           ? undefined
           : await readKey(options.provider);
-      // The plan's thinking level, PER SEND like the model (a level changed mid-session reaches
-      // the next turn); unattended turns take the model's default (ADR-0078 §8).
-      const effort = options.mode === 'chatgpt' ? chatgptEffortFor(options.model, options.unattended === true) : undefined;
       const adapter = createTurnAdapter(
         {
           mode: options.mode,

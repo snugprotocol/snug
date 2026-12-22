@@ -99,6 +99,21 @@ describe('/privacy (AC2)', () => {
     expect(table?.kind === 'table' ? table.rows.length : 0).toBe(THIRD_PARTIES.length);
   });
 
+  // TASK-20261221-claude-key-models (plan §9): with a Claude key saved the key now ALSO reaches
+  // Anthropic to list the account's models — a use of the key the row must say, with when it happens.
+  it('the model row says a saved Anthropic key is also sent to list the account’s models, and when', () => {
+    const model = THIRD_PARTIES.find((t) => t.id === 'model-provider')!;
+    expect(model.sees).toBe(
+      'Your prompts, the app data an app puts in front of the model, and the results of any connected-service calls the model asked for. With an Anthropic key saved, Anthropic also receives a request for the list of models that key may use — it carries the key and nothing else of yours.',
+    );
+    expect(model.when).toContain(
+      'The model list is asked for when you save an Anthropic key, when Settings or a page with a model menu opens, or when you send a request with that key.',
+    );
+    // The row is still the one the table renders.
+    const table = PRIVACY.sections.flatMap((section) => section.blocks).find((block) => block.kind === 'table');
+    expect(JSON.stringify(table)).toContain('a page with a model menu opens');
+  });
+
   it('the CDN row names all three hosts; the model row names the terms and the bill', () => {
     const cdn = THIRD_PARTIES.find((t) => t.id === 'cdn')!;
     for (const host of CDN_HOSTS) expect(cdn.name).toContain(host);

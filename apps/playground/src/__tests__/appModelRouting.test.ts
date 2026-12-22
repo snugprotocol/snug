@@ -28,6 +28,7 @@ import { createAppTransport, resolveAppTransport } from '../agent/transport.js';
 import { createDirectBuilder } from '../agent/builder.js';
 import type { ArtifactSink } from '../agent/artifactSink.js';
 import { liveInferenceAdapter } from '../agent/inferrerAdapter.js';
+import { resetAnthropicModelsForTests } from '../state/anthropicModels.js';
 import { appModelStore, appProviderStore, setAppModel, setAppPin } from '../state/appModel.js';
 import {
   byokKeyPresenceStore,
@@ -46,6 +47,19 @@ const APP_A = 'app-a';
 const APP_B = 'app-b';
 
 /**
+ * The account's model list (`GET https://api.anthropic.com/v1/models`). Since
+ * TASK-20261221-claude-key-models (slice 3 fix 1) an ATTENDED key turn on Anthropic asks for it
+ * once per key generation before it sends. It is not a turn — no body, no model — so both doubles
+ * below answer it "unavailable" (the turn then leaves exactly as it does with no list) and record
+ * only the requests that carry a turn; every routing assertion in this file reads as it always
+ * did. That the list IS asked for, once, by whom and when, is pinned in
+ * `anthropicSendMatrix.test.ts`; `beforeEach` starts each test with nothing asked yet, so no test
+ * here depends on an earlier one having used up that one ask.
+ */
+const isModelListRequest = (input: unknown): boolean => String(input) === 'https://api.anthropic.com/v1/models' || String(input).startsWith('https://api.anthropic.com/v1/models?');
+const modelListUnavailable = (): Response => new Response('{}', { status: 503 });
+
+/**
  * A fetch double that records the `model` field of every request body it sees and
  * answers with a minimal, well-formed Anthropic SSE stream. Recording the BODY (rather
  * than spying on `anthropicAdapter`) is what makes this a wire assertion: a lane that
@@ -54,6 +68,7 @@ const APP_B = 'app-b';
 function recordingFetch(): { calls: string[]; fetchImpl: typeof globalThis.fetch } {
   const calls: string[] = [];
   const fetchImpl = (async (input: unknown, init?: { body?: unknown }) => {
+    if (isModelListRequest(input)) return modelListUnavailable();
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { model?: string }) : {};
     calls.push(String(body.model));
     const sse = [
@@ -88,6 +103,7 @@ function testSink(): ArtifactSink {
 }
 
 beforeEach(async () => {
+  resetAnthropicModelsForTests();
   appModelStore.set({});
   appProviderStore.set({});
   modelStore.set(undefined);
@@ -300,6 +316,7 @@ describe('AC8 — subscription mode carries the resolved model to /invoke', () =
 function dualRecordingFetch(): { calls: string[]; fetchImpl: typeof globalThis.fetch } {
   const calls: string[] = [];
   const fetchImpl = (async (input: unknown, init?: { body?: unknown; headers?: unknown }) => {
+    if (isModelListRequest(input)) return modelListUnavailable();
     const url = String(input);
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { model?: string }) : {};
     const headers = (init?.headers ?? {}) as Record<string, string>;

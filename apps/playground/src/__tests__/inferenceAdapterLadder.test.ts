@@ -37,7 +37,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { LOCAL_DEFAULT_BASE_URL, type AdapterRequest, type AgentAdapter } from '@snugprotocol/adapters';
 
@@ -45,6 +45,16 @@ import { localUrlStore, modeStore, providerStore, setByokKey } from '../state/mo
 import { webgpuStore, webllmFlagStore } from '../state/webllm.js';
 import { completeWithAdapter, inferenceWireCopy, liveInferenceAdapter } from '../agent/inferrerAdapter.js';
 import { installTestUserDb } from './userdbTestHelper.js';
+
+// TASK-20261221-claude-key-models: a key turn on Anthropic asks for the account's model list. That
+// list is not this file's subject — it is answered "unavailable" here, never by the real network.
+import { answerModelListUnavailable } from './anthropicModelsTestHelper.js';
+
+let restoreModelList: (() => void) | undefined;
+beforeAll(() => {
+  restoreModelList = answerModelListUnavailable();
+});
+afterAll(() => restoreModelList?.());
 
 const DOCS_CANARY = 'CANARY-docs-2f8a71c39b';
 
