@@ -1976,3 +1976,71 @@ What the numbers fix: the handoff line stays at 60 % of the usable window, at mo
 - **Slice 7, for the ADR and the docs**: a turn that runs as segments never sends a cut reply back — it is handed to a fresh segment, or it is where the act ends (`stopReason: 'allowance'`, `changed` with `stoppedEarly: 'allowance'` and "continue"; a held draft → AC5's notice; nothing changed → the not-changed notice). Turns with no `next` keep ruling 12, as the rulings say. The reads in a handoff note are "the lines of what you read that are still there": a read whose lines are all gone is not in the note.
 - **Slice 12**: `ledger.noteToolCall(APP_READ_TOOL_NAME, { startLine, endLine })` for a text-workspace read gets the same re-cut; a tool-free turn still has no `next`, so nothing of ruling 1 reaches it until it is given one.
 - **Kit page**: 2,866,194 B on `612cbbb` (2,865,723 before): the line measure and the retrace. Size is still the only line `check-host-kit.mjs` prints.
+
+### 2026-12-22 — verify slice 14, second pass (opus/high)
+- **Verdict**: PASS — the three rulings are closed. I found no must-fix. Four notes follow.
+- **How**: I read AC17/AC18/AC22, the rulings, "One allowance per user act", ruling 12, the first verification and fix 1's entry in full, and `git diff 84398fb..b42a453 -- apps` line by line. All probes, the oracle and the mutations ran in a copy of `b42a453` outside the worktree (worktree `node_modules` and package `dist` linked in, `server.fs.strict: false`, single files only). The conductor's rerun (`verify-pu-14b.out`): cmd1–cmd6 exit 0; `check-host-kit.mjs` exit 1 (size only, row 16). My own run of `turnHarness`, `turnHarnessBuilder`, `provenCommitChat` and `smallAppRequestGolden` on the copy: 4 files, 160 passed.
+- **Sound — ruling 1** (`turnHarness.ts:653–663`). With a `next`, a cut round ALWAYS yields: `cut` while `canBegin()`, else `allowance`. The `next === undefined` return at :653 comes first and is unchanged. So turns with no `next` behave exactly as before, and the pin "…with none the loop goes on as it always did" is unedited and green. My mutation that moves the cut yield above that return fails it. I rebuilt both of the first verifier's scripts through the direct builder and read every request after each cut:
+  - Five handoffs, then a cut in segment 6: 6 requests, none carrying the cut reply. Result: `allowance`, `changed` v2 with 6 edits, `stoppedEarly: 'allowance'`, "…stopped early after 6 edits — continue to carry on".
+  - Five segments drawn before the turn: 1 request. Result: `changed`, 1 edit, `stoppedEarly: 'allowance'`.
+  
+  Other paths, each with no request after a cut carrying it (by text, call id, call input or tool result):
+  - A cut in the last segment with round trips also spent (`roundTrips: 2`): 2 requests, `allowance`. The same with segments left: `canContinue()` decides first, so `allowance` again.
+  - A cut on the first round of a middle segment: handed on, then `end`.
+  - A cut whose only call FAILED: mid-act it is handed on. In the last segment: 1 request, `unchanged`/`no-change`, attempted, with the "most model calls" notice.
+  - A cut reply with two whole calls: both ran. In the last segment the act ends `allowance` with 2 edits.
+  - Whole mode on a small app: the same.
+  - A cut after an overflow retry (limit named): handed on. In the last segment: `allowance`.
+  - A cut inside a repair round: mid-act, then `end`. In the last segment: `allowance`, `changed`.
+  - 400 entries mixing cuts and line crossings: 8 requests, `allowance`.
+  - A cut INSIDE a call in the last segment (deviation 3): 2 requests, nothing sent back. `max_tokens`, `changed` v2 with both edits committed, `stoppedEarly: 'cut-off'`, "…the reply was cut off by the output limit after 2 edits — ask again to continue". That is true and agrees with AC18: the draft keeps every edit.
+  - `next` answering `undefined` after a cut: the segment had already yielded, so nothing is replayed. The run answers `max_tokens`/`final` (pinned), and the builder commits the draft with the same truthful cut-off notice.
+  - A plain cut: a real adapter sets no `truncated` on a call-free reply, so the turn ends `cut-off` as before (pinned). The mock's `truncated: {}` on a plain reply hands off as a cut, which comes from `isWholeToolRound` needing a call. That path is unchanged by the fix and replays nothing.
+  - The hand-over's second send: the same allowance. My "fresh allowance" mutation fails `actAllowanceChat`.
+- **Sound — ruling 2, correctness** (`turnHarness.ts:215–274`, `:335–344`). I wrote a brute-force oracle: 250,000 random seeded cases. The files were distinct lines, highly repeated lines (`a`, `b`, `}`, blank), lines sharing prefixes (`line 1` / `line 10` / `line 100`), and mixes, with LF or CRLF, a trailing newline or not, and windows of one to nine lines. Each act had 1–3 calls of 1–3 edits each, in any order. The edits were whole-line replacements, pure insertions (anchored by context, as a model writes them), deletions (also at line 1 and the last line, and of the last line without its break), and part-line edits within one line or across two. Every edit went through `applyEdits` and was checked to land exactly where the oracle placed it.
+  - The oracle moves the window by each edit's REAL position, trimmed to its changed lines, under the rule as stated in `movedWindow`'s comment.
+  - Results: 226,607 exact. A further 21,950 differ only on the empty line after a final newline, which `readApp` does not show. 1,026 had no applicable call.
+  - On distinct-line files: zero mismatches.
+  - All 418 mismatches are in files with repeated lines. The before/after texts there admit more than one alignment, and `editSpan` measures from text alone, so it picks the greedy one. The mismatches split as 227 that show fewer lines (LESS) and 191 that show more or different ones.
+  - In every case, every line shown is the draft's real line at its real number. Every extra line is textually identical to a line the model read, or to text it wrote in that edit. The one apparent exception, traced, is a line made of the model's own written `Z` joined to an ambiguous `}`.
+  - The re-cut never shows foreign code at a read's numbers, which was the first verification's corner. → note 1.
+- **Sound — ruling 2, the retrace** (`:233–244`). `applyEdits` applies a call's edits one after another on the running text, all or none (`edits.ts:80–112`). `artifact_edit` calls it with `current = draft.html()` and records `{ edits }` exactly as normalised (`tools.ts:187–216`), and `tracked.apply` hands the same `before` and `step` to the ledger (`builder.ts:517–523`). So applying the edits one at a time arrives at `after` by construction. Only a caller that gives inputs which do not produce `after` meets the fallback; that path is pinned and the "unchecked retrace" mutation fails it. The retrace is skipped when no line read is remembered: a named read only costs 0.3–2 ms per act. → note 2 (cost).
+- **Sound — ruling 3.** Without `result.code === 'STREAM_DROPPED'` (`useBuilderChat.ts:1834`), both new `provenCommitChat` rows fail (2 of the file). On the fix they pass.
+- **Sound — nothing found sound the first time was disturbed.** In the source diff only these change: `countLines`'s unused parameter, `editSpan`, the new `editSteps` and `movedWindow`, the ledger's read-moving loop, doc comments, and the one `shouldYield` condition. The allowance arithmetic, the budget yield, the pending-results rule, overflow and output-refusal recovery, the note's other slots, its cap, the defanging and the wire bodies are untouched. 15 mutations of my own each fail a test:
+  - The cut yield removed (10).
+  - The old condition back (5).
+  - Always `cut` (5).
+  - The cut yield before the no-`next` return (1).
+  - Pending results ignored (2).
+  - Reads not moved (34).
+  - The note uncapped (2).
+  - A fresh allowance for the hand-over (1).
+  - Never retrace (1).
+  - Retrace unchecked (1).
+  - The old start for a reach from above (6).
+  - A read with nothing left kept as one line (9).
+  - An insertion at the first line treated as above (1).
+  - The old end for a reach past the end (4).
+  - The tail not bounded by the head (1).
+- **Sound — tests.** The test diff removes only the `cases` table's type and its `it.each` header, which now take a contents check. Every earlier row and assertion is kept, and the "no path loops" rows now also assert `cutsSentBack(...) === []`. The two rows written with the code are real pins: "inputs that apply but do not arrive" dies to the unchecked retrace, and "among lines that repeat" dies to an unbounded tail. `smallAppRequestGolden` and its snapshot are untouched.
+- **Sound — scope and constraints.** `84398fb..b42a453` changes `turnHarness.ts`, three test files and the task file, nothing else. Nothing changed under `packages/`, `edits.ts`, the reply reader, the rehearsal, `artifactSink.ts` or slice 13's files. The reads are cut from `draftHtml` alone (C1). There is no credential or provider text path, no sandbox or CSP change, and no logging.
+- **Note 1 — reads re-cut where lines repeat can show a few lines more (or fewer) than were read** (`turnHarness.ts:215` `editSpan`, measured from text alone). Examples, run through the ledger:
+  - Read line 6 of `x a c a c b`, then insert `a c` after `x` (`"x\n"` → `"x\na\nc\n"`). The note shows lines 6–8 `a c b`. The true read is line 8 `b`; lines 6–7 are old lines 4–5, never read.
+  - A realistic one: read `function B` (lines 5–7, after a blank line), then add `function C` after `function A`, anchored on A's last lines. The note shows C (lines 5–8) as part of the read of B. The blank separator makes "after A" and "before B" the same text, and this is exactly the pinned "insertion at a read's first line opens it" view.
+  - The mirror case, LESS: a deletion of one of two equal lines can drop a read that survived.
+  
+  It never shows foreign text, and the line numbers are always current, which is what the note's lead-in promises ("taken again from the draft as it is now, so its line numbers are current"). The edit engine knows each edit's place, so a later slice could move reads by it. Imprecise, not untrue.
+- **Note 2 — the retrace's cost** (`:233`, plus two `split('\n')` of the file per edit in `editSpan`). It is linear per call, about one more pass of the engine plus 2k line splits for a call of k edits, and it cannot hang where the tool itself did not. Measured on a 327 KB app with a line read remembered:
+  - 64 calls of 20 exact edits: the tool's `applyEdits` took 172 ms, the ledger 737 ms.
+  - 64 calls of 20 indentation-rung edits: the tool took 9.0 s, the ledger 9.9 s.
+  - 64 calls of 20 line-ending-rung edits: the tool took 4.3 s, the ledger 5.0 s.
+  - One call of 1,000 exact edits: the tool took 100 ms, the ledger 602 ms.
+  
+  So an extreme but legal act can spend seconds of main-thread time here. That happens only where the tool's own engine already spends about as much, and it is spread across replies that each take far longer to generate. A realistic act (a few calls of a few edits) costs milliseconds, and single-edit calls skip the retrace. Recorded for slice 7 and the conductor; not a must-fix by my reading. If "seconds per act" is meant absolutely, this is the number to judge.
+- **Note 3 — "Seen, not changed"** (`:356`).
+  - A read with no `endLine` is remembered as 121 lines. The re-cut uses the same start and the same `toolResultChars` cap, so it mostly matches the original read. It shows less where the tool read more than 121 short lines. It can show more where later edits inside the read shrank it, or where lines were added at the file's end within the 121. Those extra lines are current and correctly numbered.
+  - A part-line read (`startChar`/`endChar`) is re-cut as its whole line(s) within the cap, so characters outside the part that was read can appear.
+  
+  Both are imprecise, not untrue: the code shown is the draft's, at its numbers. Both are older than this fix.
+- **Note 4** — the conductor's file records `ancestor=0` on its first line. I did not interpret it; the seven command exits are as listed above.
+- **Not checked**: a real provider or a real browser; the full suites (the conductor's rerun covers them); the webllm and host adapters' bodies; the hub server.
