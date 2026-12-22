@@ -170,8 +170,12 @@ export interface RehearseDeps {
   mounts: Store<RehearsalMount | undefined>;
   /** Whether a `RehearsalHost` is on the page to render a mount. */
   hostPresent(): boolean;
-  /** A throwaway driver holding `bytesBase64` under `namespace`; `undefined` when it cannot be opened. */
-  openSnapshot(namespace: string, bytesBase64: string): Promise<SnugDbDriver | undefined>;
+  /**
+   * A fresh memory driver that holds NOTHING: its own backend, never the file's. The copy of the
+   * app's data is put into it here (`openSnapshot`), so no caller of this seam decides what a
+   * throwaway holds — a test replaces the engine's locator and nothing else.
+   */
+  newThrowaway(): SnugDbDriver;
   mintNonce(): string;
   timing: RehearsalTiming;
 }
@@ -185,9 +189,12 @@ const hostFrame = (op: { op: 'export' } | { op: 'import'; bytesBase64: string })
   ...op,
 });
 
-async function openMemorySnapshot(namespace: string, bytesBase64: string): Promise<SnugDbDriver | undefined> {
-  const driver = createDbDriver({ backend: createMemoryBackend(), ...sqlJsEngineOptions() });
-  const imported = await driver.handle(namespace, hostFrame({ op: 'import', bytesBase64 }));
+const newMemoryThrowaway = (): SnugDbDriver => createDbDriver({ backend: createMemoryBackend(), ...sqlJsEngineOptions() });
+
+/** A throwaway driver holding a copy of `snapshot` under `namespace`; `undefined` when it cannot be opened (and it is closed). */
+async function openSnapshot(deps: RehearseDeps, namespace: string, snapshot: string): Promise<SnugDbDriver | undefined> {
+  const driver = deps.newThrowaway();
+  const imported = await driver.handle(namespace, hostFrame({ op: 'import', bytesBase64: snapshot }));
   if (imported.ok) return driver;
   await driver.close().catch(() => undefined);
   return undefined;
@@ -198,7 +205,7 @@ function defaultDeps(): RehearseDeps {
     getDb: getUserDb,
     mounts: rehearsalMountStore,
     hostPresent: () => hostsMounted > 0,
-    openSnapshot: openMemorySnapshot,
+    newThrowaway: newMemoryThrowaway,
     mintNonce: () => crypto.randomUUID(),
     timing: REHEARSAL_TIMING,
   };
@@ -247,7 +254,7 @@ async function observe(
   signal: AbortSignal | undefined,
 ): Promise<RehearsalObservation | undefined> {
   if (signal?.aborted === true || !deps.hostPresent()) return undefined;
-  const driver = await deps.openSnapshot(appId, snapshot);
+  const driver = await openSnapshot(deps, appId, snapshot);
   if (driver === undefined) return undefined;
 
   const nonce = deps.mintNonce();

@@ -60,10 +60,10 @@ let snapshots: SnugDbDriver[];
 function deps(over: Partial<RehearseDeps> = {}): Partial<RehearseDeps> {
   return {
     timing: TIMING,
-    openSnapshot: async (namespace, bytesBase64) => {
+    // The page's own throwaway but for the engine's locator (node's, not the bundler's). What goes
+    // INTO it — the copy of the app's data — is `rehearse.ts`'s own code in every row of this file.
+    newThrowaway: () => {
       const driver = createDbDriver({ backend: createMemoryBackend(), locateWasm });
-      const imported = await driver.handle(namespace, dbFrame({ op: 'import', bytesBase64 }));
-      if (!imported.ok) return undefined;
       snapshots.push(driver);
       return driver;
     },
