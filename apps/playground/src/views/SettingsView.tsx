@@ -34,7 +34,10 @@ import {
   getByokKey,
   setAnthropicEffort,
   setByokKey,
+  setLocalLimits,
   setLocalUrl,
+  useLocalLimits,
+  validateLocalLimitsInput,
   setMode,
   setModel,
   setProvider,
@@ -210,6 +213,7 @@ export function SettingsView(): ReactElement {
                   )}
                   <LocalEndpointBand url={localUrl} />
                 </div>
+                <LocalLimitsFields />
                 {/* The old standalone model card's LOCAL half, moved in-section
                     (TASK-20260821 AC11): same ids, same states, same hints. */}
                 <div className="field settings-row">
@@ -717,6 +721,88 @@ function ClaudeKeyModelRows(): ReactElement {
         </div>
       ) : null}
     </>
+  );
+}
+
+/**
+ * THE DECLARED LOCAL LIMITS (TASK-20261221-proven-updates S13, AC12). Snug cannot know a local
+ * model's context window or output limit, and such servers cut input that is too long without a
+ * word, so the builder is cautious until a person declares the two numbers. They are checked HERE,
+ * where they are typed (`validateLocalLimitsInput`): while anything is wrong nothing is declared and
+ * the sentence beside the field says what to fix. Both empty = the cautious defaults.
+ */
+function LocalLimitsFields(): ReactElement {
+  const stored = useLocalLimits();
+  const [windowText, setWindowText] = useState(stored === undefined ? '' : String(stored.contextTokens));
+  const [outputText, setOutputText] = useState(stored === undefined ? '' : String(stored.maxOutputTokens));
+  const [touched, setTouched] = useState(false);
+
+  // A file import or a sync pull replaces what the store holds: show it. Drafts that already parse to
+  // the stored pair (or are invalid while nothing is stored) are left alone — that is the user typing.
+  useEffect(() => {
+    const parsed = validateLocalLimitsInput(windowText, outputText).declared;
+    if (parsed?.contextTokens === stored?.contextTokens && parsed?.maxOutputTokens === stored?.maxOutputTokens) return;
+    setWindowText(stored === undefined ? '' : String(stored.contextTokens));
+    setOutputText(stored === undefined ? '' : String(stored.maxOutputTokens));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a change of the stored pair resyncs the drafts
+  }, [stored?.contextTokens, stored?.maxOutputTokens]);
+
+  const apply = (nextWindow: string, nextOutput: string): void => {
+    setWindowText(nextWindow);
+    setOutputText(nextOutput);
+    setTouched(true);
+    setLocalLimits(validateLocalLimitsInput(nextWindow, nextOutput).declared);
+  };
+  const result = touched ? validateLocalLimitsInput(windowText, outputText) : undefined;
+
+  return (
+    <div className="field settings-row" data-testid="local-limits">
+      <div>
+        <label htmlFor="local-context-window">context window (tokens)</label>
+        <input
+          id="local-context-window"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={windowText}
+          onChange={(event) => apply(event.target.value, outputText)}
+          placeholder="32768"
+          aria-invalid={result?.windowError !== undefined}
+          aria-describedby={result?.windowError !== undefined ? 'local-context-window-hint local-context-window-error' : 'local-context-window-hint'}
+        />
+        {result?.windowError !== undefined ? (
+          <span className="error-note" id="local-context-window-error" role="alert">
+            {result.windowError}
+          </span>
+        ) : null}
+      </div>
+      <div>
+        <label htmlFor="local-max-output">max output (tokens)</label>
+        <input
+          id="local-max-output"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={outputText}
+          onChange={(event) => apply(windowText, event.target.value)}
+          placeholder="8192"
+          aria-invalid={result?.outputError !== undefined}
+          aria-describedby={result?.outputError !== undefined ? 'local-context-window-hint local-max-output-error' : 'local-context-window-hint'}
+        />
+        {result?.outputError !== undefined ? (
+          <span className="error-note" id="local-max-output-error" role="alert">
+            {result.outputError}
+          </span>
+        ) : null}
+      </div>
+      <span className="hint" id="local-context-window-hint">
+        your local model’s context window is the most text it reads at once, and its max output is the most it writes in one reply; both are
+        in tokens, and your server’s settings or the model’s card list them (in Ollama, num_ctx is the window). leave both empty and Snug stays
+        cautious: it assumes a 32,768-token window, asks for at most 8,192 tokens back, and works on an existing app through a map instead of
+        sending its code whole. declare them and Snug uses what you say, so a small app is sent whole again and a bigger model gets bigger
+        shares. a window under about 16,000 tokens is too small to work on an existing app; keep the max output well under half of the window.
+      </span>
+    </div>
   );
 }
 

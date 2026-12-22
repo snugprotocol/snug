@@ -8,7 +8,7 @@
 //   openai     the table, then the stated default (no list is fetched for an OpenAI key).
 //   chatgpt    the stated default: the plan's models are the account's and no ceiling is listed.
 //   local      the stated default — 8,192 out and NO window — unless a person declared limits for
-//              the model. SLICE 13 adds that list in `knownLimitsFor` below; nothing else moves.
+//              their local model in Settings (slice 13): `knownLimitsFor` below answers them.
 //   webllm, host, demo → undefined: no limits seam. Slice 12 budgets the tool-free brains from
 //              their own seats (the in-browser model's `context_window_size`, the host's byte cap).
 //
@@ -23,6 +23,7 @@ import { OPENAI_DEFAULT_MODEL, modelLimits, type KnownModelLimits } from '@snugp
 
 import { anthropicModelInfo, resolveAnthropicModel } from '../state/anthropicModels.js';
 import { resolveChatgptModel } from '../state/chatgptPlan.js';
+import { declaredLocalLimits } from '../state/mode.js';
 // Type-only: `adapter.ts` imports this module at run time.
 import type { AdapterKind } from './adapter.js';
 import type { TurnLimits } from './contextBudget.js';
@@ -38,6 +39,13 @@ function knownLimitsFor(kind: TurnLimits['kind'], model: string | undefined): re
   if (kind === 'anthropic') {
     const listed = anthropicModelInfo(model);
     return listed !== undefined ? [listed] : undefined;
+  }
+  if (kind === 'local') {
+    // What the person DECLARED for their local model (Settings; validated where typed, held behind
+    // the endpoint-confirm guard by `declaredLocalLimits`). It is for whichever model the local
+    // endpoint serves, so the entry carries the id this lookup was asked for.
+    const declared = declaredLocalLimits();
+    return declared !== undefined ? [{ id: model ?? '', maxInputTokens: declared.contextTokens, maxTokens: declared.maxOutputTokens }] : undefined;
   }
   return undefined;
 }
