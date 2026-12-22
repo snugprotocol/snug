@@ -17,12 +17,12 @@ import { APP_HTML_TOO_LARGE_CODE, renderAppContextBlock, renderAppWorkspaceBlock
 import { buildAppMap, renderAppMap } from './appMap.js';
 import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
 import { BUDGET_TABLE, appViewFor, calibrateCharsPerToken, contextBudgetFor, fitHistory, messagesChars, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
-import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } from './edits.js';
+import { describeReplyFault, mintFrameToken, parseEditBlocks, readFramedReply, type FrameToken } from './edits.js';
 import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
 import { HARNESS_LIMITS, LANE_SEGMENT_ROUND_TRIPS, createActAllowance, createActLedger, failingWindow, loweredTokens, renderHandoffNote, runBuilderTurn, type ActAllowance, type Handoff, type TurnSegment } from './turnHarness.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
-import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
+import { PROMPT_TOO_LARGE_CODE, appTooLargeForSeatMessage, fitHostTurn, promptTooLargeMessage, webllmSeat, type HostBudget, type HostTurnRung } from './promptBudget.js';
 import {
   CHECKING_UPDATE_ACTIVITY,
   FRESH_CONTEXT_ACTIVITY,
@@ -36,6 +36,7 @@ import {
   type UnchangedReason,
 } from './turnOutcome.js';
 import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
+import { TEXT_WORKSPACE, answerReadRequests, parseReadRequests, roundsLeftFor, textWorkspaceRungs, type ReadRequests } from './workspaceText.js';
 import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt, type HandoffCause } from './workspaceTools.js';
 
 export { CHECKING_UPDATE_ACTIVITY, type BuildOutcome, type BuildStopReason } from './turnOutcome.js';
@@ -353,12 +354,24 @@ export interface DirectBuilderOptions {
    * person's declared local limits arrive (slice 13), never here.
    */
   limits?: (kind: AdapterKind, model: string | undefined) => TurnLimits | undefined;
+  /**
+   * The SEAT a brain's prompts are measured on (AC20): the most one prompt may measure, and the
+   * ruler. Injectable for tests; the default is the brain's own — a host brain's cap and ruler
+   * from the platform seat, the in-browser model's context window (`webllmSeat`), and none for
+   * every brain that has a limits seam instead.
+   */
+  seat?: HostBudget;
 }
 
 const formatCount = (n: number): string => n.toLocaleString('en-US');
 
 /** A direct turn that was asked for after its act had spent everything one act may spend (AC17). */
 export const ACT_ALLOWANCE_SPENT_CODE = 'ACT_ALLOWANCE_SPENT';
+
+/** What a tool-free brain is told when it asks to see more of the app and no round of requests is left (AC20). */
+const NO_ROUNDS_LEFT = 'Your reply asked to see more of the app, and this turn has no rounds of requests left: nothing more can be shown. Make the change now with what you were shown, in this turn’s reply frame — or say plainly why it cannot be made.';
+/** …and what the turn says when it ends there. */
+const STILL_ASKING = 'the model was still asking to see parts of the app when this request had used the model calls it may make';
 
 /** A map one character long: what the workspace block weighs WITHOUT its map is its length less this. */
 const MAP_SLOT = '·';
@@ -565,10 +578,24 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         [APP_READ_TOOL_NAME]: READING_APP_ACTIVITY,
         [APP_SEARCH_TOOL_NAME]: SEARCHING_APP_ACTIVITY,
       };
-      const hostBudget =
-        options.mode === 'host' && pinnedBrain?.kind === 'host' && pinnedBrain.maxPromptBytes !== undefined && pinnedBrain.promptBytes !== undefined
-          ? { maxPromptBytes: pinnedBrain.maxPromptBytes, promptBytes: pinnedBrain.promptBytes }
-          : undefined;
+      // THE SEAT (AC20): what one prompt may measure, on the ruler that measures what is sent. A
+      // host brain's is the platform's (its cap, and the kit's own shaper — a cap with no ruler is
+      // never budgeted); the in-browser model's is its context window. Every call of a brain
+      // that has one is fitted to it before it is made.
+      const seat: HostBudget | undefined =
+        options.seat ??
+        (isWebllm
+          ? webllmSeat()
+          : options.mode === 'host' && pinnedBrain?.kind === 'host' && pinnedBrain.maxPromptBytes !== undefined && pinnedBrain.promptBytes !== undefined
+            ? { maxPromptBytes: pinnedBrain.maxPromptBytes, promptBytes: pinnedBrain.promptBytes }
+            : undefined);
+      /**
+       * THE TEXT WORKSPACE of the act (AC20; `workspaceText.ts`): the answers to the read requests
+       * a tool-free brain has made, as they are shown in the next call's block, and the rounds
+       * answered. A change that reaches the draft empties the windows — their line numbers are
+       * the old file's — and what was read is then cut again, from the draft, by the ledger.
+       */
+      const reading: { windows: string[]; roundsUsed: number; askedPast: boolean } = { windows: [], roundsUsed: 0, askedPast: false };
 
       /** The reply texts of the act's calls, in order — one message for the user (AC17). */
       const texts: string[] = [];
@@ -588,41 +615,99 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         form?: ReplyFrameForm;
         /** The call works through the app's map: it is sent the workspace tool list (AC14). Fixed for the whole call. */
         workspace?: boolean;
+        /**
+         * A tool-free brain's call on an app that exists (AC20): where the whole view does not fit
+         * the seat, the same call goes out with the app's MAP in text. `draft` says the code is the
+         * turn's draft, not the installed version; `seed` is the last message on that rung, when it
+         * is not the call's own (a note that carries the windows read, which the whole view does
+         * not need).
+         */
+        text?: { draft: boolean; seed?: string };
       }
       type Called =
-        | { sent: true; result: AgentTurnResult; stop: BuildStopReason; token?: FrameToken; form?: ReplyFrameForm }
-        | { sent: false; why: 'host-fit'; bytes: number; maxPromptBytes: number }
+        | {
+            sent: true;
+            result: AgentTurnResult;
+            stop: BuildStopReason;
+            token?: FrameToken;
+            form?: ReplyFrameForm;
+            /** What went out, as it was measured — and whether it showed the app as its map in text. */
+            system: string;
+            messages: AdapterMessage[];
+            mapped: boolean;
+          }
+        /** `mapped`: the map in text was among the ways tried, and none fitted. */
+        | { sent: false; why: 'host-fit'; bytes: number; maxPromptBytes: number; mapped: boolean }
         /** The act has no segment left to draw (AC17): the call is not made. */
         | { sent: false; why: 'allowance' };
       /** The paragraph break a later call's — or a later segment's — text opens with: the user sees ONE message. */
       let lead = '';
+      /** How many replies of the act have said something — a read request included: it streamed, though it is no part of the answer. */
+      let replies = 0;
 
       const callModel = async (call: ModelCall): Promise<Called> => {
         if (!allowance.canBegin()) return { sent: false, why: 'allowance' };
+        // AC20: a brain without tools makes at most FOUR calls for one user act, the repair call
+        // included — a cap inside the act's one pool, counted where every call draws its segment.
+        if (toolFree && allowance.spent.segments >= TEXT_WORKSPACE.actCalls) return { sent: false, why: 'allowance' };
         // The app-attached context (code, schema, docs) rides as a per-turn system
         // suffix; the base layers stay byte-stable for the golden assembly tests.
-        let block = call.context;
         let lastMessage = call.seed;
         let token: FrameToken | undefined;
-        const form: ReplyFrameForm = call.form ?? 'either';
+        let form: ReplyFrameForm = call.form ?? 'either';
+        let turnSystem = call.context !== undefined ? `${system}${CONTEXT_SEPARATOR}${call.context}` : system;
+        let messages: AdapterMessage[] = [...call.history, { role: 'user', content: lastMessage }];
+        let mapped = false;
+        /** The system text of a block under this call's frame: the layers, the block, the frame — which closes it, after the code. */
+        const framed = (context: string | undefined, frame: string): string => `${system}${CONTEXT_SEPARATOR}${context !== undefined ? `${context}\n\n${frame}` : frame}`;
+        // The rungs below "the app whole" (AC20): its map in text, for a tool-free brain on a seat.
+        const view = toolFree && seat !== undefined && call.text !== undefined && tracked !== undefined && appNow !== undefined ? { app: appNow, html: tracked.html(), draft: call.text.draft } : undefined;
+        const roundsLeft = roundsLeftFor(allowance.spent.segments + 1, reading.roundsUsed);
         if (toolFree) {
           // EVERY TOOL-FREE CALL IS FRAMED (AC7): its own token, absent from everything else this
           // call sends — the system layers, the code shown, the history, the message — so no line
           // the model copies from any of it is a marker line of this call. The frame closes the
           // per-turn block, after the code; it never enters a cached layer.
-          token = mintFrameToken([system, call.context ?? '', ...call.history.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))), call.seed].join('\n'));
-          const frame = renderReplyFrame(token, form);
-          block = call.context !== undefined ? `${call.context}\n\n${frame}` : frame;
-          if (call.compose !== undefined) lastMessage = call.compose(token);
+          let against = [system, call.context ?? '', ...call.history.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))), call.seed].join('\n');
+          for (;;) {
+            token = mintFrameToken(against);
+            const minted = token;
+            form = call.form ?? 'either';
+            lastMessage = call.compose !== undefined ? call.compose(minted) : call.seed;
+            turnSystem = framed(call.context, renderReplyFrame(minted, form));
+            messages = [...call.history, { role: 'user', content: lastMessage }];
+            mapped = false;
+            if (seat === undefined) break;
+            // Budget or refuse on the seat (TASK-20260905-binding-a-artifacts AC3; AC20): measured
+            // on the identical string the adapter sends, history dropped oldest-first, the app's
+            // html never cut — whole, then its map in text, then a named refusal with zero calls.
+            const blocksFrame = renderReplyFrame(minted, 'blocks');
+            const mapSeed = call.text?.seed !== undefined ? { message: call.text.seed } : {};
+            const rungs: HostTurnRung[] =
+              view === undefined
+                ? []
+                : textWorkspaceRungs({ ...view, reads: reading.windows.join('\n\n'), roundsLeft, mapChars: budget.mapChars, frame: (context) => framed(context, blocksFrame) }).map((build) => ({ system: build, ...mapSeed }));
+            const fitted = fitHostTurn({ system: turnSystem, history: call.history, message: lastMessage, rungs }, seat);
+            if (!fitted.ok) return { sent: false, why: 'host-fit', bytes: fitted.bytes, maxPromptBytes: fitted.maxPromptBytes, mapped: view !== undefined };
+            mapped = fitted.rung > 0;
+            // A text-workspace call takes edit blocks only: a whole document there is `wrong-form`.
+            if (mapped) form = 'blocks';
+            turnSystem = fitted.system;
+            messages = fitted.messages;
+            // The token stands on the frame's lines only. The map's own words and the windows are
+            // cut from the draft, which the token was minted against; should it occur in what
+            // went out all the same, it is minted again against that text too.
+            const beforeFrame = turnSystem.slice(0, turnSystem.lastIndexOf(mapped ? blocksFrame : renderReplyFrame(minted, form)));
+            if (!beforeFrame.includes(minted)) break;
+            against = `${against}\n${beforeFrame}`;
+          }
+        } else if (seat !== undefined) {
+          // A brain WITH tools on a capped seat: the first request is measured as given.
+          const fitted = fitHostTurn({ system: turnSystem, history: call.history, message: lastMessage }, seat);
+          if (!fitted.ok) return { sent: false, why: 'host-fit', bytes: fitted.bytes, maxPromptBytes: fitted.maxPromptBytes, mapped: false };
+          messages = fitted.messages;
         }
-        const turnSystem = block !== undefined ? `${system}${CONTEXT_SEPARATOR}${block}` : system;
-        // Budget or refuse under a capped host brain (TASK-20260905-binding-a-artifacts
-        // AC3): measured on the identical string the host adapter sends (the seat's own
-        // ruler), history dropped oldest-first, the app's html never cut — a named refusal
-        // with zero adapter calls when nothing fits. No ruler on the seat → no budget.
-        const fitted = hostBudget !== undefined ? fitHostTurn({ system: turnSystem, history: call.history, message: lastMessage }, hostBudget) : undefined;
-        if (fitted !== undefined && !fitted.ok) return { sent: false, why: 'host-fit', bytes: fitted.bytes, maxPromptBytes: fitted.maxPromptBytes };
-        lead = texts.length > 0 ? '\n\n' : '';
+        lead = replies > 0 ? '\n\n' : '';
         // THE CALL RUNS AS SEGMENTS (AC17, AC18 — `turnHarness.ts`): one conversation while it
         // fits, then a fresh one seeded with the handoff note, each drawn from the act's allowance.
         const run = await runBuilderTurn({
@@ -631,7 +716,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           allowance,
           first: {
             system: turnSystem,
-            messages: fitted !== undefined ? fitted.messages : [...call.history, { role: 'user', content: lastMessage }],
+            messages,
             // One list for the whole segment: a tool list never changes inside a conversation.
             tools: call.workspace === true ? workspaceTools() : tools,
           },
@@ -698,14 +783,17 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
                 : result.stopReason === 'max_tokens'
                   ? 'max_tokens'
                   : 'end';
-        return { sent: true, result, stop, ...(token !== undefined ? { token, form } : {}) };
+        return { sent: true, result, stop, system: turnSystem, messages, mapped, ...(token !== undefined ? { token, form } : {}) };
       };
 
       /** Why the latest tool-free reply is not a change. `retry` carries the miss a second call can be told about. */
       interface Unread {
         reason: UnchangedReason;
         detail?: string;
-        retry?: { miss: Extract<AppChange, { kind: 'miss' }>; token: FrameToken; form: ReplyFrameForm };
+        /** What a second call is told was wrong, in the words of ITS OWN token — and the form it is asked in. */
+        retry?: { words: (token: FrameToken) => string; form: ReplyFrameForm };
+        /** The reply asked to see parts of the app (AC20), and a round is left to answer it in. */
+        asked?: ReadRequests;
       }
       let last: Extract<Called, { sent: true }> | undefined;
       let failure: Extract<AgentTurnResult, { ok: false }> | undefined;
@@ -718,20 +806,41 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const readReply = async (called: Extract<Called, { sent: true }>): Promise<Unread | undefined> => {
         if (!called.result.ok || called.token === undefined || called.form === undefined) return undefined;
         const { token, form } = called;
-        const change = extractAppChange(called.result.text, tracked?.html(), token, form);
         const natural = called.stop === 'end';
+        reading.askedPast = false;
+        // A TEXT-WORKSPACE REPLY IS A READ REQUEST OR A CHANGE, NEVER BOTH (AC20). The read block is
+        // looked for first — nothing outside a framed unit is otherwise read — and it yields only to
+        // a frame that reads as a complete, counted change: a frame that is damaged, cut or
+        // miscounted applies nothing, and the requests beside it are answered instead. A reply a
+        // limit cut is not answered at all: it ends the turn, as every cut tool-free reply does.
+        if (called.mapped && natural && tracked !== undefined) {
+          const asked = parseReadRequests(called.result.text);
+          if (asked !== undefined && readFramedReply(called.result.text, token, form).kind !== 'edits') {
+            // (`roundsLeftFor` is what this call's block stated: a round is answered only if it said one was left.)
+            if (roundsLeftFor(allowance.spent.segments, reading.roundsUsed) > 0) return { reason: 'no-change', asked };
+            reading.askedPast = true;
+            return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words: () => NO_ROUNDS_LEFT, form } };
+          }
+        }
+        const change = extractAppChange(called.result.text, tracked?.html(), token, form);
         if (change.kind === 'miss' && change.reason === 'none') return undefined; // a plain answer: no change was sent
         // The reply SENT a change — this brain's file call (ruling 1), whether or not it can be read or lands.
         act.fileCalls += 1;
         if (change.kind === 'miss') {
           if (change.reason === 'unchanged') return { reason: 'no-change' };
           // What the text shows of a cut is also what a model does on its own: the stop reason decides the name.
-          return natural ? { reason: 'incomplete-reply', retry: { miss: change, token, form } } : { reason: 'cut-off' };
+          // (An edit that did not apply is told with the nearest lines of the real file — `describeEditFailure`.)
+          const miss = change;
+          const words = (fresh: FrameToken): string => (miss.fault !== undefined ? describeReplyFault(miss.fault, fresh, form) : miss.message.split(token).join(fresh));
+          return natural ? { reason: 'incomplete-reply', retry: { words, form } } : { reason: 'cut-off' };
         }
         if (!natural) return { reason: 'cut-off' };
         try {
           if (tracked !== undefined) {
             tracked.apply(change.html, change.kind === 'edits' ? { edits: parseEditBlocks(called.result.text, token, form).edits } : { title: change.title });
+            // The windows shown so far were cut from the file as it was: a later call is shown the
+            // draft's — what was read is cut again from it (the ledger), never replayed stale.
+            reading.windows = [];
           } else {
             noteWritten(await options.sink.write(change.html, change.title));
           }
@@ -750,8 +859,49 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           failure = called.result;
           return;
         }
-        if (called.result.text !== '') texts.push(called.result.text);
+        if (called.result.text !== '') replies += 1;
         if (toolFree && called.stop !== 'aborted') unread = await readReply(called);
+        // ONE message for the user (AC17): what the model said — not its requests to see code.
+        if (called.result.text !== '' && (unread as Unread | undefined)?.asked === undefined && !reading.askedPast) texts.push(called.result.text);
+      };
+
+      /**
+       * A CALL AND THE READ ROUNDS IT EARNS (AC20). A tool-free brain shown the app's map may answer
+       * with read requests: each is answered from the DRAFT, inside the room the seat has left, and
+       * the SAME call is made again — rebuilt from the request, the map and the windows so far,
+       * never appended to. It ends when a reply is not a request, when no round is left, or when the
+       * act has no call left.
+       */
+      const converse = async (call: ModelCall): Promise<Called> => {
+        let called = await callModel(call);
+        while (called.sent) {
+          await absorb(called);
+          const asked = (unread as Unread | undefined)?.asked;
+          if (asked === undefined || tracked === undefined || seat === undefined || signal.aborted) break;
+          const sent = called;
+          const unitsOf = (words: string): number => seat.promptBytes(`${sent.system}${words}`, sent.messages) - seat.promptBytes(sent.system, sent.messages);
+          // What the seat has left beside everything this call held — the next call holds the same,
+          // and the answers — shared with the rounds still to come.
+          const roundsAfter = roundsLeftFor(allowance.spent.segments + 1, reading.roundsUsed + 1);
+          const free = seat.maxPromptBytes - seat.promptBytes(called.system, called.messages) - TEXT_WORKSPACE.slackUnits;
+          const answered = answerReadRequests(tracked.html(), asked, { units: Math.floor(free / (roundsAfter + 1)), unitsOf });
+          reading.roundsUsed += 1;
+          reading.windows.push(...answered.answers);
+          // Remembered like a tooled brain's reads: a repair note cuts them again from the draft.
+          for (const read of answered.reads) ledger.noteToolCall(APP_READ_TOOL_NAME, read);
+          handlers.onActivity?.(answered.reads.length > 0 || !answered.searched ? READING_APP_ACTIVITY : SEARCHING_APP_ACTIVITY);
+          unread = undefined;
+          const next = await callModel(call);
+          if (!next.sent) {
+            // The round was answered and no call could carry it (the act's calls, or the seat): the
+            // turn ends mid-work, and says so. What is returned is the call that WAS made.
+            reading.askedPast = true;
+            unread = { reason: 'incomplete-reply', detail: STILL_ASKING };
+            break;
+          }
+          called = next;
+        }
+        return called;
       };
 
       /**
@@ -768,7 +918,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           // A turn that could change the app and whose last reply a limit cut — or that the host
           // ended at the act's allowance — did not finish: unless a version landed it says the app
           // was not changed, whatever the reply's words claim (slice 14, item 1).
-          endedEarly: toolOverride === undefined && (stop === 'max_tokens' || stop === 'context_window' || stop === 'allowance'),
+          // So did a turn whose last reply was still asking to see the app when the host had no
+          // round, or no call, left to answer it in (AC20): the host ended it mid-work.
+          endedEarly: (toolOverride === undefined && (stop === 'max_tokens' || stop === 'context_window' || stop === 'allowance')) || reading.askedPast,
         };
       };
       // A stopped turn shows no notice — stopping is the user's own act — but says truly whether it had tried.
@@ -788,7 +940,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // share at all: a host's own brain is judged by the host's ruler (`fitHostTurn`, below) —
       // slice 12 gives it its rungs — and the demo brain is a fixed script that reads nothing it
       // is sent, whose one answer to a change of an existing app is its sink's named refusal (AC10).
-      const wholeFileChars = (): number => (options.mode === 'host' || brainKind === 'demo' ? Number.POSITIVE_INFINITY : budget.wholeFileChars);
+      // (A brain without tools is judged by its SEAT, per call, in `callModel`: whole where the
+      // request fits it, else the app's map in text, else a named refusal — slice 12, AC20.)
+      const wholeFileChars = (): number => (options.mode === 'host' || toolFree || brainKind === 'demo' ? Number.POSITIVE_INFINITY : budget.wholeFileChars);
       const canWorkspace = !toolFree && toolOverride === undefined;
       // THE BLOCK IS RENDERED FROM THE DRAFT (slices 13 and 14, item 1). The surface gathered the
       // app's code a moment before the draft was opened; when another update installed a version
@@ -822,8 +976,29 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const showApp = (when: 'first' | 'later' | 'repair' | 'handoff', lastMessage: string, replayed: readonly AdapterMessage[]): Shown | undefined => {
         if (tracked === undefined || appNow === undefined) return { context: contextBlock, workspace: false };
         const html = tracked.html();
-        const view = appViewFor(html.length, wholeFileChars(), canWorkspace);
         const asDraft = when === 'repair' || act.edits > 0;
+        let view = appViewFor(html.length, wholeFileChars(), canWorkspace);
+        // The block of a WHOLE view, as this call would send it.
+        const wholeBlock = (): string | undefined =>
+          when === 'repair' || (act.edits > 0 && when !== 'first')
+            ? // A repair's block — and, once the act has changed the draft, a later call's and a fresh segment's — is rebuilt from the draft.
+              renderAppContextBlock(appNow!, html, { toolFree, draft: true })
+            : // A fresh segment's block is always rendered again: its head was just read from the database.
+              when === 'handoff' || moved
+              ? renderAppContextBlock(appNow!, html, { toolFree })
+              : contextBlock;
+        if (view === 'whole' && !toolFree) {
+          // WHOLE MODE HAS THE ROOM CHECK THE MAP HAS (slice 12, item 9): on a window that is KNOWN,
+          // a file small enough for the whole-file share is still not sent where the request it
+          // makes — the layers, the tool definitions, the block, every message — does not fit.
+          // It is then worked on through its map, or refused by name, like any file too large.
+          const block = wholeBlock();
+          const room = workspaceRoomChars(budget, {
+            fixedChars: system.length + toolDefsChars(tools) + (block !== undefined ? CONTEXT_SEPARATOR.length + block.length : 0) + messagesChars(replayed) + lastMessage.length,
+            windowChars: 0,
+          });
+          if (room !== undefined && room < 0) view = canWorkspace ? 'workspace' : 'refuse';
+        }
         if (view === 'workspace') {
           // The map takes its share of the window — or, on a window that is KNOWN to be small,
           // what is left once EVERYTHING ELSE this request holds and one read window are set
@@ -840,16 +1015,11 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           if (mapText === '') return undefined;
           return { context: renderAppWorkspaceBlock(appNow, html, mapText, { draft: asDraft }), workspace: true };
         }
-        if (view === 'refuse' && when === 'first') return undefined;
-        // Whole. (A draft that grew past the share under a brain with no tools is still sent
-        // whole on a later call, as before this slice: its first call fitted.)
-        if (when === 'repair') return { context: renderAppContextBlock(appNow, html, { toolFree, draft: true }), workspace: false };
-        // Once the act has changed the draft, a later call's block — and a fresh segment's — is rebuilt from it.
-        if (act.edits > 0 && when !== 'first') return { context: renderAppContextBlock(appNow, html, { toolFree, draft: true }), workspace: false };
-        // A fresh segment's block is always rendered again: its head was just read from the database.
-        if (when === 'handoff' || moved) return { context: renderAppContextBlock(appNow, html, { toolFree }), workspace: false };
-        return { context: contextBlock, workspace: false };
+        if (view === 'refuse') return undefined;
+        return { context: wholeBlock(), workspace: false };
       };
+      /** A tool-free call on an app that exists may go out as the app's map in text (AC20): what `callModel` needs to build that rung. */
+      const asText = (when: 'first' | 'later' | 'repair'): Pick<ModelCall, 'text'> => (toolFree && tracked !== undefined && appNow !== undefined ? { text: { draft: when === 'repair' || act.edits > 0 } } : {});
 
       // ---- THE HANDOFF (AC17, AC18). A conversation that cannot go on — it crossed the handoff
       // line, its reply was cut, the provider refused it for its size — is not continued: the
@@ -857,10 +1027,25 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // rebuilt from the draft. Possible only where the builder owns the app's side of the turn:
       // its own tool set, an app that existed before the turn, the block's parts — and no host
       // ruler, which measures a first request and nothing after it.
-      const segmentable = tracked !== undefined && app !== undefined && canWorkspace && hostBudget === undefined;
-      /** The note's size cap: a fixed share of the handoff line (`HARNESS_LIMITS.noteSharePct`). */
+      const segmentable = tracked !== undefined && app !== undefined && canWorkspace && seat === undefined;
+      /** How many characters of plain text one unit of the seat holds: one for a byte ruler, about three for a token count. */
+      const seatCharsPerUnit = (): number => (seat === undefined ? 1 : Math.max(1, Math.floor(300 / Math.max(1, seat.promptBytes('x'.repeat(300), [])))));
+      /**
+       * The note's size cap: a fixed share of the handoff line (`HARNESS_LIMITS.noteSharePct`) —
+       * or, for a brain without tools on a seat, a share of what the seat has left beside the
+       * system layers (`TEXT_WORKSPACE.noteSharePct`): its repair note must fit the seat with a block beside it.
+       */
       const noteCap = (): number | undefined =>
-        budget.handoffTokens !== undefined ? Math.floor((budget.handoffTokens * budget.charsPerToken * HARNESS_LIMITS.noteSharePct) / 100) : undefined;
+        toolFree && seat !== undefined
+          ? Math.max(0, Math.floor(((seat.maxPromptBytes - seat.promptBytes(system, [])) * TEXT_WORKSPACE.noteSharePct) / 100) * seatCharsPerUnit())
+          : budget.handoffTokens !== undefined
+            ? Math.floor((budget.handoffTokens * budget.charsPerToken * HARNESS_LIMITS.noteSharePct) / 100)
+            : undefined;
+      /** One read window inside a note: the budget's, and on a seat never more than the reads' share of the note. */
+      const noteResultChars = (): number => {
+        const cap = toolFree && seat !== undefined ? noteCap() : undefined;
+        return cap === undefined ? budget.toolResultChars : Math.max(WORKSPACE_CAPS.minResultChars, Math.min(budget.toolResultChars, Math.floor((cap * HARNESS_LIMITS.readsSharePct) / 100)));
+      };
       /**
        * The ONE message of a fresh conversation, host-written: the request, the model's last note,
        * the edit ledger (tool inputs), what else the act did, the windows last read cut again from
@@ -868,8 +1053,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
        * thread history. No map: the block carries it. Nothing of a tool's output, a provider's
        * error or a connection's data is in it (C1).
        */
-      const handoffNote = (cause: HandoffCause, lastError: string, withHistory: boolean, extraReads?: string): string => {
-        const workspace = tracked !== undefined && appViewFor(tracked.html().length, wholeFileChars(), canWorkspace) === 'workspace';
+      const handoffNote = (cause: HandoffCause, lastError: string, withHistory: boolean, extraReads?: string, mapped = false): string => {
+        const workspace = mapped || (tracked !== undefined && appViewFor(tracked.html().length, wholeFileChars(), canWorkspace) === 'workspace');
         return renderHandoffNote({
           cause,
           request: message,
@@ -880,7 +1065,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           extraReads: workspace ? extraReads : undefined,
           lastError,
           maxChars: noteCap(),
-          maxResultChars: budget.toolResultChars,
+          maxResultChars: noteResultChars(),
         });
       };
       const handoffSegment = async (handoff: Handoff): Promise<TurnSegment | undefined> => {
@@ -904,24 +1089,31 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const shown = showApp('first', message, history);
       if (shown === undefined) {
         // NOTHING CAN BE SENT THAT IS NOT A CUT FILE (AC8): refused by name, before any model call.
-        // Two ways here, and no other: a brain with no tools cannot read the file in parts; or the
-        // model's stated window has no room for the head, the map and one read window beside the
-        // instructions and the conversation this call replays.
+        // One way here, and no other: the model's STATED window has no room for the request — not
+        // for the code whole, and not for the head, the map and one read window — beside the
+        // instructions and the conversation this call replays. (A brain without tools is judged
+        // by its seat instead: its refusal is the next one down.)
         const chars = tracked?.html().length ?? 0;
         draft?.discard();
         return {
           ok: false,
           code: APP_HTML_TOO_LARGE_CODE,
-          message: canWorkspace
-            ? `this model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''} has no room for this app’s outline and one part of its code beside the builder’s own instructions and this conversation — nothing was asked of the model and the app is unchanged. Choose a model with a larger context window`
-            : `this app’s code is ${formatCount(chars)} characters — more than the ${formatCount(wholeFileChars())} this brain can be sent whole, and it is never sent cut — so nothing was asked of the model and the app is unchanged`,
+          message: `${
+            limitsNow?.kind === 'local' && limitsNow.limits.source === 'known'
+              ? `the context window declared for the local model in Settings${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request, once the reply’s share is set aside)` : ''}`
+              : `this model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''}`
+          } has no room for this app’s ${chars <= budget.wholeFileChars ? 'code, or even its outline and one part of it,' : 'outline and one part of its code'} beside the builder’s own instructions and this conversation — nothing was asked of the model and the app is unchanged. ${
+            limitsNow?.kind === 'local' && limitsNow.limits.source === 'known'
+              ? 'That window is a number typed in Settings: if the model can take more, declare a larger one there'
+              : 'Choose a model with a larger context window'
+          }`,
           retryable: false,
           stopReason: 'not-run',
           // The error line names this refusal; the outcome only records that nothing was attempted.
           outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
         };
       }
-      const first = await callModel({ context: shown.context, workspace: shown.workspace, history, seed: message, form: existing ? 'either' : 'document' });
+      const first = await converse({ context: shown.context, workspace: shown.workspace, history, seed: message, form: existing ? 'either' : 'document', ...asText('first') });
       if (!first.sent) {
         draft?.discard();
         if (first.why === 'allowance') {
@@ -935,17 +1127,28 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
             outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
           };
         }
+        if (first.mapped && seat !== undefined) {
+          // AC20: not whole, and no room for the map plus one window even with docs and schema
+          // shed — refused by name, with ZERO calls.
+          return {
+            ok: false,
+            code: APP_HTML_TOO_LARGE_CODE,
+            message: appTooLargeForSeatMessage(tracked?.html().length ?? 0, seat),
+            retryable: false,
+            stopReason: 'not-run',
+            outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
+          };
+        }
         return {
           ok: false,
           code: PROMPT_TOO_LARGE_CODE,
-          message: promptTooLargeMessage(first.bytes, first.maxPromptBytes),
+          message: promptTooLargeMessage(first.bytes, first.maxPromptBytes, seat?.unit),
           retryable: false,
           stopReason: 'not-run',
           // The error line names this refusal; the outcome only records that nothing was attempted.
           outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
         };
       }
-      await absorb(first);
       if (signal.aborted) {
         draft?.discard(); // a stopped turn installs nothing
         return stoppedResult();
@@ -959,19 +1162,18 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const missed: Unread | undefined = unread;
       if (missed?.retry !== undefined && extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls) {
         extraCalls += 1;
-        const { miss, token: oldToken, form } = missed.retry;
-        const retry = await callModel({
+        const { words, form } = missed.retry;
+        // (A text-workspace turn's retry is rebuilt like its other calls: the map, the windows so
+        // far — and it may still be answered a round of requests, if one is left.)
+        await converse({
           // A call AFTER the first: its block is rebuilt from the draft once the act has changed it.
           context: showApp('later', message, history)?.context ?? contextBlock,
           history,
           seed: message,
           form,
-          compose: (token) => {
-            const words = miss.fault !== undefined ? describeReplyFault(miss.fault, token, form) : miss.message.split(oldToken).join(token);
-            return `${message}\n\n${fillWorkspacePrompt('builder-follow-up', { lastError: words }).trim()}`;
-          },
+          compose: (token) => `${message}\n\n${fillWorkspacePrompt('builder-follow-up', { lastError: words(token) }).trim()}`,
+          ...asText('later'),
         });
-        if (retry.sent) await absorb(retry);
       }
 
       // ---- THE FOLLOW-UP (AC5): a classified change request that ended, naturally, with nothing
@@ -1037,18 +1239,23 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         await refreshHead();
         // Where the block shows the map, not the code, the note adds the part of the draft the
         // check's error points into — under the FILE's line numbers (AC5).
-        const failing = hold.kind === 'start-up' ? failingWindow(tracked.html(), hold.reasons, budget.toolResultChars) : '';
-        const note = (withHistory: boolean): string => handoffNote('held', heldWordsForModel(hold), withHistory, failing);
+        const failing = hold.kind === 'start-up' ? failingWindow(tracked.html(), hold.reasons, noteResultChars()) : '';
+        // (A brain without tools: the note written for the MAP view carries the windows it had read,
+        // cut again from the draft, and the failing window; the one for the whole view needs neither.)
+        const note = (withHistory: boolean, mapped = false): string => handoffNote('held', heldWordsForModel(hold), withHistory, failing, mapped);
         // The draft WHOLE in the block where it fits the model's share; else its map, rebuilt from
         // the draft — the note carries none, so the map is sent once.
         // (A repair replays no messages: the thread's history rides inside the note itself.)
         const view = showApp('repair', note(true), []);
         if (view === undefined) break;
-        let repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(true) });
-        // Under a capped host the thread history is the one part the note can shed.
-        if (!repair.sent && repair.why === 'host-fit') repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(false) });
+        const repairCall = (withHistory: boolean): ModelCall => {
+          const mapView = asText('repair').text;
+          return { context: view.context, workspace: view.workspace, history: [], seed: note(withHistory), ...(mapView !== undefined ? { text: { ...mapView, seed: note(withHistory, true) } } : {}) };
+        };
+        let repair = await converse(repairCall(true));
+        // Under a capped seat the thread history is the one part the note can shed.
+        if (!repair.sent && repair.why === 'host-fit') repair = await converse(repairCall(false));
         if (!repair.sent) break;
-        await absorb(repair);
         if (signal.aborted || failure !== undefined || act.edits === before) break;
       }
 

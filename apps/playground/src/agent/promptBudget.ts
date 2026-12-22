@@ -8,8 +8,10 @@
 // shaper — lesson 2026-08-05: a bound re-derived upstream of the sent string is a second
 // bound, and the cap flips accept/refuse on one byte).
 //
-// The ladder: history dropped oldest-first, one message at a time; then a NAMED refusal.
-// The app's html is never cut — S11 arm F showed a context cut mid-file plus "write the
+// The ladder: history dropped oldest-first, one message at a time; then — where the caller
+// supplies them — the RUNGS below "as given" (TASK-20261221-proven-updates AC20: the app's map in
+// text in place of its code, then the map with docs and schema shed), each with its own history
+// walk; then a NAMED refusal. The app's html is never cut — S11 arm F showed a context cut mid-file plus "write the
 // ENTIRE file" returns a plausible full-length app whose tail the model invented, landing
 // as the next version. Docs and schema are read, not rewritten, so they truncate with the
 // marker upstream (HOST_CONTEXT_CAPS in `buildAppTurnContext`); the html cap there is
@@ -18,6 +20,7 @@
 import type { AdapterMessage } from '@snugprotocol/adapters';
 
 import type { CONTEXT_CAPS } from './appContext.js';
+import { WEBLLM_CONTEXT_WINDOW_TOKENS } from './webllm/model.js';
 
 /**
  * The refusal code. ONE string, homed here: the kit's `brains/errors.ts` imports it for the
@@ -74,30 +77,103 @@ export interface HostTurnInput {
   system: string;
   history: readonly AdapterMessage[];
   message: string;
+  /**
+   * The rungs below "as given" (AC20), tried in order — each only once the one before cannot fit
+   * with every history message dropped. Absent → the ladder is history, then the refusal.
+   */
+  rungs?: readonly HostTurnRung[];
 }
 
+/**
+ * Another way to show the same turn — the app's map in place of its code. `system` is handed
+ * `left`: what the seat has left, in the seat's own unit, once a system text of the rung's making
+ * rides with the messages being tried (negative: over). It answers a system text for which `left`
+ * is not negative, or `undefined` when the turn cannot be shown this way in that room. `message`
+ * replaces the turn's last message on this rung (a note written for this view).
+ */
+export interface HostTurnRung {
+  system: (left: (system: string) => number) => string | undefined;
+  message?: string;
+}
+
+/**
+ * A brain's SEAT: the most one prompt may measure, and the ruler that measures it. The names are
+ * the host kit's, where both come from the platform (`limits().maxPromptBytes`, the kit's own
+ * shaper). The in-browser model sits on the same seat with another unit (`webllmSeat`): its
+ * context window, in tokens.
+ */
 export interface HostBudget {
   maxPromptBytes: number;
   promptBytes: (system: string, messages: AdapterMessage[]) => number;
+  /** What the two numbers count. Absent → bytes (a host brain). */
+  unit?: 'bytes' | 'tokens';
 }
 
 export type FittedTurn =
-  | { ok: true; messages: AdapterMessage[]; bytes: number; droppedHistory: number }
+  /** `system` is the text to send and `rung` which way of showing the turn it is: 0 is "as given". */
+  | { ok: true; system: string; rung: number; messages: AdapterMessage[]; bytes: number; droppedHistory: number }
   | { ok: false; bytes: number; maxPromptBytes: number };
 
 const format = (n: number): string => n.toLocaleString('en-US');
 
 export function fitHostTurn(input: HostTurnInput, budget: HostBudget): FittedTurn {
-  let history = [...input.history];
-  let dropped = 0;
-  for (;;) {
-    const messages: AdapterMessage[] = [...history, { role: 'user', content: input.message }];
-    const bytes = budget.promptBytes(input.system, messages);
-    if (bytes <= budget.maxPromptBytes) return { ok: true, messages, bytes, droppedHistory: dropped };
-    if (history.length === 0) return { ok: false, bytes, maxPromptBytes: budget.maxPromptBytes };
-    history = history.slice(1);
-    dropped += 1;
+  const asGiven: HostTurnRung = { system: (left) => (left(input.system) >= 0 ? input.system : undefined) };
+  const rungs = [asGiven, ...(input.rungs ?? [])];
+  for (let rung = 0; rung < rungs.length; rung++) {
+    const message = rungs[rung]!.message ?? input.message;
+    let history = [...input.history];
+    let dropped = 0;
+    for (;;) {
+      const messages: AdapterMessage[] = [...history, { role: 'user', content: message }];
+      const system = rungs[rung]!.system((candidate) => budget.maxPromptBytes - budget.promptBytes(candidate, messages));
+      if (system !== undefined) {
+        const bytes = budget.promptBytes(system, messages);
+        // The ruler has the last word: a rung that answered a text which does not fit is no answer.
+        if (bytes <= budget.maxPromptBytes) return { ok: true, system, rung, messages, bytes, droppedHistory: dropped };
+      }
+      if (history.length === 0) break;
+      history = history.slice(1);
+      dropped += 1;
+    }
   }
+  // The size named is the turn's as it was GIVEN, with no history: what the person asked to send.
+  return { ok: false, bytes: budget.promptBytes(input.system, [{ role: 'user', content: input.message }]), maxPromptBytes: budget.maxPromptBytes };
+}
+
+/**
+ * The in-browser model's seat numbers, each with its reason (AC19: no number without one).
+ */
+export const WEBLLM_SEAT = {
+  /**
+   * Characters per token when nothing has counted them — the budget table's own estimate
+   * (`BUDGET_TABLE.charsPerToken`): low for prose, about right for code, so a request the seat
+   * admits is not one the engine then refuses.
+   */
+  charsPerToken: 3,
+  /**
+   * The share of the window kept for the reply. The window holds the prompt AND the reply; a
+   * tool-free reply is a read request or a few edit blocks, which a quarter of the pinned model's
+   * 4,096 tokens holds. Half — the tooled budget's reserve — would leave no room for an app's map
+   * at all beside the builder's own instructions.
+   */
+  replyReservePct: 25,
+} as const;
+
+/**
+ * The in-browser model's seat (AC20; addendum review, *S12*): it has no byte cap, so its budget
+ * is its context window — what a request may fill of it, counted in estimated tokens over the
+ * system text and every message, exactly what the engine is sent.
+ */
+export function webllmSeat(windowTokens: number = WEBLLM_CONTEXT_WINDOW_TOKENS): HostBudget {
+  return {
+    unit: 'tokens',
+    maxPromptBytes: Math.floor((windowTokens * (100 - WEBLLM_SEAT.replyReservePct)) / 100),
+    promptBytes: (system, messages) => {
+      let chars = system.length;
+      for (const message of messages) chars += message.content.length;
+      return Math.ceil(chars / WEBLLM_SEAT.charsPerToken);
+    },
+  };
 }
 
 /**
@@ -105,6 +181,21 @@ export function fitHostTurn(input: HostTurnInput, budget: HostBudget): FittedTur
  * WHOLE turn — since TASK-20260906 the builder's own instructions are ~42 KB of it on a
  * tool-free host, so the copy names the parts rather than calling the total "this app".
  */
-export function promptTooLargeMessage(bytes: number, maxPromptBytes: number): string {
+export function promptTooLargeMessage(bytes: number, maxPromptBytes: number, unit: HostBudget['unit'] = 'bytes'): string {
+  if (unit === 'tokens') {
+    return `this turn comes to about ${format(bytes)} tokens (the app, its context and the builder's own instructions together); the in-browser model can be sent up to ${format(maxPromptBytes)} per turn — ask for something smaller, or use another brain for this app`;
+  }
   return `this turn comes to ${format(bytes)} bytes (the app, its context and the builder's own instructions together); this host accepts up to ${format(maxPromptBytes)} per turn — export your file and edit the app in the Snug playground, or ask for a smaller app`;
+}
+
+/**
+ * The refusal copy of AC20's last rung: an app that cannot be sent whole, and a seat with no room
+ * for even its map and one part of its code. Nothing was asked of the model.
+ */
+export function appTooLargeForSeatMessage(htmlChars: number, seat: Pick<HostBudget, 'maxPromptBytes' | 'unit'>): string {
+  const [holds, advice] =
+    seat.unit === 'tokens'
+      ? [`the in-browser model can be sent about ${format(seat.maxPromptBytes)} tokens per turn`, 'use another brain for this app']
+      : [`this host accepts up to ${format(seat.maxPromptBytes)} bytes per turn`, 'export your file and edit the app in the Snug playground'];
+  return `this app’s code is ${format(htmlChars)} characters, and it is never sent cut; ${holds}, which has no room for the app’s outline and one part of its code beside the builder’s own instructions — so nothing was asked of the model and the app is unchanged. To change it, ${advice}`;
 }

@@ -63,7 +63,7 @@ function ruleFollowingSample(cap: number, seen: Seen[]): SampleFn {
     const edit = ['Here is the change.', `<<<<<<< SEARCH ${token}`, NEED, `======= ${token}`, PUT, `>>>>>>> REPLACE ${token}`, `END ${token} 1`].join('\n');
     const workspace = text.includes('<app_map>');
     const shown = /<code_read>\n([\s\S]*)\n<\/code_read>/.exec(text)?.[1] ?? '';
-    const rounds = Number(/Rounds left in this turn: (\d+) /.exec(text)?.[1] ?? '0');
+    const rounds = Number(/Rounds left in\s+this turn: (\d+) /.exec(text)?.[1] ?? '0');
     const reply = !workspace || shown.includes(NEED) ? edit : rounds > 0 ? `${FENCE}snug-read\nread step3\n${FENCE}` : 'I could not see that part.';
     return { text: reply, truncated: false, modelTierApplied: 'default' as const };
   }) as unknown as SampleFn;
@@ -85,7 +85,10 @@ interface KitOptions {
   html: string;
   schema?: string;
   docs?: string;
+  message?: string;
 }
+
+const MESSAGE = 'make step3 add two';
 
 /** One builder turn in the kit's posture: the host brain pinned, tool-free, with the kit's cap and ruler on the seat. */
 async function kitTurn(options: KitOptions): Promise<KitRun> {
@@ -109,7 +112,7 @@ async function kitTurn(options: KitOptions): Promise<KitRun> {
   const { createDirectBuilder } = await import('@playground/agent/builder');
   const sink = createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db), verify: async () => ({ verdict: 'boots', warnings: [] }) });
   const context = await buildAppTurnContext(db, app.appId, 'thr-kit', HOST_CONTEXT_CAPS, { toolFree: true });
-  const turn: BuilderTurn = { message: 'make step3 add two', contextBlock: context.contextBlock!, app: context.app!, history: [{ role: 'user', content: 'an earlier question' }, { role: 'assistant', content: 'an earlier answer' }] };
+  const turn: BuilderTurn = { message: options.message ?? MESSAGE, contextBlock: context.contextBlock!, app: context.app!, history: [{ role: 'user', content: 'an earlier question' }, { role: 'assistant', content: 'an earlier answer' }] };
   const result = await createDirectBuilder({ mode: 'host', provider: 'mock', sink }).send(turn, {}, new AbortController().signal);
   return { result, seen, html: db.getAppHtml(app.appId) ?? '', versions: db.listAppVersions(app.appId).map((v) => v.version), head: context.app!.head };
 }
@@ -156,25 +159,48 @@ describe('the kit’s brain can change an app too large for its cap (AC20)', () 
     expect(after).toBe(html.replace(NEED, PUT));
   });
 
-  it('docs and schema are shed before the turn is refused: with them the map cannot fit the fallback cap, without them it can', async () => {
+  it('under the fallback cap, docs and schema are shed before the turn is refused — the docs first, then the schema, and only when they must go', async () => {
+    const cap = DEFAULT_MAX_PROMPT_BYTES;
     const html = appOf(100_000);
-    const schema = `CREATE TABLE trades (id INTEGER PRIMARY KEY, ${Array.from({ length: 180 }, (_, i) => `SCHEMAMARK_${i} TEXT`).join(', ')})`;
-    const docs = `DOCSMARK ${'the fee column is in cents. '.repeat(400)}`;
-    // Sized from a first run without them: what that prompt weighs less its map is everything a
-    // text-workspace prompt must hold. The cap below has room for that, one window and a small
-    // map — and not for the schema (about 3.6 KB here), let alone the docs.
-    const probe = await kitTurn({ cap: DEFAULT_MAX_PROMPT_BYTES, html });
+    const schema = `CREATE TABLE trades (id INTEGER PRIMARY KEY, ${Array.from({ length: 150 }, (_, i) => `SCHEMAMARK_${i} TEXT`).join(', ')})`;
+    const docs = `DOCSMARK ${'the fee column is in cents. '.repeat(180)}`;
+    const { shedHead } = await import('@playground/agent/workspaceText');
+    // What a text-workspace prompt of this app holds besides its head, its map and the message,
+    // measured on one that was sent; and the three heads, as the ladder would send them.
+    const probe = await kitTurn({ cap, html });
     const probeMap = /<app_map>\n([\s\S]*?)\n<\/app_map>/.exec(probe.seen[0]!.text)![1]!;
-    const cap = probe.seen[0]!.bytes - utf8(probeMap) + 2_600;
-    const { seen, result, head } = await kitTurn({ cap, html, schema, docs });
-    expect(head).toContain('SCHEMAMARK_0'); // the turn was GIVEN both…
-    expect(head).toContain('DOCSMARK');
-    expect(seen.length).toBeGreaterThanOrEqual(1);
-    expect(seen[0]!.text).toContain('<app_map>');
-    expect(seen[0]!.text).not.toContain('DOCSMARK'); // …and sent neither, rather than refuse
-    expect(seen[0]!.text).not.toContain('SCHEMAMARK_0');
-    for (const prompt of seen) expect(prompt.bytes).toBeLessThanOrEqual(cap);
-    expect(result.ok).toBe(true);
+    const base = probe.seen[0]!.bytes - utf8(probeMap) - utf8(probe.head) - utf8(MESSAGE);
+    const full = (await kitTurn({ cap, html, schema, docs })).head;
+    expect(full).toContain('SCHEMAMARK_0');
+    expect(full).toContain('DOCSMARK');
+    // Beside a head of `headBytes`: a message that leaves `spare` bytes once one window is set aside.
+    const WINDOW = 700;
+    const messageFor = (head: string, spare: number): string => `${MESSAGE} ${'x'.repeat(cap - base - utf8(head) - WINDOW - spare - MESSAGE.length - 1)}`;
+
+    // A long request: the full head no longer fits beside the map — the DOCS go, the schema stays.
+    const noDocs = await kitTurn({ cap, html, schema, docs, message: messageFor(shedHead(full, 'docs'), 800) });
+    expect(noDocs.seen.length).toBeGreaterThanOrEqual(1);
+    expect(noDocs.seen[0]!.text).toContain('<app_map>');
+    expect(noDocs.seen[0]!.text).not.toContain('DOCSMARK');
+    expect(noDocs.seen[0]!.text).toContain('SCHEMAMARK_0');
+    for (const prompt of noDocs.seen) expect(prompt.bytes).toBeLessThanOrEqual(cap);
+    expect(noDocs.result.ok).toBe(true);
+
+    // Longer still: the schema goes too, and the turn is still made.
+    const bare = await kitTurn({ cap, html, schema, docs, message: messageFor(shedHead(full, 'docs-and-schema'), 800) });
+    expect(bare.seen.length).toBeGreaterThanOrEqual(1);
+    expect(bare.seen[0]!.text).toContain('<app_map>');
+    expect(bare.seen[0]!.text).not.toContain('DOCSMARK');
+    expect(bare.seen[0]!.text).not.toContain('SCHEMAMARK_0');
+    expect(bare.seen[0]!.text).toContain('Name: Ledger');
+    for (const prompt of bare.seen) expect(prompt.bytes).toBeLessThanOrEqual(cap);
+    expect(bare.result.ok).toBe(true);
+
+    // Past that nothing is left to shed: refused by name, and `sample` is never called.
+    const none = await kitTurn({ cap, html, schema, docs, message: messageFor(shedHead(full, 'docs-and-schema'), -200) });
+    expect(none.seen).toHaveLength(0);
+    expect(none.result).toMatchObject({ ok: false, code: 'APP_HTML_TOO_LARGE', stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
+    expect(none.html).toBe(html);
   });
 
   it('a cap too small for the map plus one window is refused by name with ZERO prompts — `sample` is never called', async () => {

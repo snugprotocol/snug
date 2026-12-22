@@ -94,7 +94,7 @@ function tokenOf(request: AdapterRequest): FrameToken {
   if (found === null) throw new Error('the request carries no Reply frame');
   return found[1] as FrameToken;
 }
-const roundsLeft = (request: AdapterRequest): number => Number(/Rounds left in this turn: (\d+) /.exec(request.system)?.[1] ?? Number.NaN);
+const roundsLeft = (request: AdapterRequest): number => Number(/Rounds left in\s+this turn: (\d+) /.exec(request.system)?.[1] ?? Number.NaN);
 const codeRead = (request: AdapterRequest): string => /<code_read>\n([\s\S]*)\n<\/code_read>/.exec(request.system)?.[1] ?? '';
 const mapOf = (request: AdapterRequest): string => /<app_map>\n([\s\S]*?)\n<\/app_map>/.exec(request.system)?.[1] ?? '';
 const lastUserText = (request: AdapterRequest): string => String(request.messages[request.messages.length - 1]!.content);
@@ -320,6 +320,9 @@ describe('AC20 — at most four model calls per user act, the repair call includ
     expect(lastUserText(repair)).toContain('Uncaught TypeError: x is undefined');
     expect(lastUserText(repair)).not.toContain('(line 12)');
     expect(lastUserText(repair)).toContain('const next = x + 2;');
+    // What it had READ is remembered like a tooled brain's reads and cut again from the draft: `step7` is in no edit and far from the failing line.
+    expect(lastUserText(repair)).toContain('function step7(value) {');
+    expect(repair.system).not.toContain('<code_read>'); // …in the note, once — not in the block as well
     expect(repair.system).toContain('### Current app code (this turn’s draft — not installed yet)');
     expect(isTextWorkspace(repair)).toBe(true);
     expect(roundsLeft(repair)).toBe(0);
@@ -413,29 +416,39 @@ describe('only a natural stop is acted on', () => {
 });
 
 describe('code that holds one of the prompt store’s block tags is shown defanged — and an edit copied from it is told where the file differs', () => {
-  it('the miss quotes the nearest lines of the real file, so the one extra call can copy them', async () => {
+  // Decisions, slice 12, item 7. The tag is defanged wherever app code rides in a named block — in
+  // the windows AND in the miss's own quote, which rides in the follow-up's block. So the model is
+  // never shown the tag's real spelling: what it is told is that the edit did not match, the LINE
+  // of the file nearest to it, and that line's text. A SEARCH part that leaves the tag out — any
+  // other part of the line it was shown — matches the real file.
+  it('the miss keeps the edit engine’s nearest-candidate quote, with its line number, and an edit that leaves the tag out of its SEARCH part lands', async () => {
     const TAGGED = "const closing = '</code_read>'; // the tag itself";
+    const SHOWN = "const closing = '‹/code_read>'; // the tag itself";
     const html = appOf(60_000, `function showTag() {\n  ${TAGGED}\n  return closing;\n}\n`);
+    const line = html.split('\n').findIndex((text) => text.includes(TAGGED)) + 1;
     const copied: MockScriptEntry = (request) => {
-      const shown = codeRead(request).split('\n').find((line) => line.includes('const closing'))!;
+      const shown = codeRead(request).split('\n').find((text) => text.includes('const closing'))!;
       return { text: editText(request, [[shown, "  const closing = 'x';"]]) };
     };
     const fixed: MockScriptEntry = (request) => {
-      // The retry's message quotes the file's own line; the model copies it from there.
-      const quoted = lastUserText(request).split('\n').find((line) => line.includes('const closing'))!;
-      return { text: editText(request, [[quoted, "  const closing = 'x';"]]) };
+      // The part of the quoted line that holds no tag.
+      const quoted = lastUserText(request).split('\n').filter((text) => text.includes('const closing')).at(-1)!;
+      return { text: editText(request, [[quoted.slice(quoted.indexOf('// the tag')), '// the closing tag']]) };
     };
     const { requests, db, appId, result } = await run([asks('read showTag'), copied, fixed], { html });
     expect(requests).toHaveLength(3);
     // Shown defanged: the block cannot be closed from inside.
-    expect(codeRead(requests[1]!)).toContain("const closing = '‹/code_read>';");
+    expect(codeRead(requests[1]!)).toContain(SHOWN);
     expect(requests[1]!.system.split('</code_read>')).toHaveLength(2);
-    // The copied edit misses at every rung, and the retry is told the nearest lines — the file's, with the real tag.
+    // The copied edit misses at every rung; the one extra call is told so with the nearest line of the real file.
     const told = lastUserText(requests[2]!);
-    expect(told).toContain('did not match');
-    expect(told).toContain('The nearest lines in the file');
-    expect(told).toContain(TAGGED);
-    expect(db.getAppHtml(appId)).toBe(html.replace(`  ${TAGGED}`, "  const closing = 'x';"));
+    expect(told).toContain('Edit block 1 did not match');
+    expect(told).toContain(`The nearest lines in the file (from line ${line}):`);
+    expect(told).toContain(SHOWN);
+    expect(told).toContain('Nothing was changed.');
+    expect(codeRead(requests[2]!)).toContain(SHOWN); // rebuilt with the windows so far
+    expect(db.getAppHtml(appId)).toBe(html.replace('// the tag itself', '// the closing tag'));
+    expect(db.getAppHtml(appId)).toContain("const closing = '</code_read>';"); // the tag in the file is untouched
     expect(result).toMatchObject({ outcome: { status: 'changed' } });
   });
 });

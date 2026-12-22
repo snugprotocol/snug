@@ -151,7 +151,11 @@ describe('answerReadRequests — every answer is the read tool’s own text, ins
     const parsed = parseReadRequests(block('read script-1', 'read 1-170', 'search value'))!;
     const answered = answerReadRequests(html, parsed, { units: 3_000, unitsOf: chars, map });
     expect(answered.answers).toHaveLength(3);
-    for (const answer of answered.answers) expect(answer.length).toBeLessThanOrEqual(1_000);
+    // Every request got a window — none took the round — and together they are inside the room.
+    for (const answer of answered.answers) {
+      expect(answer).not.toMatch(/^Error: /);
+      expect(answer.length).toBeLessThanOrEqual(2_000);
+    }
     expect(answered.answers.join('\n\n').length).toBeLessThanOrEqual(3_000);
     expect(answered.answers[0]).toContain('⟦continues at line'); // cut on a line, with the read tool's own marker
   });
@@ -197,7 +201,7 @@ describe('the block of a text-workspace call', () => {
     expect(rendered.startsWith('## The app you are working on\n\nName: Ledger\nCurrent version: v3\n\n### Current app code (v3)\n\n')).toBe(true);
     expect(rendered).toContain(`The file is ${html.split('\n').length} lines, ${html.length.toLocaleString('en-US')} characters. It is not shown whole; its map is below.`);
     expect(rendered).toContain(fillWorkspacePrompt('app-workspace-text', { appMap: mapText, reads: read, roundsLeft: 1 }).trim());
-    expect(rendered).toContain('Rounds left in this turn: 1 ');
+    expect(rendered).toMatch(/Rounds left in\s+this turn: 1 /);
     // A draft is named as one.
     expect(renderTextWorkspaceBlock({ head: 'H', version: 3 }, html, mapText, '', 2, { draft: true })).toContain('### Current app code (this turn’s draft — not installed yet)');
   });
@@ -221,7 +225,7 @@ describe('shedHead — docs and schema leave the head before a turn is refused',
     const db = await installTestUserDb();
     const app = db.installApp({ displayName: 'Ledger', description: 'Tracks trades', usesDb: true, html: appOf(3) });
     await db.applyAppDdl(app.appId, ['CREATE TABLE trades (id INTEGER PRIMARY KEY, SCHEMAMARK TEXT)']);
-    db.putAppDoc(app.appId, 'notes', { title: 'Notes', content: 'DOCSMARK the fee column is in cents' });
+    db.putAppDoc(app.appId, 'notes', { title: 'Notes', content: `DOCSMARK ${'the fee column is in cents. '.repeat(20)}` });
     const context = await buildAppTurnContext(db, app.appId, 'thr-shed', undefined, { toolFree: true });
     return context.app!.head;
   }
@@ -331,7 +335,7 @@ describe('the seat’s ladder gains the rung: whole, then the map in text, then 
     const later = fit(20_000, false, reads, 1);
     expect(later).toMatchObject({ ok: true, rung: 1 });
     expect(later.ok && later.system).toContain(`<code_read>\n${reads}\n</code_read>`);
-    expect(later.ok && later.system).toContain('Rounds left in this turn: 1 ');
+    expect(later.ok && later.system).toMatch(/Rounds left in\s+this turn: 1 /);
     // The last call: the map may use the room a further window would have needed.
     const base = frame(renderTextWorkspaceBlock({ ...app, head: shedHead(app.head, 'docs-and-schema') }, html, '·', '', 0)).length + 'rename the button'.length;
     expect(fit(base + 200, false, '', 0)).toMatchObject({ ok: true, rung: 3 });
