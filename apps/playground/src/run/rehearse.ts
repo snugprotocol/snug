@@ -273,12 +273,14 @@ async function observe(
   snapshot: string,
   signal: AbortSignal | undefined,
 ): Promise<RehearsalObservation | undefined> {
-  if (signal?.aborted === true || !deps.hostPresent()) return undefined;
+  // Asked through a function: the signal changes under an await, which a narrowed read cannot see.
+  const stopped = (): boolean => signal?.aborted === true;
+  if (stopped() || !deps.hostPresent()) return undefined;
   const driver = await openSnapshot(deps, appId, snapshot);
   if (driver === undefined) return undefined;
   // The open awaited, and a stop that landed meanwhile fires no listener added after it: asked
   // again here, before any frame is mounted, so a stopped turn does not wait a rehearsal out.
-  if (signal?.aborted === true) {
+  if (stopped()) {
     await driver.close().catch(() => undefined);
     return undefined;
   }
