@@ -1,13 +1,18 @@
 // openai.ts — OpenAI Chat Completions adapter (streaming + tools).
 // Reached ONLY via runAgentTurn (single choke point). Browser-safe: fetch + Web Streams.
 
+import { truncationFor } from './cut-call.js';
 import {
   cancelledResult,
+  chatCompletionsLimit,
   httpErrorResult,
   isAbortError,
   networkErrorResult,
+  redactThenCap,
   streamDroppedResult,
+  withLimit,
 } from './errors.js';
+import { outputCeiling } from './model-limits.js';
 import { parseSse, tryParseJsonRecord } from './sse.js';
 import type { AdapterMessage, AdapterResult, AgentAdapter, FetchLike, TokenUsage, ToolCall } from './types.js';
 
@@ -24,6 +29,21 @@ export interface OpenAiAdapterOptions {
   maxTokens?: number;
   /** Injectable for fixture-based tests — adapter tests never hit the network. */
   fetch?: FetchLike;
+}
+
+/**
+ * `stream_options` is OpenAI's own field: on a stream, usage is reported only when
+ * `include_usage` asks for it (one extra chunk before `[DONE]`, its `choices` empty). Another
+ * OpenAI-compatible server may reject a field it does not know — the failure class that broke
+ * every local turn once (`max_completion_tokens`) — so it goes to `api.openai.com` and nowhere
+ * else. EXACT hostname, port-insensitive, as the Anthropic caching gate is.
+ */
+function acceptsStreamOptions(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname === 'api.openai.com';
+  } catch {
+    return false;
+  }
 }
 
 /** System prompt travels as the leading `system` message; tool results as `role: "tool"`. */
@@ -59,14 +79,19 @@ export function openaiAdapter(options: OpenAiAdapterOptions): AgentAdapter {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
   const model = options.model ?? OPENAI_DEFAULT_MODEL;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const usageOnRequest = acceptsStreamOptions(baseUrl);
+  // What the limit classifier may read of a provider message: this key replaced, JWT shapes
+  // replaced, capped. Only a number ever comes out of it (`chatCompletionsLimit`).
+  const scrub = (text: string): string =>
+    redactThenCap(text, (raw) => (options.apiKey === '' ? raw : raw.split(options.apiKey).join('***')));
 
   return {
-    async complete({ system, messages, tools, signal, onDelta, maxOutputTokens }): Promise<AdapterResult> {
+    async complete({ system, messages, tools, signal, onDelta, maxOutputTokens, reportUsage }): Promise<AdapterResult> {
       // The per-turn cap NARROWS the construction ceiling and can never widen it (D4).
       // This is also what keeps local mode's 8K rule intact: `localAdapter` builds this
       // adapter with LOCAL_DEFAULT_MAX_TOKENS, so a contract asking for more is clamped.
-      const turnMaxTokens =
-        maxOutputTokens === undefined ? maxTokens : Math.min(maxOutputTokens, maxTokens);
+      const turnMaxTokens = outputCeiling(maxTokens, undefined, maxOutputTokens);
+      const wantUsage = reportUsage === true;
       let response: Response;
       try {
         response = await fetchImpl(`${baseUrl}/chat/completions`, {
@@ -92,13 +117,18 @@ export function openaiAdapter(options: OpenAiAdapterOptions): AgentAdapter {
                   })),
                 }
               : {}),
+            ...(wantUsage && usageOnRequest ? { stream_options: { include_usage: true } } : {}),
           }),
           signal,
         });
       } catch (err) {
         return isAbortError(err) || signal?.aborted === true ? cancelledResult() : networkErrorResult(err);
       }
-      if (!response.ok) return httpErrorResult(response.status, await safeText(response));
+      if (!response.ok) {
+        const body = await safeText(response);
+        // The result is today's, whole; the classifier adds a kind and a number and nothing else.
+        return withLimit(httpErrorResult(response.status, body), chatCompletionsLimit(response.status, body, scrub));
+      }
 
       let text = '';
       let finishReason: string | null = null;
@@ -111,7 +141,12 @@ export function openaiAdapter(options: OpenAiAdapterOptions): AgentAdapter {
           const chunk = tryParseJsonRecord(event.data);
           if (chunk === null) continue; // malformed block tolerated
           const choice = Array.isArray(chunk.choices) ? asRecord(chunk.choices[0]) : null;
-          if (choice === null) continue;
+          if (choice === null) {
+            // The usage-only chunk `include_usage` adds has no choice. It is read only when
+            // usage was asked for: unasked, a chunk without a choice is skipped whole, as before.
+            if (wantUsage) readUsage(usage, asRecord(chunk.usage));
+            continue;
+          }
           const delta = asRecord(choice.delta);
           if (delta !== null) {
             if (typeof delta.content === 'string' && delta.content !== '') {
@@ -138,16 +173,8 @@ export function openaiAdapter(options: OpenAiAdapterOptions): AgentAdapter {
             finishReason = choice.finish_reason;
           }
           if (typeof chunk.model === 'string') wireModel = chunk.model;
-          // Usage rides on the final chunk. OpenAI reports cache reads as
-          // `prompt_tokens_details.cached_tokens` — normalized to the same TokenUsage
-          // shape as Anthropic's so the UI has one contract. Absent stays absent (AC13).
-          const usageRecord = asRecord(chunk.usage);
-          if (usageRecord !== null) {
-            if (typeof usageRecord.prompt_tokens === 'number') usage.inputTokens = usageRecord.prompt_tokens;
-            if (typeof usageRecord.completion_tokens === 'number') usage.outputTokens = usageRecord.completion_tokens;
-            const details = asRecord(usageRecord.prompt_tokens_details);
-            if (typeof details?.cached_tokens === 'number') usage.cacheReadTokens = details.cached_tokens;
-          }
+          // Usage rides on the final chunk a choice arrives on, where a server puts it there.
+          readUsage(usage, asRecord(chunk.usage));
         }
       } catch (err) {
         if (isAbortError(err) || signal?.aborted === true) return cancelledResult();
@@ -158,28 +185,56 @@ export function openaiAdapter(options: OpenAiAdapterOptions): AgentAdapter {
         return { ...streamDroppedResult(), ...(text !== '' ? { partialText: text } : {}) };
       }
 
-      const toolCalls: ToolCall[] = [...pending.entries()]
-        .sort(([a], [b]) => a - b)
-        .map(([, entry]) => ({
-          id: entry.id,
-          name: entry.name,
-          input: tryParseJsonRecord(entry.args === '' ? '{}' : entry.args) ?? {},
-        }));
+      const calls = [...pending.entries()].sort(([a], [b]) => a - b).map(([, entry]) => entry);
+      const toolCalls: ToolCall[] = calls.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        input: tryParseJsonRecord(entry.args === '' ? '{}' : entry.args) ?? {},
+      }));
+      // `length`: the output cap cut the reply. Which of its calls arrived whole is the one
+      // rule's to say (`cut-call.ts`). This wire has no closing event, so a call's arguments
+      // alone decide, and a call is followed when another comes after it. A cut call stays
+      // listed, as it always was — the count of whole calls is what keeps it from running.
+      const truncated =
+        finishReason === 'length'
+          ? truncationFor(
+              'output',
+              calls.map((entry, at) => ({ id: entry.id, name: entry.name, args: entry.args, closed: true, followed: at < calls.length - 1 })),
+            )
+          : undefined;
+      // The total: `prompt_tokens` is the whole prompt, cached tokens included.
+      if (wantUsage && usage.inputTokens !== undefined) usage.promptTokens = usage.inputTokens;
       return {
         ok: true,
         text,
         toolCalls,
         stopReason:
-          finishReason === 'tool_calls' || toolCalls.length > 0
-            ? 'tool_use'
-            : finishReason === 'length'
-              ? 'max_tokens'
-              : 'end',
+          truncated !== undefined
+            ? 'max_tokens'
+            : finishReason === 'tool_calls' || toolCalls.length > 0
+              ? 'tool_use'
+              : finishReason === 'length'
+                ? 'max_tokens'
+                : 'end',
         ...(Object.keys(usage).length > 0 ? { usage } : {}),
         ...(wireModel !== undefined ? { model: wireModel } : {}),
+        ...(truncated !== undefined ? { truncated } : {}),
       };
     },
   };
+}
+
+/**
+ * Usage as the wire reports it. OpenAI reports cache reads as
+ * `prompt_tokens_details.cached_tokens` — normalized to the same TokenUsage shape as
+ * Anthropic's so the UI has one contract. Absent stays absent (AC13).
+ */
+function readUsage(usage: TokenUsage, wire: Record<string, unknown> | null): void {
+  if (wire === null) return;
+  if (typeof wire.prompt_tokens === 'number') usage.inputTokens = wire.prompt_tokens;
+  if (typeof wire.completion_tokens === 'number') usage.outputTokens = wire.completion_tokens;
+  const details = asRecord(wire.prompt_tokens_details);
+  if (typeof details?.cached_tokens === 'number') usage.cacheReadTokens = details.cached_tokens;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
