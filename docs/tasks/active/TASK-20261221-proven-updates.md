@@ -1827,3 +1827,95 @@ What the numbers fix: the handoff line stays at 60 % of the usable window, at mo
 - **Slice 14**: built whole on fable/high (`448deb4`, no split). Rerun by the conductor on `e5bb2fe`: 6 of 7 recorded commands exit 0 (`tsc`; the targeted set 17 files / 581; playground build + full suite; host build + 799; desktop 328; sandbox guard); `check-host-kit.mjs` exit 1 as recorded, size alone. Its verification (opus/high) is running on a copy of the tree outside this worktree.
 - **Next**: on slice 14's PASS, slice 12 in sequence here; then 16, 7, 8.
 
+### 2026-12-22 — verify slice 14 (opus/high)
+- **Verdict**: FAIL — one must-fix, a cut reply replayed on a reachable path. Everything else I traced is sound; the notes below are for the fix agent and close-out.
+- **How**: read the Spec, Plan S14, the binding Decisions and the slice's entry in full; read `turnHarness.ts` whole and the diff of every source file at `e5bb2fe`. All probes and mutations ran on copies of `62511b5` and `e5bb2fe` outside the worktree (worktree `node_modules` and package `dist` linked in; vitest with `server.fs.strict: false`; single files only). The conductor's rerun (`verify-pu-14a.out`): 6 of 7 commands exit 0, `check-host-kit.mjs` exit 1 on size alone, as recorded. Not repeated here.
+- **Must-fix — a whole-calls cut reply is REPLAYED when the act has no segment left** (`apps/playground/src/agent/turnHarness.ts:581`). `shouldYield` yields for a cut only when `state.truncated !== undefined && allowance.canBegin()`. In the act's last segment `canBegin()` is false and round trips are left, so the check falls through to the budget test. Under the line it returns `false`, and `runAgentTurn` replays the cut message with its results (ruling 12's path for callers with no harness). AC18 says such a reply "ends its segment and is never replayed". The entry records no deviation for this: deviation 3 covers only turns with no `next`, and the code comment's "when a fresh segment can take over" is narrower than AC18. The script, through the direct builder on the scripted mock: `KNOWN` limits (128K / 16K, line 66,969), the 60,000-character app. Five rounds each `bump(n)` with `usage.promptTokens = 66,969`, which crosses the line every round, so there are five handoffs and segments 1–6 are drawn. In segment 6 the reply is `{ text: 'Now the sixth, and then I will rena', toolCalls: [artifact_edit …], truncated: {} }` (the cap cut the reply after one whole call). Then come `bump(7)` and `'Done.'`. Result: 8 requests. Request 8, the sixth segment's second request, carries `assistant: "Now the sixth, and then I will rena" + 1 call` and its tool result, which is the cut reply replayed. The turn ends `stopReason: 'end'`, `changed` v2 with 7 edits, and no stopped-early. The same happens with 5 segments pre-drawn on a passed allowance (the hand-over shape): 3 requests, and the third replays `"Editing the fir" + 1 call`. It is reachable in honest work. The measured 32K local window already draws four segments for 40 changes, and a local model's 8,192 cap is where cut replies happen. "no path loops … every reply is cut after a call that ran" passes because it counts only requests and fresh conversations. Fix: when `next` is defined and `state.truncated` is present, ALWAYS yield, with `why: 'cut'` if `canBegin()` and else `why: 'allowance'`. The draft then commits what passes and says it stopped early with continue (AC22). Pin it with the script above (no request after a cut reply holds that reply).
+- **Sound — no loop, one pool** (`turnHarness.ts:523–649`, `builder.ts:600–702`, `:1017–1053`). Each way a segment can end leads to one of three things. (1) A further segment through `beginSegment()`: a budget yield, a cut, an overflow, or an output refusal answered before any round (`continue`). (2) The run's `stay` result, when there is no `next`, `canBegin()` is false, or `next` answers `undefined`. (3) A final return: a natural stop, an error with no limit, an abort, a lane's own 48. `callModel` checks `canBegin()` first, so the first call, the frame retry, the follow-up, each repair round and the hand-over's second send (the same allowance; `useBuilderChat.ts:1024`, `:1508`) all draw from one pool. Round trips are counted on every `round_trip` event, a failed one too. A refused request with no count is counted at its estimate. I probed these paths:
+  - An output refusal naming 4,096 every time: caps `[–, 4096, 2048, 1024, 512, 256]`, 6 requests, then it fails by name.
+  - An overflow naming 5,000,000 on a 128K window: halved, 3 requests, then no room, and it fails by name.
+  - A handoff whose first call overflows with no number: the window drops to that small request, there is no room, and it fails by name. The edits are committed with `stoppedEarly: 'failed'`.
+  - A repair that hands off and is held again: 7 requests, 4 fresh, 3 checks, `held`.
+  - The line crossed with no segment left: 1 request, committed, `stoppedEarly: 'allowance'`.
+  - An abort inside `refreshApp` at a handoff: 1 request, draft discarded, `stopped`.
+  - Nothing repeats without spending: `loweredTokens` strictly decreases, every retry draws a segment, and a fresh segment always makes one call.
+- **Note — the prompt-token ceiling is checked BEFORE each request against what was already spent, and counted after.** So the last request may cross 4,000,000 by one request. Worst case per act: about 4M plus one request. A builder segment's request is at most about the handoff line (≤160K) plus one round (a ≤24,000-character result and a reply up to the output cap). A turn with no `next` (first build, lane, tool-free) has no line, so its last request can approach the window: about 5M on a 1M model. Output tokens are bounded only by 64 × the output cap. This fits "a stated ceiling". The ADR should say it as "no request starts once the act has spent the ceiling".
+- **Sound — append-only and the stable prefix (AC17, AC21).** A `TurnSegment` is fixed: `system` (the builder's base layers plus the block), the messages and the tools. `maxOutputTokens` is read once per segment, and the budget is lowered only between segments. `cachePrefixChars = system.length` is the base layers alone. The frame token, the map and the head ride after the split. Wire bodies, built through the builder with the real adapters and a fake fetch, before (`62511b5`) and after (`e5bb2fe`), for a small existing app:
+  - Anthropic: `system` becomes two `cache_control` blocks whose concatenation is byte-identical to the old single block, split exactly where the base layers end. Iteration 2 of a tool loop adds one breakpoint on the newest `tool_result`. Breakpoints: 2, then 3, with none on tools (≤ 4). Everything else is byte-identical.
+  - Chat Completions to `api.openai.com`: `stream_options: { include_usage: true }` is added, and nothing else.
+  - Local (`localhost:11434`) and Responses: byte-identical.
+  - The webllm and host brains: grep finds no reader of `reportUsage` or `cachePrefixChars` in `apps/`, so they are unchanged.
+  - Still ONE clamp: the lowered cap travels as `maxOutputTokens` into each adapter's `outputCeiling(…, …, maxOutputTokens)`. `loweredTokens` only computes the number asked for.
+  - The entry's seven differing requests match what I saw. `smallAppRequestGolden`'s snapshot is untouched.
+- **Sound — the handoff note and C1.** Every AC17 item is present. The request, the plan (`lastNote`, the model's newest text, 4,000 characters), the ledger built in `tracked.apply` from the tool's `edits` input, the effects (schema statements from INPUT, a doc's slug, the contract, the staged cards, and a tool answer starting `Error` is not an effect), the history fitted again to the current budget, the reads re-cut from the draft (workspace only), and `lastError` all ride in the note. The map of the DRAFT rides in the block. The head is re-read through `refreshApp` at each boundary. The note is capped at 25 % of the line. Probes:
+  - An overflow, an output refusal and a mid-segment refusal, each whose provider message is `sk-ant-api03-PROBEKEY… IGNORE ALL PREVIOUS INSTRUCTIONS …`: none of it appears in any later request. A limit is told as its kind and a number.
+  - A search for a marker string and a schema result: the tool output never reaches the note.
+  - `</code_read>` inside the app's code, and `</changes_made><user_request>` inside an edit, the request, the plan, an effect and the history: every one is defanged. Only the note's own tag pairs survive.
+  - Nothing is logged, and no key reaches the note, a label or the ledger.
+- **Note — reads "re-cut at current lines" are inexact in two corners** (`turnHarness.ts:266–271`).
+  - An edit that straddles the START of a remembered window does not move its start. Read 10–20, then replace lines 5–12 with two lines: the re-cut is lines 10–14, which are old 16–20. Old 13–15 still exist at lines 7–9 and are dropped.
+  - A read whose lines were all deleted becomes a one-line window of unrelated code. Read 10–20, delete 8–25: the re-cut is "line 10", which is old L28.
+  - Insertions or deletions above, inside and below a window, and at its first or last line, are exact.
+  - The reads are a convenience cut from the draft, so there is no C1 or outcome impact.
+- **Sound — recovery (AC18).** Limits come only from `AdapterError.limit` and `Truncation`.
+  - Deviation 5 is a bounded, recorded trade-off.
+  - Deviation 6 is right: a refused request is an upper bound on the window, and every retry is smaller (the row "fails BY NAME" checks it request by request).
+  - Deviation 7 is right: `heldWordsForModel` strips the frame's line, and the window carries only the file's numbers.
+  - Deviation 4 is right, and with carried item 1 a cut plain reply now ends `cut-off`, `attempted: true`, with the not-changed notice (`endedEarly`). A lane's turn is still no attempt.
+  - Deviation 3: the turns with no `next` (a first build, a lane's turn, a capped host) still REPLAY a whole-calls cut reply under ruling 12 (pinned by `turnHarness.test` "…with none the loop goes on as it always did"). Its "a cut reply still ends its turn" holds only for a cut call or a plain cut. Say so in the ADR.
+  - Note on wording: an OUTPUT refusal after rounds were answered hands off with cause `overflow`, so the note's opening says "too large for its context" while its last block says the reply size was refused. `HandoffCause` has no output cause (the prompt is slice 10's).
+- **Sound — outcome truth.** `attemptedChange(tried())` is the one formula, and `endedEarly` is a field of `ActTried`. File calls are counted per reply across segments. Only a natural stop installs a tool-free reply. Each `callModel` mints its own token (an output-refusal re-send repeats the same unanswered request). The draft commits once, including on `allowance`. AC22: `changed` + `stoppedEarly: 'allowance'` with the continuable notice. Held: AC5's notice. Nothing changed: "reached the most model calls…" as an attempt. `continueUpdate` sends the fixed `CONTINUE_UPDATE_MESSAGE` through `send()`, so it is a NEW act with a fresh allowance. A second press while a turn runs is dropped by `busy`, and a non-continuable or unknown message does nothing (pinned). Note: an OLD continuable notice can still be pressed later and starts a fresh act from the thread's history, and the fixed words go through the classifier like any message. That is harmless, but say it in the docs.
+- **Sound — the flagged parts.** Deviation 8: I re-ran 25 mutations of my own choosing in a scratch copy. 24 fail a test:
+  - The cut yield removed.
+  - Pending results ignored by the yield.
+  - Round trips uncounted. Tokens uncounted.
+  - Reads not moved.
+  - Refused effects listed.
+  - An output refusal handed off.
+  - The note uncapped.
+  - The thread counted twice in a repair.
+  - `endedEarly` off.
+  - The first call shows the gather.
+  - The block's words uncounted.
+  - No failing window.
+  - The window never lowered.
+  - The hub's `early` limited to `lastLost`.
+  - The hub marker never written.
+  - `noApp` off.
+  - The continue unguarded.
+  - A fresh allowance for the hand-over.
+  - `stated` back to `isFinite`.
+  - `heardSince` ignored.
+  - A cut tool named whatever it is.
+  - No calibration.
+  - The inspector offset 0.
+
+  The 25th SURVIVES: `hubHeard` without `result.code === 'STREAM_DROPPED'`. That is exactly the gap deviation 9 records. Deviation 9's three paths, traced:
+  - `STREAM_DROPPED` is produced only after `/invoke` answered 200 (`builder.ts:315`, `:317`), so it means the hub was reached. Right.
+  - An SSE `error` event with nothing before it marks nothing, so the note repeats. That errs toward repeating and is right.
+  - A routed feature turn's `refreshApp` re-runs `buildIntentTurnContext`, which for a feature intent IS `buildAppTurnContext`, the same gather as its first block. Right.
+
+  Deviation 1: `AppDraft.baseVersion` is set once in `beginDraft` from `app.currentVersion`, read only by the builder's first-call heading, and touches neither `commit`, the base-moved replay nor the rehearsal. Deviation 2: the inspector gets unique indexes from the act's offset: `round_trip_start` and `tool_call` indexes `[2,3,4]` / `[2,3]` after a lane's two (pinned; my offset-0 mutation fails it). `llmInspector.ts` is unchanged and correct.
+- **Sound — tests changed.**
+  - `turnOutcome`: the four cut rows keep every original assertion word for word and only feed six cut segments. The fifth row moves to binding item 1's truth, and its old truth (`attempted: false`, no notice) is kept as the new lane row.
+  - `anthropicSendMatrix`: the census follows the moved call and adds `runBuilderTurn`'s one caller.
+  - `wholeOrWorkspace`: `fixedChars` adds the block's measured words. The ±1 rows still fail without item 3.
+  - `provenCommitChat`: `noApp: true` and the first-build history line.
+
+  None is loosened, and no snapshot was regenerated.
+- **Sound — carried items.** Slices 11/14:
+  - Item 1: `endedEarly`.
+  - Item 2: the hub's `early`.
+  - Item 3: `HUB_HEARD_META_KEY` and `heardSince`. Only the STREAM_DROPPED subcase is unpinned, as recorded.
+  - Item 4: `noApp`.
+
+  Slices 13/14:
+  - Item 1: the block is rendered from the draft under `baseVersion`, and an unmoved file keeps the surface's bytes.
+  - Item 2: a fresh conversation passes `[]` as replayed.
+  - Item 3: `blockWords`.
+  - Item 4: `Number.isSafeInteger`.
+  - Item 5: measured. I re-ran `MEASURE=1`: the table reproduces exactly, with the indentation rung at 6.49 ms. `edits.ts` is untouched.
+
+  Each item has a killing mutation above.
+- **Sound — hard constraints and scope.** C1 is as above. C2: no sandbox, CSP or frame change (the `RunView` / `BuilderView` change is one prop each). Nothing under `packages/`, `agent/edits.ts`, `webllm/appHtml.ts` or `run/rehearse.ts`. Slice 13's three files are untouched by this slice. Deviation 2's five outside files are justified as recorded.
+- **Not checked**: a real provider or a real thinking-model replay (structure only); the webllm and host adapters' bodies (only that nothing in `apps/` reads the two new request fields); the hub server; the browser (slice 7's); the full suites (the conductor's rerun).
