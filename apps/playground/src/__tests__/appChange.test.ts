@@ -274,7 +274,12 @@ describe('without a token the reader is `main`’s, plus one rule: a document ru
   });
 
   it('…and on 20,000 texts made of the pieces a reply is built from: fences, doctypes, closing tags, white space', () => {
-    const PIECES = ['```', '```html', '```HTML', '````', '`', '\n', '\n', ' ', '\r\n', '\t', '<!doctype html>', '<!DOCTYPE HTML>', '<!doctype html', '<!doctype  html>', '</html>', '</HTML >', '</html\n>', '</html', '<html>', '<body>x</body>', 'text', '<title>T</title>', '<title> </title>', '>', 'html'];
+    const PIECES = [
+      ...['```', '```html', '```HTML', '````', '`', '\n', '\n', ' ', '\r\n', '\t', '\u00a0', '\f'],
+      ...['<!doctype html>', '<!DOCTYPE HTML>', '<!doctype html', '<!doctype  html>', '</html>', '</HTML >', '</html\n>', '</html', '<html>', '<body>x</body>', 'text', '>', 'html'],
+      // Titles as main's pattern reads them: any `<title…>`, the first whose text holds no tag.
+      ...['<title>T</title>', '<title> </title>', '<title-bar>B</title>', '<titlebar>', '<title/>', '<title ', '<TITLE>U</TITLE>', '</title>', '<title\n'],
+    ];
     const random = seeded(20261221);
     let found = 0;
     for (let sample = 0; sample < 20_000; sample += 1) {
@@ -287,6 +292,26 @@ describe('without a token the reader is `main`’s, plus one rule: a document ru
       if (got !== undefined) found += 1;
     }
     expect(found).toBeGreaterThan(1_000);
+  });
+
+  it('the title is main’s too: the first <title…>text</title> whose text holds no tag, whatever follows "<title" in the tag', () => {
+    const titled = (head: string): string => `<!doctype html><html><head>${head}</head><body></body></html>`;
+    const cases: [string, string][] = [
+      ['<title>Budget</title>', 'Budget'],
+      ['<title id="t">  Budget  </title>', 'Budget'],
+      ['<TITLE>Budget</TITLE>', 'Budget'],
+      ['<title-bar>Budget</title>', 'Budget'],
+      ['<titlebar>Old</title><title>New</title>', 'Old'],
+      ['<title/>Budget</title>', 'Budget'],
+      ['<title><b>Bold</b></title><title>Plain</title>', 'Plain'],
+      ['<title> </title><title>Second</title>', 'your app'],
+      ['<title>Never closed', 'your app'],
+      ['', 'your app'],
+    ];
+    for (const [head, title] of cases) {
+      expect(extractAppHtml(titled(head))?.title, head).toBe(title);
+      expect(mainExtractAppHtml(titled(head))?.title, head).toBe(title);
+    }
   });
 
   it('as on main, a cut is not seen from the text: a whole draft before a revision that was cut is answered — the case the frame closes', () => {

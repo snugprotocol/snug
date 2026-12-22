@@ -57,13 +57,17 @@ export type ReplyFrameForm = 'document' | 'blocks' | 'either';
  * does not depend on it: a framed whole document is always accepted.
  *
  * One short example per form, each ending with the END line, and the token on marker lines
- * only — so every example reads under `readFramedReply` as the unit it shows (pinned by test:
- * the instruction and the reader cannot drift). It names no tool (ADR-0066).
+ * only. NEITHER EXAMPLE IS A CHANGE when a model copies it as it stands: the block example's
+ * SEARCH part is in no app, and where the page goes the document example holds a line that is
+ * not a document — the reader refuses it by name instead of installing a placeholder. With
+ * real code in those places each example reads under `readFramedReply` as the unit it shows
+ * (both pinned by test: the instruction and the reader cannot drift). It names no tool
+ * (ADR-0066).
  */
 export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): string {
   const markers = frameMarkers(token);
   const blockExample = [markers.search, 'exact lines from the current code', markers.divider, 'their replacement', markers.replace, markers.end];
-  const documentExample = [markers.documentOpen, '<!doctype html>', '...', '</html>', markers.documentClose, markers.end];
+  const documentExample = [markers.documentOpen, '(your complete document: <!doctype html> first, </html> last)', markers.documentClose, markers.end];
   const blockRule = 'Each SEARCH part must match exactly one place; blocks apply in order, all or none.';
   const endRule = 'a reply without the END line counts as cut off, and nothing is installed. Write the token nowhere but on these marker lines.';
   if (accepts === 'document') {
@@ -112,12 +116,14 @@ export interface ExtractedAppHtml {
   title: string;
 }
 
-const TITLE_OPEN = /<title(?=[\s>])/gi;
+const TITLE_OPEN = /<title/gi;
 const TITLE_CLOSE = /<\/title>/iy;
 
 /**
- * The text of the first `<title …>text</title>` whose text holds no tag. One pass: each
- * `<title` is looked at once, and the search stops when no `>` or `<` is left to find.
+ * The app's title, exactly as the pattern /<title[^>]*>([^<]*)<\/title>/i finds it — the text
+ * of the first `<title…>text</title>` whose text holds no tag — in ONE pass: every `<title`
+ * that stands before a tag's `>` shares that `>` and its fate, so the search moves on past it
+ * (the pattern itself rescans from each one: minutes for a megabyte of `<title `).
  */
 function titleOf(html: string): string {
   TITLE_OPEN.lastIndex = 0;
@@ -131,6 +137,7 @@ function titleOf(html: string): string {
       if (title !== '') return title;
       break;
     }
+    TITLE_OPEN.lastIndex = tagEnd;
   }
   return 'your app';
 }
@@ -228,10 +235,16 @@ function plainDocument(text: string): string | undefined {
   return last ?? lastCompleteDocument(text);
 }
 
-/** Whether `text` holds a doctype with a `</html>` somewhere after it: what the reader above would find a document in. */
+/** A doctype as a document unit may open with one: any white space between its two words. */
+const ANY_DOCTYPE = /<!doctype\s+html/gi;
+
+/**
+ * Whether `text` visibly holds a whole document: a doctype with a `</html>` somewhere after
+ * it. Asked only of a framed reply that holds no unit — to NAME its miss, never to read it.
+ */
 function holdsDocument(text: string): boolean {
-  DOCTYPE.lastIndex = 0;
-  const doctype = DOCTYPE.exec(text);
+  ANY_DOCTYPE.lastIndex = 0;
+  const doctype = ANY_DOCTYPE.exec(text);
   if (doctype === null) return false;
   HTML_CLOSE.lastIndex = doctype.index + doctype[0].length;
   return HTML_CLOSE.test(text);
@@ -273,8 +286,8 @@ export function extractAppHtml(text: string, token?: FrameToken): ExtractedAppHt
  *     like one: prose, a snippet, a mention of `<!doctype html>`. With its END line or without;
  *   - `unframed`: the reply DID NOT USE THIS TURN'S FRAME — it holds no unit of its turn, but
  *     visibly holds a whole document, or lines that begin like edit-block or DOCUMENT markers,
- *     without the token. None of it is read; `message` re-teaches the six marker lines so the
- *     repair call can re-ask in the frame;
+ *     without the token. None of it is read; `message` sends the model back to the turn's
+ *     Reply frame, so the repair call re-asks in the frame (and must carry one);
  *   - `cut-off`: the reply is NOT A COMPLETE CHANGE — it used the frame and the frame refuses
  *     it: no END line (whatever else it holds — whole blocks, a whole document), a unit
  *     damaged (a marker line missing, repeated, out of place or misspelled; the END line
@@ -312,13 +325,14 @@ const MISS_MESSAGES = {
 
 const miss = (reason: keyof typeof MISS_MESSAGES): AppChange => ({ kind: 'miss', reason, message: MISS_MESSAGES[reason] });
 
+/**
+ * The miss for code sent outside the frame. It names no form — the turn's own "Reply frame"
+ * says which the turn may send, and a repair that offered the other would be taken up on it.
+ */
 function unframedMiss(token: FrameToken): AppChange {
-  const markers = frameMarkers(token);
   const message =
-    `The reply did not use this turn’s frame, so none of its code was read. ` +
-    `Send a whole document between the lines ${markers.documentOpen} and ${markers.documentClose}, ` +
-    `or each edit as ${markers.search}, the lines to find, ${markers.divider}, their replacement, ${markers.replace} — ` +
-    `and end the reply with the line ${markers.end}. Nothing was changed.`;
+    `The reply did not use this turn’s frame, so none of its code was read. Send it again exactly as the Reply frame shows: ` +
+    `every marker line ends with the token ${token}, on a line of its own, and the last line is ${frameMarkers(token).end}. Nothing was changed.`;
   return { kind: 'miss', reason: 'unframed', message };
 }
 

@@ -655,13 +655,11 @@ const NON_SPACE = /\S/g;
 const WHITE_SPACE = /\s/;
 /** A doctype, as a whole word. */
 const DOCTYPE_FIRST = /<!doctype\s+html[\s>]/iy;
-/** `</html>` as the last thing in a text. */
-const HTML_CLOSE_LAST = /<\/html\s*>$/i;
-/** How much of a unit's end is looked at for its `</html>`: the tag, and white space inside it. */
-const HTML_CLOSE_REACH = 64;
+const HTML_CLOSE_NAME = '</html';
+const GREATER_THAN = 62;
 
-/** A space, a tab or a CR: what a marker line is forgiven at its end. */
-const isEdgeBlank = (code: number): boolean => code === 32 || code === 9 || code === 13;
+/** A space or a tab: what a marker line is forgiven at its end, before the CR of a CRLF. */
+const isEdgeBlank = (code: number): boolean => code === 32 || code === 9;
 
 /** White space, as `\s` reads it. */
 function isSpaceAt(text: string, at: number): boolean {
@@ -669,7 +667,7 @@ function isSpaceAt(text: string, at: number): boolean {
   return code <= 32 ? code === 32 || (code >= 9 && code <= 13) : code >= 128 && WHITE_SPACE.test(text[at]!);
 }
 
-/** The kind of the line `reply[start, end)`, `end` standing before its trailing spaces, tabs and CR. */
+/** The kind of the line `reply[start, end)`, `end` standing before its CR and its trailing spaces and tabs. */
 function lineKindOf(reply: string, start: number, end: number, token: FrameToken): FrameLineKind {
   const stemEnd = end - token.length;
   if (stemEnd < start || !reply.startsWith(token, stemEnd)) return 'text';
@@ -691,7 +689,12 @@ function wholeDocument(reply: string, from: number, to: number): string | undefi
   while (end > start && isSpaceAt(reply, end - 1)) end -= 1;
   DOCTYPE_FIRST.lastIndex = start;
   if (start >= end || !DOCTYPE_FIRST.test(reply)) return undefined;
-  return HTML_CLOSE_LAST.test(reply.slice(Math.max(start, end - HTML_CLOSE_REACH), end)) ? reply.slice(start, end) : undefined;
+  // Its last thing is `</html>` — read backwards: the `>`, any white space inside the tag, the name.
+  let name = end - 1;
+  if (reply.charCodeAt(name) !== GREATER_THAN) return undefined;
+  while (name > start && isSpaceAt(reply, name - 1)) name -= 1;
+  const closes = name - HTML_CLOSE_NAME.length >= start && reply.slice(name - HTML_CLOSE_NAME.length, name).toLowerCase() === HTML_CLOSE_NAME;
+  return closes ? reply.slice(start, end) : undefined;
 }
 
 /** The 1-based number of the last line of `text` that holds anything (1 for an empty text). */

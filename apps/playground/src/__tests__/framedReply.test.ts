@@ -638,7 +638,7 @@ describe('the reader agrees with a second reading of the grammar, written anothe
   // The reader looks at where a line ENDS, strips the token and matches a stem. This reference
   // matches each WHOLE line against one pattern per marker with the token written into it,
   // then walks the kinds with a recogniser that knows the grammar and nothing of the table.
-  const tokenIn = (stem: string): RegExp => new RegExp(`^[ \\t]*${stem}[ \\t]+${T}[ \\t\\r]*$`);
+  const tokenIn = (stem: string): RegExp => new RegExp(`^[ \\t]*${stem}[ \\t]+${T}[ \\t]*\\r?$`);
   const PATTERNS: [string, RegExp][] = [
     ['O', tokenIn('<{5,9}[ \\t]*DOCUMENT')],
     ['C', tokenIn('>{5,9}[ \\t]*DOCUMENT')],
@@ -647,7 +647,7 @@ describe('the reader agrees with a second reading of the grammar, written anothe
     ['R', tokenIn('>{5,9}[ \\t]*REPLACE')],
     ['E', tokenIn('END')],
   ];
-  const ENDS_WITH_TOKEN = new RegExp(`${T}[ \\t\\r]*$`);
+  const ENDS_WITH_TOKEN = new RegExp(`${T}[ \\t]*\\r?$`);
   const kindOf = (line: string): string => PATTERNS.find(([, pattern]) => pattern.test(line))?.[0] ?? (ENDS_WITH_TOKEN.test(line) ? 'g' : 't');
 
   type Reading = 'refused' | 'nothing' | { html: string } | { edits: { oldString: string; newString: string }[] };
@@ -699,8 +699,10 @@ describe('the reader agrees with a second reading of the grammar, written anothe
     const spell = (marker: string): string => {
       const roll = random();
       if (roll < 0.7) return marker;
-      if (roll < 0.76) return `  ${marker}`;
-      if (roll < 0.82) return `${marker} \t`;
+      if (roll < 0.74) return `  ${marker}`;
+      if (roll < 0.78) return `${marker} \t`;
+      // (In a CRLF reply this one ends in two CRs, and is no marker line.)
+      if (roll < 0.82) return `${marker}\r`;
       if (roll < 0.88) return marker.replace(/^([<>=])\1+/, (run) => run[0]!.repeat(pick([4, 5, 6, 8, 9, 10])));
       if (roll < 0.91) return marker.replace(` ${T}`, `\t ${T}`);
       if (roll < 0.93) return marker.replace(` ${T}`, T);
@@ -789,6 +791,8 @@ describe('a document unit holds ONE complete document and nothing else — <!doc
       [BUSY, BUSY],
       ['<!DOCTYPE HTML><html></html >', '<!DOCTYPE HTML><html></html >'],
       ['<!doctype html>\n</HTML\n>', '<!doctype html>\n</HTML\n>'],
+      ['<!DOCTYPE  html\n><html></html>', '<!DOCTYPE  html\n><html></html>'],
+      [`<!doctype html><html></html${' '.repeat(300)}>`, `<!doctype html><html></html${' '.repeat(300)}>`],
     ];
     for (const [content, html] of cases) {
       expect(extractAppChange(framed('Here is the app.', unit(content)), CURRENT, T), content).toEqual(document(html));
@@ -825,6 +829,15 @@ describe('a document unit holds ONE complete document and nothing else — <!doc
       expect(change.message, content).toContain(M.documentOpen);
       expect(change.message, content).toContain(M.documentClose);
     }
+  });
+
+  it('what the model framed as one unit is one page: the reader checks how it starts and ends, and reads nothing between (ruling 1)', () => {
+    // No doctype is looked for inside a unit — a page may show a whole sample document at a
+    // line's start (BUSY above does). The price: two pages a model puts between ONE pair of
+    // DOCUMENT lines are the unit it framed, as sent. Framed apart, they are refused by name.
+    const together = `${DRAFT}\nWait, better:\n${REVISION}`;
+    expect(extractAppHtml(framed(unit(together)), T)?.html).toBe(together);
+    expect(refusal(framed(unit(DRAFT), 'Wait, better:', unit(REVISION)))).toMatchObject({ reason: 'two-documents' });
   });
 
   it('the unit must be closed by its own line: with the END line inside it, or no closing line at all, the reply is refused', () => {
@@ -868,6 +881,9 @@ describe('no unit, no change: "no change found" — or "did not use this turn’
       '<<<<<<< search\ncolor: red',
       'Then:\n  >>>>>>> REPLACE',
       `<<<<<<< DOCUMENT\n<button>x</button>\n>>>>>>> DOCUMENT`,
+      // A doctype as a document unit may open with one: any white space between its two words.
+      '```html\n<!DOCTYPE  html>\n<html><body>hi</body></html>\n```',
+      '<!doctype\nhtml>\n<html><body>hi</body></html >',
     ];
     for (const text of replies) {
       for (const reply of [text, framed(text)]) {
@@ -876,7 +892,12 @@ describe('no unit, no change: "no change found" — or "did not use this turn’
         expect(extractAppHtml(reply, T), reply).toBeUndefined();
         expect(parseEditBlocks(reply, T), reply).toEqual({ edits: [], incomplete: false });
         if (change.kind !== 'miss') continue;
-        for (const line of Object.values(M)) expect(change.message, line).toContain(line);
+        // It sends the model back to the turn's own frame, with the token and the END line —
+        // and names no form: a repair that offered one the turn did not teach would be taken up on it.
+        expect(change.message, reply).toMatch(/^The reply did not use this turn’s frame/);
+        expect(change.message, reply).toMatch(/Reply frame/);
+        expect(change.message, reply).toContain(M.end);
+        for (const word of ['DOCUMENT', 'SEARCH', 'REPLACE']) expect(change.message, word).not.toContain(word);
         expect(change.message, reply).toMatch(/Nothing was changed\.$/);
         for (const name of TOOL_NAMES) expect(change.message, name).not.toContain(name);
       }
@@ -1023,6 +1044,19 @@ describe('a marker line is forgiven its edge white space, a CR and a run of 5 to
     expect(variants).toBe(4 * 7 + 3 * 4 + 3 * 7 + 2 * 4);
     // …and a run set apart from its word, or glued to it, as before.
     expect(readFramedReply([`<<<<<<<SEARCH ${T}`, 'old', `=======\t${T}`, 'new', `>>>>>>>  REPLACE ${T}`, M.end].join('\r\n'), T)).toEqual(edits);
+  });
+
+  it('a CR is forgiven once, where a CRLF puts it: more of them, or blanks after it, are not the line’s edge', () => {
+    for (const tail of ['\r\r', '\r \r', ' \r\t\r', '\r\r\r\r', '\r\t']) {
+      for (const [lines, app] of [[BLOCK_REPLY, 'old'], [PAGE_REPLY, CURRENT]] as const) {
+        for (const [at, marker] of lines.entries()) {
+          if (!marker.endsWith(T)) continue;
+          const reply = [...lines.slice(0, at), `${marker}${tail}`, ...lines.slice(at + 1)].join('\n');
+          expect(readFramedReply(reply, T).kind, JSON.stringify(`${marker}${tail}`)).toBe('refused');
+          expectRefused(reply, app);
+        }
+      }
+    }
   });
 
   it('nothing more: a run of 4 or 10, a lower-case word, a quote, a list dash, a fence, a colon, bold — each is refused, never read as the marker', () => {
@@ -1227,28 +1261,56 @@ describe('renderReplyFrame — the grammar as one turn is taught it (per-turn te
     }
   });
 
-  it('shows one short example per form, and each example — exactly as printed — reads as the unit it shows', () => {
+  /** `example` with real code where its placeholder lines stand. */
+  const filled = (example: string, ...code: string[]): string => {
+    const lines = example.split('\n');
+    const markerLines = lines.flatMap((line, index) => (line.endsWith(T) ? [index] : []));
+    const out: string[] = [];
+    let next = 0;
+    for (const [index, line] of lines.entries()) {
+      if (markerLines.includes(index)) out.push(line);
+      else if (!markerLines.includes(index - 1)) throw new Error(`an example with two lines in one part: ${line}`);
+      else out.push(code[next++]!);
+    }
+    return out.join('\n');
+  };
+
+  it('shows one short example per form — and with real code in its placeholder lines, each reads as the unit it shows', () => {
     const blocks = examples(renderReplyFrame(T, 'blocks'));
     expect(blocks).toHaveLength(1);
-    expect(readFramedReply(blocks[0]!, T)).toMatchObject({ kind: 'edits', edits: [{}] });
+    expect(blocks[0]!.split('\n')).toEqual([M.search, expect.any(String), M.divider, expect.any(String), M.replace, M.end]);
+    expect(extractAppChange(filled(blocks[0]!, '    let count = 0;', '    let count = 10;'), CURRENT, T)).toMatchObject({ kind: 'edits', html: CURRENT.replace('count = 0', 'count = 10'), count: 1 });
 
     const page = examples(renderReplyFrame(T, 'document'));
     expect(page).toHaveLength(1);
-    expect(readFramedReply(page[0]!, T).kind).toBe('document');
+    expect(page[0]!.split('\n')).toEqual([M.documentOpen, expect.any(String), M.documentClose, M.end]);
+    expect(extractAppChange(filled(page[0]!, REVISION), CURRENT, T)).toEqual(document(REVISION));
 
+    // A frame that offers both shows both, each whole.
     const either = examples(renderReplyFrame(T, 'either'));
-    expect(either).toHaveLength(2);
-    expect(readFramedReply(either[0]!, T)).toMatchObject({ kind: 'edits', edits: [{}] });
-    expect(readFramedReply(either[1]!, T).kind).toBe('document');
+    expect(either).toEqual([blocks[0], page[0]]);
+  });
 
-    // A frame that shows ONE form reads, whole, as that form's example: the instruction and
-    // the reader cannot drift.
-    expect(readFramedReply(renderReplyFrame(T, 'blocks'), T)).toEqual(readFramedReply(blocks[0]!, T));
-    expect(readFramedReply(renderReplyFrame(T, 'document'), T)).toEqual(readFramedReply(page[0]!, T));
-    // …and with a real page in the place of the example's, the document example is that page.
-    const real = page[0]!.split('\n');
-    const sent = [real[0]!, REVISION, ...real.slice(-2)].join('\n');
-    expect(extractAppChange(sent, CURRENT, T)).toEqual(document(REVISION));
+  it('a model that PARROTS the frame changes nothing: no example, copied as it stands, is a change — the placeholder is never installed', () => {
+    // (An independent probe of this slice: with `<!doctype html> … </html>` as its example
+    // page, the document example WAS a whole document, and a small model that echoed it before
+    // its real answer got the placeholder installed.)
+    for (const form of forms) {
+      const text = renderReplyFrame(T, form);
+      for (const current of [CURRENT, undefined]) {
+        // The whole frame, each example alone, and an example followed by the real page unframed.
+        for (const reply of [text, ...examples(text), ...examples(text).map((example) => `I will answer in the frame:\n\n${example}\n\n${fenced(REVISION)}\n`)]) {
+          expect(extractAppChange(reply, current, T).kind, `${form}: ${reply}`).toBe('miss');
+          expect(extractAppHtml(reply, T), `${form}: ${reply}`).toBeUndefined();
+        }
+      }
+    }
+    // The document example names its own fault: what stands between its DOCUMENT lines is no page.
+    const [page] = examples(renderReplyFrame(T, 'document'));
+    expect(refusal(page!)).toEqual({ reason: 'incomplete-document', line: 1 });
+    expect(refusal(renderReplyFrame(T, 'document'))).toMatchObject({ reason: 'incomplete-document' });
+    // The block example reads as one edit whose SEARCH part is in no app: "did not match", by name.
+    expect(extractAppChange(renderReplyFrame(T, 'blocks'), CURRENT, T)).toMatchObject({ kind: 'miss', reason: 'edits-failed' });
   });
 
   it('every example ends with the END line, and the text names it "the END line" — never "that last line"', () => {
@@ -1355,6 +1417,10 @@ describe('both readers are linear', () => {
       ['36,000 whole documents', `${tiny}\n`.repeat(24_000)],
       ['a doctype and 140,000 closing tags', `<!doctype html>${'</html>'.repeat(140_000)}`],
       ['a page that is a flood of <title', fenced(`<!doctype html>\n<html><body>${'<title'.repeat(160_000)}></body></html>`)],
+      // 1.8 s a reading before `titleOf` stopped rescanning to the same far `>` (an independent probe of this slice).
+      ['a page of 150,000 <title tags that share one >', `<!doctype html>${'<title '.repeat(150_000)}><b></html>`],
+      ['…sent in its unit', framed(unit(`<!doctype html>${'<title '.repeat(150_000)}><b></html>`))],
+      ['a page of <title lines that share one >, then a long text', `<!doctype html>${'<title\n'.repeat(70_000)}>${'x'.repeat(500_000)}<b></html>`],
       ['a page of <title> with no text', fenced(`<!doctype html>\n<html>${'<title></title>'.repeat(66_000)}</html>`)],
       ['code spans around doctypes', `${'`a` <!doctype html> '.repeat(50_000)}\n`],
       ['a quote 480,000 deep', `> ${'> '.repeat(480_000)}x\n${M.end}`],
