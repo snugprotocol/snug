@@ -37,6 +37,7 @@ import { setPlatform } from '../platform/platform.js';
 import { BuilderModelSelect } from '../run/BuilderModelSelect.js';
 import { ModelSelect, byokModelGroup } from '../run/ModelSelect.js';
 import {
+  ANTHROPIC_KEY_UNSENDABLE,
   ANTHROPIC_MODELS_DEBOUNCE_MS,
   anthropicModelView,
   anthropicModelsStore,
@@ -382,6 +383,17 @@ describe.each(SURFACES)('$name: what a chosen model the list lacks is called, st
     surface.choose(OPUS);
     await surface.show();
     expect(anthropicModelsStore.get().status).toBe('failed');
+    expectNoClaim(surface, OPUS);
+    expect(surface.catalogueLabel()).toBe(surface.catalogueWords);
+  });
+
+  it('a key that cannot be sent at all (the page’s own failure — Anthropic is never asked) — the catalogue is on screen, and labelled: "(not listed)", chosen, routed, and no word about the account', async () => {
+    db.setSecret('byok:anthropic', `${FAKE_KEY.slice(0, 20)} ${FAKE_KEY.slice(20)}`);
+    surface.choose(OPUS);
+    await surface.show();
+    expect(anthropicModelsStore.get().status).toBe('failed');
+    expect(anthropicModelsStore.get().failure?.code).toBe(ANTHROPIC_KEY_UNSENDABLE);
+    expect(anthropic.modelCalls()).toHaveLength(0);
     expectNoClaim(surface, OPUS);
     expect(surface.catalogueLabel()).toBe(surface.catalogueWords);
   });

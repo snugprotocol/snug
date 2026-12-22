@@ -14,8 +14,9 @@
 //     holds it (the adapter's sentence for 401 / 403 / unavailable, the page's own for a key never
 //     sent), with this session's last list or else the catalogue offered and LABELLED; in the two
 //     header selects the sentence is the Claude group's last row — one that cannot be chosen — and
-//     the select's description; a model the list lacks is shown "(not on your account)", stays
-//     selected and still routes;
+//     the select's description; a model the ACCOUNT'S OWN list lacks is shown "(not on your
+//     account)", stays selected and still routes (over the catalogue the same id reads "(not
+//     listed)" — the rule and its states are `claudeKeyListStates.test.tsx`'s);
 //   - SETTINGS OPENING ASKS AGAIN (AC1); the CHIP AT REST ASKS NOTHING — its popover opening does;
 //     a picker that renders nothing (the demo brain chosen with a key still saved) asks nothing;
 //   - ONE LIST, EVERY PICKER (AC4): the chip's popover and both selects list the same models, and the
