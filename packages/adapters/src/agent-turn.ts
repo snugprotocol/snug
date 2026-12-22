@@ -167,7 +167,14 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<AgentT
       return { ok: true, text, stopReason: result.stopReason === 'max_tokens' ? 'max_tokens' : 'end' };
     }
 
-    conversation.push({ role: 'assistant', content: result.text, toolCalls: result.toolCalls });
+    // The reply's own blocks go back with the results, unchanged (thinking blocks must —
+    // F5); they live only in this turn's `conversation`, never in what the caller keeps.
+    conversation.push({
+      role: 'assistant',
+      content: result.text,
+      toolCalls: result.toolCalls,
+      ...(result.providerContent !== undefined ? { providerContent: result.providerContent } : {}),
+    });
     for (const call of result.toolCalls) {
       onEvent?.({ type: 'tool_call', call, roundTripIndex: iteration });
       // The timing seam is the handler. `dispatch` turns a thrown error into an error

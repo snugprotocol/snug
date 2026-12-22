@@ -2,7 +2,7 @@
 // own source aliased in, as the desktop does (ADR-0021 D9); what differs is the OUTPUT: one
 // self-contained page. Every chunk is inlined (`inlineDynamicImports`), every asset becomes
 // a data URL, the entry script and the stylesheet are folded into the html by
-// `inlineSingleFile`, and nineteen modules are swapped by resolved path (`swapResolved`, whose
+// `inlineSingleFile`, and twenty modules are swapped by resolved path (`swapResolved`, whose
 // dead-swap guard fails the build if a swap stops being hit): the starter source (the ≈ 1 MB
 // of starter bytes load on click — AC14), the sql.js locator (the engine rides as bytes — P4),
 // and the chat's data lane — `agent/chatRouter`, `agent/laneTools`, `agent/accessProposeTool`,
@@ -13,7 +13,9 @@
 // reaches them), and the ChatGPT plan — its keeper `state/chatgptPlan`, the five surfaces
 // `views/ChatgptPlanRows`, `views/ChatgptPlanNotice`, `desktop/ChatgptButton`,
 // `desktop/ChatgptSignInWait`, `ui/UsageLimitMessage`, and the adapters package's Responses adapter
-// `openai-responses.js`, which only the `chatgpt` arm builds (TASK-20261023-siwc-chatgpt-plan, Gate 5 G5-1). The
+// `openai-responses.js`, which only the `chatgpt` arm builds (TASK-20261023-siwc-chatgpt-plan, Gate 5 G5-1) — and
+// the Claude key option's account list, `state/anthropicModels` (TASK-20261221-claude-key-models, slice 4),
+// whose gate is closed on every kit platform (a pinned brain, no brain settings). The
 // invariant that cut stands on: every kit binding pins the HOST brain, composed `tools: false`, or
 // the DEMO brain, so no kit turn is ever routed to a lane, the data lane — PR-2's chat door and
 // the brain's ask on it included — never runs here, and the scheduler's brain gates refuse or
@@ -111,6 +113,11 @@ export default defineConfig({
       // platform offers (above). Swapped at the package's OWN module, by resolved path, as the
       // knowledge package's content module is rewritten below; the index re-export keeps its names.
       [here('../../packages/adapters/dist/openai-responses.js')]: here('./src/stubs/openaiResponsesAdapter.ts'),
+      // The Claude key option's account list → a stub that holds no list and asks for none: the real
+      // module's gate needs the file's own brain and the brain settings, and every kit platform pins
+      // its brain and hides them — so the kit could only ever hold "idle", and the Models-API client
+      // behind the fetch was dead bytes (TASK-20261221-claude-key-models; `kitDeadLanes.test.ts` §9).
+      [`${playgroundSrc}/state/anthropicModels.ts`]: here('./src/stubs/anthropicModels.ts'),
     }),
     // The prompt files nothing shipped reads (everything under `skills/`, the store's README, and
     // the scheduled agent's three — PR-5, D-PR5-16) → out of the page (the header;

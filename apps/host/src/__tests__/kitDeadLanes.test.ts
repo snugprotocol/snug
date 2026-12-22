@@ -264,7 +264,7 @@ const SWAPS_PR5 = [
   { real: 'access/AccessWriteCard.tsx', stub: 'src/stubs/AccessWriteCard.tsx' },
 ] as const;
 
-const NUMBER_WORDS: Readonly<Record<number, string>> = { 8: 'eight', 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen', 17: 'seventeen', 18: 'eighteen', 19: 'nineteen' };
+const NUMBER_WORDS: Readonly<Record<number, string>> = { 8: 'eight', 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen', 17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty' };
 
 describe('6 — PR-5 D-PR5-16: the cross-app card is swapped for loud stubs, and the chat’s write verbs are reachable only through swapped modules', () => {
   const raw = read(path.join(HOST, 'vite.config.ts'));
@@ -278,10 +278,10 @@ describe('6 — PR-5 D-PR5-16: the cross-app card is swapped for loud stubs, and
     expect(table).toContain(`/${real}\``);
   });
 
-  it('the header’s count of swapped modules is the table’s: nineteen (seventeen before the update check, ten before G5-1, eight before PR-5)', () => {
+  it('the header’s count of swapped modules is the table’s: twenty (eighteen before the update check, seventeen before the Claude key list, ten before G5-1, eight before PR-5)', () => {
     // Every entry of the table — the playground keys and, since G5-1, the adapters package's own module.
     const entries = [...table.matchAll(/^\s*\[[^\n]+\]\s*:\s*here\(/gm)].length;
-    expect(entries).toBe(19);
+    expect(entries).toBe(20);
     expect(raw).toContain(`${NUMBER_WORDS[entries]} modules are swapped by resolved path`);
   });
 
@@ -568,7 +568,187 @@ describe('8 — G5-1: the Responses adapter is swapped at the adapters package�
 });
 
 // ---------------------------------------------------------------------------------------------
-// TASK-20261221-proven-updates slice 5: the update check stays out of the kit page
+// 9 — TASK-20261221-claude-key-models, slice 4: the Claude key option's account list rides out
+// ---------------------------------------------------------------------------------------------
+//
+// `state/anthropicModels.ts` keeps the list of Claude models an account offers for the key the file
+// holds: it fetches it from Anthropic with that key (the adapters package's Models-API client), and
+// the key option's pickers and a key turn's adapter arm read it. Its gate asks Anthropic nothing
+// unless the brain is the file's own AND the platform shows the brain settings — and no kit platform
+// does either: `hostCapabilities` hides the brain settings for every kit binding, and every binding
+// pins its brain. So in the kit the module could only ever hold "idle". The kit swaps it for a stub
+// that gives the real module's closed-gate answers — inertly, because `state/mode.ts` and
+// `state/effort.ts` DO call it here — and throws, by name, on the two calls only a key turn makes.
+
+const MODELS_SWAP = { real: 'state/anthropicModels.ts', stub: 'src/stubs/anthropicModels.ts' } as const;
+const NO_KEY_TURN = /host kit sends no Claude key turn/;
+
+describe('9 — the Claude key option’s account list (state/anthropicModels.ts) is swapped for a stub, with the closed gate that makes it dead', () => {
+  const raw = read(path.join(HOST, 'vite.config.ts'));
+  const config = stripComments(raw);
+  const table = config.slice(config.indexOf('swapResolved({'), config.indexOf('}),', config.indexOf('swapResolved({')));
+  type Real = typeof import('@playground/state/anthropicModels.js');
+
+  it('vite.config.ts swaps state/anthropicModels.ts for src/stubs/anthropicModels.ts by resolved path, inside the swapResolved table', () => {
+    expect(config).toMatch(/\[`\$\{playgroundSrc\}\/state\/anthropicModels\.ts`\]\s*:\s*here\('\.\/src\/stubs\/anthropicModels\.ts'\)/);
+    expect(table).toContain(`/${MODELS_SWAP.real}\``);
+  });
+
+  it('the stub exports every runtime name the real module exports', () => {
+    const realNames = valueExports(read(path.join(PLAYGROUND, MODELS_SWAP.real)));
+    const stubNames = valueExports(read(path.join(HOST, MODELS_SWAP.stub)));
+    expect(realNames.length).toBeGreaterThan(0);
+    expect(stubNames).toEqual(expect.arrayContaining(realNames));
+  });
+
+  it('the stub imports no value from the playground and none of the list’s graph — not the stores it read, not the Models-API client', () => {
+    const code = stripComments(read(path.join(HOST, MODELS_SWAP.stub)));
+    const valueImports = [...code.matchAll(/^import\s+(?!type\b)[^'"]*from\s+['"]([^'"]+)['"]/gm)].map((match) => match[1]!);
+    expect(valueImports.filter((spec) => spec.startsWith('@playground') || spec.includes('playground/src'))).toEqual([]);
+    expect(valueImports).toEqual(['@snugprotocol/adapters']);
+    expect(importSpecifiers(code).filter((spec) => /anthropicModels|anthropic-models|state\/mode|state\/webllm|platform\/platform/.test(spec) && !/^\.\//.test(spec))).toEqual([]);
+    // The client that carries the key to Anthropic is named nowhere in it — and neither is a fetch or a key read.
+    expect(code).not.toMatch(/listAnthropicModels|getByokKey|fetchImpl|\bfetch\(/);
+  });
+
+  it('the constants keep the real module’s values', async () => {
+    const real = await import('@playground/state/anthropicModels.js');
+    const mod = await stub<Real>(MODELS_SWAP.stub);
+    expect(mod.ANTHROPIC_KEY_UNSENDABLE).toBe(real.ANTHROPIC_KEY_UNSENDABLE);
+    expect(mod.ANTHROPIC_KEY_UNSENDABLE_SENTENCE).toBe(real.ANTHROPIC_KEY_UNSENDABLE_SENTENCE);
+    expect(mod.ANTHROPIC_MODELS_DEBOUNCE_MS).toBe(real.ANTHROPIC_MODELS_DEBOUNCE_MS);
+    expect(mod.ANTHROPIC_MODELS_READY_BOUND_MS).toBe(real.ANTHROPIC_MODELS_READY_BOUND_MS);
+    expect(mod.ANTHROPIC_MODELS_TIMEOUT_MS).toBe(real.ANTHROPIC_MODELS_TIMEOUT_MS);
+  });
+
+  it('the invariant: every kit binding hides the brain settings, and behind that the REAL module asks Anthropic nothing — a key in the file, the key option chosen, every trigger pulled', async () => {
+    // Every capability table the kit composes: the brain settings are off whatever the options say.
+    expect(hostCapabilities({ appExport: false }).brainSettings).toBe(false);
+    expect(hostCapabilities({ appExport: true }).brainSettings).toBe(false);
+    const { allows } = await import('@playground/platform/platform.js');
+    expect(allows('brainSettings')).toBe(false);
+
+    const real = await import('@playground/state/anthropicModels.js');
+    const mode = await import('@playground/state/mode.js');
+    const fetched = vi.fn(async () => new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', fetched);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      real.resetAnthropicModelsForTests();
+      mode.modeStore.set('byok');
+      mode.providerStore.set('anthropic');
+      mode.byokKeyPresenceStore.set({ anthropic: true, openai: false });
+      await real.ensureAnthropicModels();
+      await real.refreshAnthropicModels();
+      await real.anthropicModelsForSend(false);
+      real.anthropicKeyChanged('saved');
+      await vi.advanceTimersByTimeAsync(real.ANTHROPIC_MODELS_DEBOUNCE_MS * 4);
+      expect(fetched).not.toHaveBeenCalled();
+      expect(real.anthropicModelsStore.get().status).toBe('idle');
+      expect(real.anthropicModelsStore.get().models).toBeUndefined();
+      expect(real.anthropicModelsStore.get().failure).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      real.resetAnthropicModelsForTests();
+      mode.byokKeyPresenceStore.set({ anthropic: false, openai: false });
+      mode.providerStore.set('mock');
+    }
+  });
+
+  it('the stub answers what the real module answers behind that gate: idle, the catalogue (not from the account), no level, a send released at once', async () => {
+    const real = await import('@playground/state/anthropicModels.js');
+    const mode = await import('@playground/state/mode.js');
+    const mod = await stub<Real>(MODELS_SWAP.stub);
+    real.resetAnthropicModelsForTests();
+    const idle = real.anthropicModelsStore.get();
+    expect(idle).toEqual({ generation: 0, status: 'idle' });
+    expect(mod.anthropicModelsStore.get()).toEqual(idle);
+    expect(mod.useAnthropicModels()).toEqual(idle);
+
+    const { ANTHROPIC_DEFAULT_MODEL, POPULAR_MODELS } = await import('@snugprotocol/adapters');
+    const listed = POPULAR_MODELS.anthropic.find((model) => model.id !== ANTHROPIC_DEFAULT_MODEL)!.id;
+    for (const [stored, pin] of [
+      [undefined, undefined],
+      [listed, undefined],
+      ['claude-not-in-the-catalogue', undefined],
+      [undefined, listed],
+      [listed, 'claude-pinned-and-unlisted'],
+    ] as const) {
+      const view = mod.anthropicModelView(mod.anthropicModelsStore.get(), stored, pin);
+      expect(view, `stored ${stored}, pin ${pin}`).toEqual(real.anthropicModelView(idle, stored, pin));
+      expect(view.fromAccount).toBe(false);
+      expect(view.levels).toEqual([]);
+    }
+    for (const provider of ['anthropic', 'openai', 'mock']) expect(mod.byokModelOptions(provider), provider).toEqual(real.byokModelOptions(provider, idle));
+
+    // A level in the file is never sent: nothing is known to be admitted — the real module's own answer with no list.
+    mode.anthropicEffortStore.set('high');
+    try {
+      expect(real.anthropicEffortFor(listed, false)).toBeUndefined();
+      expect(mod.anthropicEffortFor(listed, false)).toBeUndefined();
+      expect(mod.anthropicEffortFor(listed, true)).toBeUndefined();
+    } finally {
+      mode.anthropicEffortStore.set(undefined);
+    }
+    expect(mod.anthropicModelInfo(listed)).toBeUndefined();
+    expect(real.anthropicModelInfo(listed)).toBeUndefined();
+
+    await expect(mod.ensureAnthropicModels()).resolves.toBeUndefined();
+    await expect(mod.refreshAnthropicModels()).resolves.toBeUndefined();
+    await expect(mod.anthropicModelsReadyBounded(() => new Promise(() => undefined))).resolves.toBeUndefined();
+    await expect(mod.anthropicModelsForSend(false, () => new Promise(() => undefined))).resolves.toBeUndefined();
+    await expect(mod.anthropicModelsForSend(true, () => new Promise(() => undefined))).resolves.toBeUndefined();
+    expect(() => mod.resetAnthropicModelsForTests()).not.toThrow();
+  });
+
+  it('the stub’s store is inert — a key change, a set and a subscription move nothing', async () => {
+    const mod = await stub<Real>(MODELS_SWAP.stub);
+    let notified = 0;
+    const off = mod.anthropicModelsStore.subscribe(() => void notified++);
+    mod.anthropicKeyChanged('saved');
+    mod.anthropicKeyChanged('file');
+    mod.anthropicModelsStore.set({ generation: 7, status: 'ready', models: [] });
+    expect(mod.anthropicModelsStore.get()).toEqual({ generation: 0, status: 'idle' });
+    expect(notified).toBe(0);
+    expect(() => off()).not.toThrow();
+  });
+
+  it('the two calls only a key turn makes fail LOUDLY, by name', async () => {
+    const mod = await stub<Real>(MODELS_SWAP.stub);
+    expect(() => mod.resolveAnthropicModel()).toThrow(NO_KEY_TURN);
+    expect(() => mod.resolveAnthropicModel('claude-sonnet-5')).toThrow(NO_KEY_TURN);
+    expect(() => mod.anthropicTurnOptions(undefined, undefined)).toThrow(NO_KEY_TURN);
+  });
+
+  it('the invariant behind the loud pair: a pinned brain’s route is never the anthropic arm, and never reads a Claude level — whatever provider and key the file holds', async () => {
+    const { adapterKindFor } = await import('@playground/agent/adapter.js');
+    const { resolveBrain, resolveTurnMode } = await import('@playground/state/webllm.js');
+    // The two brains a kit binding can pin (section 2), and the route each sends on.
+    const host = resolveBrain(false, 'unknown', { kind: 'host', label: 'kit', adapter: { complete: async () => ({ ok: true, text: '', toolCalls: [], stopReason: 'end' }) }, streaming: true, tools: false });
+    expect(resolveTurnMode(host, 'byok')).toBe('host');
+    expect(adapterKindFor({ mode: 'host', provider: 'anthropic', hasKey: true })).toBe('host');
+    // The demo brain is sent as `byok` with the provider forced to `mock` — pinned at the three send sites.
+    const demo = resolveBrain(false, 'unknown', { kind: 'demo' });
+    expect(demo.kind).toBe('demo');
+    expect(adapterKindFor({ mode: 'byok', provider: 'mock', hasKey: true })).toBe('demo');
+    const transport = stripComments(read(path.join(PLAYGROUND, 'agent/transport.ts')));
+    expect(transport).toMatch(/if \(brain\.kind === 'demo'\) \{\s*return createDirectAppTransport\(\{\s*mode: 'byok',\s*provider: 'mock',/);
+    const builder = stripComments(read(path.join(PLAYGROUND, 'agent/useBuilderChat.ts')));
+    expect(builder).toMatch(/if \(brain\.kind === 'demo'\) return createDirectBuilder\(\{ mode: 'byok', provider: 'mock',/);
+    // …and neither route reaches the Claude level read (the REAL `effortForSend`).
+    const { effortForSend } = await import('@playground/state/effort.js');
+    await expect(effortForSend({ mode: 'host', provider: 'anthropic' }, undefined, false)).resolves.toBeUndefined();
+    await expect(effortForSend({ mode: 'byok', provider: 'mock' }, undefined, false)).resolves.toBeUndefined();
+  });
+
+  it('the stub mirrors the real module’s TYPE surface (checked by tsc) — a consumer the stub cannot satisfy reds here, not in a page', () => {
+    expectTypeOf<typeof import('../stubs/anthropicModels.js')>().toMatchTypeOf<Real>();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 10 — TASK-20261221-proven-updates slice 5: the update check stays out of the kit page
 // ---------------------------------------------------------------------------------------------
 //
 // `run/rehearse.ts` (the start-up check a chat's new version passes before it replaces the running
@@ -584,7 +764,7 @@ const REHEARSAL_SWAPS = [
   { real: 'run/RehearsalHost.tsx', stub: 'src/stubs/RehearsalHost.tsx' },
 ] as const;
 
-describe('the update check (run/rehearse.ts, run/RehearsalHost.tsx) is swapped for its "could not run" answer', () => {
+describe('10 — the update check (run/rehearse.ts, run/RehearsalHost.tsx) is swapped for its "could not run" answer', () => {
   const config = stripComments(read(path.join(HOST, 'vite.config.ts')));
 
   it.each(REHEARSAL_SWAPS)('vite.config.ts swaps $real for $stub by resolved path, inside the swapResolved table', ({ real, stub: target }) => {

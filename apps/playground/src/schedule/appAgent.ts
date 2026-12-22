@@ -76,6 +76,7 @@ import { buildFetchConnectionTool, fetchableConnections } from '../agent/fetchCo
 import { AI_CEILING_CODE, gatedAdapter } from '../agent/gatedAdapter.js';
 import { oneLine } from '../agent/sharedDdl.js';
 import { ENDPOINTS_UNCONFIRMED, promptPlatform } from '../agent/transport.js';
+import { anthropicModelsReadyBounded } from '../state/anthropicModels.js';
 import { resolveModelForApp } from '../state/appModel.js';
 import { chatgptEffortFor } from '../state/chatgptPlan.js';
 import { SECRET_KEY_PREFIX, endpointsNeedConfirm, localUrlStore } from '../state/mode.js';
@@ -105,6 +106,9 @@ function configFrom(db: UserDb, appId: string, route: ReaderBrainRoute): TurnAda
     const effort = chatgptEffortFor(model, true);
     return { mode: 'chatgpt', provider: route.provider, ...modelSeat, ...(effort !== undefined ? { effort } : {}) };
   }
+  // NO level on a key route, ever (TASK-20261221-claude-key-models, AC7): nobody is watching a
+  // scheduled step, so a Claude key turn runs on the model's own default — the stored
+  // `providerEffort:anthropic` row is an interactive preference and is not read here.
   const key = db.getSecret(`${SECRET_KEY_PREFIX}${route.provider}`);
   return { mode: 'byok', provider: route.provider, ...(key !== undefined ? { key } : {}), ...modelSeat };
 }
@@ -155,7 +159,10 @@ function connectionsBlock(db: UserDb, appId: string): string {
 }
 
 export interface AppAgentDeps {
-  /** The pause before the plan's one `CHATGPT_USAGE_UNAVAILABLE` retry (L4-7) — a real wait in production, a recorder in tests. */
+  /**
+   * The pause before the plan's one `CHATGPT_USAGE_UNAVAILABLE` retry (L4-7), and the bound on the wait
+   * for a Claude model list already on its way — a real wait in production, a recorder in tests.
+   */
   wait?(ms: number): Promise<void>;
 }
 
@@ -167,6 +174,10 @@ export async function executeAppAgent(step: AppThinkStep, ctx: StepContext, deps
   if (app === undefined) return { status: 'blocked', summary: appMissing.text, calls: { ...ZERO_CALLS } };
   const appName = oneLine(app.displayName);
 
+  // A Claude account's model list already on its way is waited for, bounded, BEFORE the brain is read
+  // (the route must still be read last): the adapter arm takes the model's own output ceiling from it.
+  // Nothing is fetched for this step, and with no list on its way this is no wait at all.
+  await anthropicModelsReadyBounded(deps.wait ?? realWait);
   // The brain, read again right before its adapter is built (JOBS-F3) — and before anything is read.
   const brain = directBrain(ctx.db, step.appId);
   if ('refused' in brain) return brain.refused;

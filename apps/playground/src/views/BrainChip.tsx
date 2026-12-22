@@ -23,6 +23,12 @@
 // and the answering agent's model and thinking level. Everywhere else it is the status chip
 // it has always been, unchanged. The platform is set once before boot, so which of the two
 // this is never changes under a mounted tree.
+//
+// THE CLAUDE KEY'S MODEL AND LEVEL (TASK-20261221-claude-key-models, AC4). On a Claude key the status
+// chip's POPOVER carries the key's default model over the account's own list, and the thinking level
+// where that model has one — the same two controls the ChatGPT plan has there. The list is asked for
+// when the popover OPENS (`ClaudeKeyMenu` mounts the list hook, and exists only while it is open): the
+// chip itself is on every route from boot, and a boot asks Anthropic nothing.
 
 import type { ReactElement } from 'react';
 import { useId, useRef, useSyncExternalStore } from 'react';
@@ -50,12 +56,25 @@ import {
   tierSubstitutionNote,
 } from '../platform/copy.js';
 import { allows, getPlatform, type BrainOptionView, type BrainSwitchSeat, type TierChoice } from '../platform/platform.js';
+import { anthropicModelView, useAnthropicModels } from '../state/anthropicModels.js';
 import { chatgptModelView, signOutOfChatgpt, useChatgptPlan, type ChatgptModelView } from '../state/chatgptPlan.js';
-import { setChatgptEffort, setChatgptModel, setMode, useChatgptEffort, useChatgptModel } from '../state/mode.js';
+import {
+  setAnthropicEffort,
+  setChatgptEffort,
+  setChatgptModel,
+  setMode,
+  setProviderModel,
+  useAnthropicEffort,
+  useChatgptEffort,
+  useChatgptModel,
+  useProviderModels,
+} from '../state/mode.js';
 import { useActiveBrain, type ActiveBrainKind } from '../state/activeBrain.js';
 import { useOllama } from '../state/ollama.js';
 import { useBrain } from '../state/webllm.js';
+import { ACCOUNT_DEFAULT_CHOICE, AccountModelOptions } from '../ui/AccountModelOptions.js';
 import { CHATGPT_DEFAULT_CHOICE, ChatgptModelOptions } from '../ui/ChatgptModelOptions.js';
+import { CLAUDE_KEY_COPY, claudeListNote, claudeUnlistedSuffix } from '../ui/claudeKeyCopy.js';
 import { ManageUsageLink } from '../ui/ManageUsageLink.js';
 import { useDismissableMenu } from '../ui/useDismissableMenu.js';
 
@@ -317,6 +336,9 @@ function StatusChip(): ReactElement {
               </button>
             </>
           ) : null}
+          {/* A Claude key: the key's default model and its level, over the account's own list —
+              mounted with the popover, so the list is asked for when this opens, never at boot. */}
+          {brain === 'anthropic' && allows('brainSettings') ? <ClaudeKeyMenu /> : null}
           {tierSeat !== undefined && tierState !== undefined ? (
             <label className="brain-menu-tier">
               <span className="brain-menu-tier-label">thinking level</span>
@@ -370,6 +392,69 @@ function StatusChip(): ReactElement {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The Claude key option's two controls in the chip's popover: the key's default model over the
+ * ACCOUNT's list (API order, `display_name` as text; the catalogue, labelled, when the list could not
+ * be fetched) and the thinking level, only for levels the chosen model marks supported. A failure is
+ * the sentence page state holds, shown as it stands. A chosen model the list on screen lacks is
+ * "(not on your account)" only over the account's own list for this key — over the catalogue it is
+ * "(not listed)" (`claudeUnlistedSuffix`, the one rule). While the first answer for the key is on its
+ * way the popover says so, in a status region that is there before it speaks.
+ */
+function ClaudeKeyMenu(): ReactElement {
+  const list = useAnthropicModels();
+  const stored = useProviderModels().anthropic;
+  const effort = useAnthropicEffort();
+  const view = anthropicModelView(list, stored);
+  const note = claudeListNote(view);
+  const value = stored ?? ACCOUNT_DEFAULT_CHOICE;
+  const asking = list.status === 'loading' && !view.fromAccount;
+  return (
+    <>
+      <label className="brain-menu-tier">
+        <span className="brain-menu-tier-label">model</span>
+        <select
+          aria-label="model"
+          data-testid="brain-menu-model-select"
+          value={value}
+          onChange={(event) => setProviderModel('anthropic', event.currentTarget.value === ACCOUNT_DEFAULT_CHOICE ? undefined : event.currentTarget.value)}
+        >
+          <AccountModelOptions
+            models={view.models}
+            // What a turn runs on with nothing chosen — the one derivation, by the account's name for it.
+            defaultLabel={`default (${anthropicModelView(list, undefined).defaultName})`}
+            unlistedSuffix={claudeUnlistedSuffix(view)}
+            value={value}
+          />
+        </select>
+        {/* Always here while the popover is open, so its text changes rather than arrives; empty, it is out of the layout. */}
+        <span className={asking ? 'brain-menu-hint' : 'visually-hidden'} role="status" data-testid="brain-menu-models-loading">
+          {asking ? CLAUDE_KEY_COPY.loading : ''}
+        </span>
+        {view.failure !== undefined ? (
+          <span className="brain-menu-hint" role="alert" data-testid="brain-menu-models-failure">
+            {view.failure.message}
+          </span>
+        ) : null}
+        {note !== undefined ? (
+          <span className="brain-menu-hint" data-testid="brain-menu-models-note">
+            {note}
+          </span>
+        ) : null}
+      </label>
+      {/* A stored level the chosen model does not offer is not sent, so it is not shown as chosen. */}
+      {view.levels.length > 0 ? (
+        <LevelPicker
+          levels={view.levels}
+          value={effort !== undefined && view.levels.includes(effort) ? effort : undefined}
+          onChange={(next) => setAnthropicEffort(next)}
+          defaultLabel={CLAUDE_KEY_COPY.levelDefault}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -444,7 +529,15 @@ function BrainRow({ brain, chosen, answering, checking, onChoose }: { brain: Bra
   );
 }
 
-function LevelPicker({ levels, value, onChange }: { levels: readonly string[]; value: string | undefined; onChange: (level: string | undefined) => void }): ReactElement {
+interface LevelPickerProps {
+  levels: readonly string[];
+  value: string | undefined;
+  onChange: (level: string | undefined) => void;
+  /** The native control's words for "no level chosen"; the segment stays the one short word. */
+  defaultLabel?: string;
+}
+
+function LevelPicker({ levels, value, onChange, defaultLabel = 'default' }: LevelPickerProps): ReactElement {
   const native = useRef<HTMLSelectElement>(null);
   const segmented = levels.length <= MAX_SEGMENTED_LEVELS;
   return (
@@ -463,7 +556,7 @@ function LevelPicker({ levels, value, onChange }: { levels: readonly string[]; v
           value={value ?? ''}
           onChange={(event) => onChange(event.currentTarget.value === '' ? undefined : event.currentTarget.value)}
         >
-          <option value="">default</option>
+          <option value="">{defaultLabel}</option>
           {levels.map((level) => (
             <option key={level} value={level}>
               {level}

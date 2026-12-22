@@ -40,6 +40,16 @@
 // `schedule/runPlacement.ts` (a leaf) and `schedule/scheduledTransport.ts` — are dereferenced ONLY
 // inside `composeAppRuntime`, at call time, never while modules load.
 //
+// A TURN NOBODY CHOSE SAYS SO (ADR-0078 §8 as amended 2026-10-24, "every unattended path";
+// TASK-20261221-claude-key-models AC7). The app's own code thinks through the transport composed
+// here, and two of its seats run with nobody there: the HIDDEN frame, always, and the VISIBLE frame
+// for the window of a run the user did not start (a delegated run — the access handler's own rule
+// for "is someone there right now"). Both send through `createAppTransport`'s `unattended` seat, so
+// the ChatGPT plan runs them on the model's default level and a Claude key sends no level and starts
+// no model list — the level a person picked is for the turns that person is waiting on. The visible
+// frame reads the delegated record PER SEND, like every other reader of it; a user's own click inside
+// a run's window is modest too (the same over-attribution ADR-0077 §4 accepts for the count).
+//
 // THE NET RULE IS ONE RULE: an app reaches the network only when it is OWNED (an uninstalled
 // starter has no auth spec; a shared preview is uninstalled by definition) and the host allows
 // connections — then `host-ready.net` is false STRUCTURALLY, not by a flag the app must trust.
@@ -139,15 +149,26 @@ export interface AppRuntime {
 
 export function composeAppRuntime(options: ComposeAppRuntimeOptions): AppRuntime {
   const { appId } = options;
-  const own = createAppTransport(options.mode, options.provider, {
-    appId,
-    ...(options.onLlmEvent !== undefined ? { onLlmEvent: options.onLlmEvent } : {}),
-    ...(options.onTurnStart !== undefined ? { onTurnStart: options.onTurnStart } : {}),
-  });
+  /** The app's own transport for a turn someone is waiting on, or (`unattended`) one nobody chose — the same seams either way. */
+  const transportFor = (unattended: boolean): AgentTransport =>
+    createAppTransport(options.mode, options.provider, {
+      appId,
+      ...(options.onLlmEvent !== undefined ? { onLlmEvent: options.onLlmEvent } : {}),
+      ...(options.onTurnStart !== undefined ? { onTurnStart: options.onTurnStart } : {}),
+      ...(unattended ? { unattended: true } : {}),
+    });
+  // Nobody is watching the hidden frame's turns, ever (see the header).
+  const own = transportFor(!options.attended);
+  // …nor the visible frame's while a run the user did not start is in flight on it: read PER SEND,
+  // those turns go through the unattended sibling (built on first use — most frames never host one).
+  let away: AgentTransport | undefined;
+  const live: AgentTransport = {
+    send: (wire, sendOptions) => (delegatedRunFor(appId) === undefined ? own : (away ??= transportFor(true))).send(wire, sendOptions),
+  };
   // The visible frame counts a delegated run's thinks on the run's record; the hidden frame's
   // transport is wrapped by the executor itself (the capping, scrubbing sibling).
   const transport = options.attended
-    ? createRunCountingTransport(own, { delegated: () => delegatedRunFor(appId), onCounted: (run) => noteDelegatedCall(run.appId, 'ai') })
+    ? createRunCountingTransport(live, { delegated: () => delegatedRunFor(appId), onCounted: (run) => noteDelegatedCall(run.appId, 'ai') })
     : own;
   // The attended default counts, never refuses (D-PR1-6); the hidden path always passes its own.
   const onNetCall: CreateNetHandlerOptions['onNetCall'] =

@@ -31,7 +31,7 @@
 import { LOCAL_DEFAULT_BASE_URL } from '@snugprotocol/adapters';
 import { SIDECAR_SYMBOLIC_HOST } from '@snugprotocol/protocol';
 import type { UserDb } from '@snugprotocol/db';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TurnAdapterConfig } from '../agent/adapter.js';
 import type { Brain } from '../state/webllm.js';
@@ -97,6 +97,16 @@ import {
   providerStore,
   setByokKey,
 } from '../state/mode.js';
+
+// TASK-20261221-claude-key-models: a key turn on Anthropic asks for the account's model list. That
+// list is not this file's subject — it is answered "unavailable" here, never by the real network.
+import { answerModelListUnavailable } from './anthropicModelsTestHelper.js';
+
+let restoreModelList: (() => void) | undefined;
+beforeAll(() => {
+  restoreModelList = answerModelListUnavailable();
+});
+afterAll(() => restoreModelList?.());
 
 const APP = 'budget-app';
 const SOURCE_NAME = 'Ledger';

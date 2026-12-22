@@ -3,12 +3,18 @@
 
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
+import { anthropicRequestParams, type AnthropicModel } from './anthropic-capabilities.js';
 import {
+  ANTHROPIC_ERROR_CODES,
+  anthropicErrorResult,
+  anthropicKeyFailure,
   cancelledResult,
   httpErrorResult,
   isAbortError,
   networkErrorResult,
+  redactThenCap,
   streamDroppedResult,
+  thrownMessage,
 } from './errors.js';
 import { parseSse, tryParseJsonRecord } from './sse.js';
 import type {
@@ -16,6 +22,7 @@ import type {
   AdapterResult,
   AgentAdapter,
   FetchLike,
+  ProviderContent,
   TokenUsage,
   ToolCall,
 } from './types.js';
@@ -37,6 +44,18 @@ export interface AnthropicAdapterOptions {
   model?: string;
   baseUrl?: string;
   maxTokens?: number;
+  /**
+   * What the account's model list says this model admits (TASK-20261221-claude-key-models,
+   * plan §2/§3). Applied only when its `id` is the model sent — another model's capabilities
+   * say nothing about this one. Absent → today's request exactly: no `thinking`, no
+   * `output_config`, the adapter's own `max_tokens`.
+   */
+  modelInfo?: AnthropicModel;
+  /**
+   * The chosen thinking level, in Anthropic's words (ADR-0070). Sent as `output_config.effort`
+   * only when `modelInfo` lists it; otherwise nothing is sent and the model's default applies.
+   */
+  effort?: string;
   /** Injectable for fixture-based tests — adapter tests never hit the network. */
   fetch?: FetchLike;
 }
@@ -72,6 +91,12 @@ function toAnthropicMessages(messages: AdapterMessage[]): WireMessage[] {
     if (message.role === 'user') {
       out.push({ role: 'user', content: message.content });
     } else if (message.role === 'assistant') {
+      // The reply's own blocks, whole and in order, when this loop produced it (F5/F6);
+      // history from the user's file has none and goes as text + tool_use, as before.
+      if (message.providerContent?.provider === 'anthropic') {
+        out.push({ role: 'assistant', content: message.providerContent.blocks.map((block) => ({ ...block })) });
+        continue;
+      }
       const blocks: Record<string, unknown>[] = [];
       if (message.content !== '') blocks.push({ type: 'text', text: message.content });
       for (const call of message.toolCalls ?? []) {
@@ -95,11 +120,214 @@ function parseToolInput(json: string): Record<string, unknown> {
   return tryParseJsonRecord(json === '' ? '{}' : json) ?? {};
 }
 
+/**
+ * A key-shaped token the adapter never saw (another key pasted into a prompt, a proxy's echo).
+ * Linear over any text: its one open-ended repeat is the last thing in the pattern, so a start
+ * that fails is given up within fifteen characters and a start that matches is never re-read.
+ */
+const ANTHROPIC_KEY_SHAPE = /sk-ant-[A-Za-z0-9_-]{8,}/g;
+
+/**
+ * The shortest run of the key's own characters read as an echo of it: short enough that the
+ * visible ends of a masked echo are seen (`sk-ant-` alone is seven), long enough that the
+ * provider's ordinary words — `x-api-key` among them — never are.
+ */
+const KEY_FRAGMENT_MIN = 6;
+
+/** Layers of escaping undone before giving up: an escape of an escape of an escape, and one more. */
+const SPELL_OUT_ROUNDS = 4;
+
+const BACKSLASH = 0x5c;
+const PERCENT = 0x25;
+const AMPERSAND = 0x26;
+const HASH = 0x23;
+const SEMICOLON = 0x3b;
+const LOWER_U = 0x75;
+const LOWER_X = 0x78;
+const LAST_CODE_POINT = 0x10ffff;
+
+const isDigit = (code: number): boolean => code >= 0x30 && code <= 0x39;
+const isHexDigit = (code: number): boolean => isDigit(code) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+
+/** How many of the characters from `from` — `limit` of them at most — are `wanted`: a bounded look ahead. */
+function countAhead(text: string, from: number, limit: number, wanted: (code: number) => boolean): number {
+  let count = 0;
+  while (count < limit && wanted(text.charCodeAt(from + count))) count += 1;
+  return count;
+}
+
+/** What was read at one place: where reading goes on, and the character an escape there spells. */
+interface Reading {
+  next: number;
+  spelled?: string;
+}
+
+/** An escape's digits as the character they name; digits past the last code point name none, and stay as written. */
+function spelling(digits: string, radix: 10 | 16, next: number): Reading {
+  const code = Number.parseInt(digits, radix);
+  return code <= LAST_CODE_POINT ? { next, spelled: String.fromCodePoint(code) } : { next };
+}
+
+/**
+ * The escape that begins at `at`, where `first` — a `\`, a `%` or an `&` — stands. The spellings
+ * an echo can hide a character behind: `\uXXXX` behind any number of backslashes, `%HH`, and
+ * `&#NN;` / `&#xHH;` with seven decimal or six hex digits at most and the `;` optional.
+ */
+function readEscape(text: string, at: number, first: number): Reading {
+  if (first === BACKSLASH) {
+    // The whole run of backslashes is read HERE, once: it is the front of one `\u` escape or it
+    // is plain text, and reading goes on after it either way — never again from inside it.
+    let runEnd = at + 1;
+    while (text.charCodeAt(runEnd) === BACKSLASH) runEnd += 1;
+    const escape = text.charCodeAt(runEnd) === LOWER_U && countAhead(text, runEnd + 1, 4, isHexDigit) === 4;
+    return escape ? spelling(text.slice(runEnd + 1, runEnd + 5), 16, runEnd + 5) : { next: runEnd };
+  }
+  if (first === PERCENT) {
+    return countAhead(text, at + 1, 2, isHexDigit) === 2 ? spelling(text.slice(at + 1, at + 3), 16, at + 3) : { next: at + 1 };
+  }
+  if (text.charCodeAt(at + 1) !== HASH) return { next: at + 1 };
+  const hex = text.charCodeAt(at + 2) === LOWER_X;
+  const from = at + (hex ? 3 : 2);
+  const digits = hex ? countAhead(text, from, 6, isHexDigit) : countAhead(text, from, 7, isDigit);
+  if (digits === 0) return { next: at + 1 };
+  const end = from + digits;
+  return spelling(text.slice(from, end), hex ? 16 : 10, text.charCodeAt(end) === SEMICOLON ? end + 1 : end);
+}
+
+/**
+ * One layer of escapes spelled out, in ONE pass from left to right. Reading never goes back
+ * further than the few characters an escape is long, and a run of backslashes is read once
+ * however long it is — so the work is linear in the text, for every text. The pattern this
+ * replaced (`\\+u…`) re-read such a run from each of its backslashes: quadratic, 17 s of blocked
+ * event loop on 200 000 of them (verify slice 2, second pass, finding 2). Held to that by a
+ * COUNT of the characters read, and checked against the old pattern, in the adapter test —
+ * which is all it is exported for; it is not part of the package's surface (`index.ts`).
+ */
+export function spellOutEscapes(text: string): string {
+  let out = '';
+  let copied = 0; // `out` holds everything before this index
+  let at = 0;
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+    if (code !== BACKSLASH && code !== PERCENT && code !== AMPERSAND) {
+      at += 1;
+      continue;
+    }
+    const { next, spelled } = readEscape(text, at, code);
+    if (spelled !== undefined) {
+      out += text.slice(copied, at) + spelled;
+      copied = next;
+    }
+    at = next;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
+/**
+ * The text as written, then with its escapes spelled out, round after round. For DETECTION
+ * only (scrub on both sides of a step that decodes — lesson 2026-08-20): nothing built here is
+ * ever forwarded, so a wrong decoding can only withhold a message, never write one.
+ */
+function spelledOutViews(text: string): string[] {
+  const views = [text];
+  let last = text;
+  for (let round = 0; round < SPELL_OUT_ROUNDS; round += 1) {
+    const next = spellOutEscapes(last);
+    if (next === last) break;
+    views.push(next);
+    last = next;
+  }
+  return views;
+}
+
+/**
+ * The ONE path every provider-originated string takes before it can reach a failure result
+ * (plan §3, AC6) — an HTTP error body's `error.message`, the in-stream `error` event and a
+ * thrown fetch's text. In order, and all of it BEFORE the cap (`redactThenCap`, the one home
+ * of redact-then-cap — its JWT backstop included):
+ * 1. the whole key — as sent and trimmed — is replaced in place;
+ * 2. if any run of `KEY_FRAGMENT_MIN` of the key's characters is still there, as written or
+ *    behind escapes, NOTHING is forwarded: that is a partial, masked or re-encoded echo, and
+ *    how much more of the key the rest of the text holds cannot be known (a mask's last four
+ *    characters match nothing);
+ * 3. a key-shaped token the adapter never saw is replaced.
+ *
+ * These three read the WHOLE text — never a capped one — and each is linear in it: an exact
+ * search for the key and for each of its fragments, one pass per round of spelling out (four
+ * rounds at most, and a round never lengthens the text), and the key shape above. The JWT
+ * backstop that follows is walked only as far as the cap keeps, to the same answer
+ * (`redactThenCap`). Nothing here repeats without bound before a character it then requires —
+ * the shape that let the first version of this be made to hang.
+ */
+function keyScrubber(apiKey: string): (text: string) => string {
+  const key = apiKey.trim();
+  const secrets = [...new Set([apiKey, key])].filter((secret) => secret !== '');
+  const fragments = new Set<string>();
+  for (let at = 0; at + KEY_FRAGMENT_MIN <= key.length; at += 1) fragments.add(key.slice(at, at + KEY_FRAGMENT_MIN));
+  const holdsPartOfKey = (text: string): boolean => {
+    for (const fragment of fragments) if (text.includes(fragment)) return true;
+    return false;
+  };
+  const redact = (text: string): string => {
+    const whole = secrets.reduce((acc, secret) => acc.split(secret).join('***'), text);
+    if (spelledOutViews(whole).some(holdsPartOfKey)) return '';
+    return whole.replace(ANTHROPIC_KEY_SHAPE, '***');
+  };
+  return (text) => redactThenCap(text, redact);
+}
+
+/**
+ * The provider's own words from an error body: ONLY the decoded string `error.message` of a
+ * JSON object. Every other body — text, HTML, a JSON string or array, several records, bytes
+ * that are not text, nothing at all — forwards nothing, because nothing in it was decoded: an
+ * echo of the key written with escapes or entities would pass any scrub over the raw text
+ * (lesson L206; verify slice 2, finding 1). The status still names the failure.
+ */
+function errorBodyText(body: string): string {
+  const message = asRecord(tryParseJsonRecord(body)?.error)?.message;
+  return typeof message === 'string' ? message : '';
+}
+
+/** One content block as it streams — rebuilt whole by `content_block_stop`. */
+type StreamedBlock =
+  | { kind: 'verbatim'; block: Record<string, unknown> }
+  | { kind: 'text'; text: string }
+  | { kind: 'tool_use'; id: string; name: string; json: string; done?: ToolCall };
+
+/**
+ * The reply's blocks in stream order, as Anthropic requires them back (F5/F6): `thinking` and
+ * `redacted_thinking` with every field they arrived with, deltas appended; `text` and `tool_use`
+ * in the shape this adapter always sent. An empty `text` block is left out, as it always was;
+ * an unfinished `tool_use` is left out, as its call is.
+ */
+function blocksOf(streamed: StreamedBlock[]): Record<string, unknown>[] {
+  const blocks: Record<string, unknown>[] = [];
+  for (const entry of streamed) {
+    if (entry.kind === 'verbatim') blocks.push(entry.block);
+    else if (entry.kind === 'text') {
+      if (entry.text !== '') blocks.push({ type: 'text', text: entry.text });
+    } else if (entry.done !== undefined) {
+      blocks.push({ type: 'tool_use', id: entry.done.id, name: entry.done.name, input: entry.done.input });
+    }
+  }
+  return blocks;
+}
+
+function appendString(block: Record<string, unknown>, field: string, delta: string): void {
+  const current = block[field];
+  block[field] = `${typeof current === 'string' ? current : ''}${delta}`;
+}
+
 export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter {
   const fetchImpl: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  const model = options.model ?? ANTHROPIC_DEFAULT_MODEL;
-  const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const model = options.model ?? options.modelInfo?.id ?? ANTHROPIC_DEFAULT_MODEL;
+  // Capabilities apply only to the model they describe; anything else sends today's request.
+  const params = options.modelInfo?.id === model ? anthropicRequestParams(options.modelInfo, options.effort) : {};
+  // ONE rule for the ceiling: the model's reported `max_tokens` where known clamps the
+  // adapter's own; it never raises it.
+  const maxTokens = Math.min(options.maxTokens ?? DEFAULT_MAX_TOKENS, params.maxTokensCap ?? Number.POSITIVE_INFINITY);
+  const scrub = keyScrubber(options.apiKey);
 
   // Whether this endpoint COULD cache; whether a given turn SHOULD is per-request.
   const endpointSupportsCaching = supportsCaching(baseUrl);
@@ -141,19 +369,46 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
                   })),
                 }
               : {}),
+            // Only what the chosen model admits, and only when a level was chosen (plan §2).
+            ...(params.thinking !== undefined ? { thinking: params.thinking } : {}),
+            ...(params.output_config !== undefined ? { output_config: params.output_config } : {}),
           }),
+          // A redirect would carry `x-api-key` to wherever it points (C1); the desktop
+          // transport already refuses them (`maxRedirections: 0`).
+          redirect: 'error',
           signal,
         });
       } catch (err) {
-        return isAbortError(err) || signal?.aborted === true ? cancelledResult() : networkErrorResult(err);
+        if (isAbortError(err) || signal?.aborted === true) return cancelledResult();
+        // A transport's own text can carry the key (an invalid-header error quotes the value).
+        // Text that held part of it is withheld whole, and the result reads as any other network
+        // failure — as does a thrown value with no words to read (`thrownMessage` is total: this
+        // arm answers a result whatever was thrown).
+        const failure = networkErrorResult(undefined);
+        return { ...failure, message: scrub(thrownMessage(err) ?? '') || failure.message };
       }
-      if (!response.ok) return httpErrorResult(response.status, await safeText(response));
+      if (!response.ok) {
+        // 401/403 are about the credential itself, and a masked echo of it (`sk-ant-…wxyz`)
+        // is beyond any value scrub — so the body is never read and no provider text is
+        // forwarded at all. What the person reads instead is the NAMED result and its one fixed
+        // sentence (ADR-0078 §3; the ChatGPT-plan rule, `preStreamError`) — the same code the
+        // models list answers, so a surface never matches on message text.
+        const keyFailure = anthropicKeyFailure(response.status);
+        if (keyFailure !== undefined) {
+          discard(response);
+          return keyFailure;
+        }
+        return httpErrorResult(response.status, scrub(errorBodyText(await safeText(response))));
+      }
 
       let text = '';
       const toolCalls: ToolCall[] = [];
-      const pending = new Map<number, { id: string; name: string; json: string }>();
+      const streamed: StreamedBlock[] = [];
+      const byIndex = new Map<number, StreamedBlock>();
       let completed = false;
+      let dropped = false;
       let truncated = false;
+      let refused = false;
       let wireModel: string | undefined;
       const usage: TokenUsage = {};
       try {
@@ -164,34 +419,50 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
           const index = typeof payload.index === 'number' ? payload.index : -1;
           if (type === 'content_block_start') {
             const block = asRecord(payload.content_block);
-            if (block !== null && block.type === 'tool_use') {
-              pending.set(index, { id: String(block.id ?? ''), name: String(block.name ?? ''), json: '' });
+            let entry: StreamedBlock | undefined;
+            if (block?.type === 'tool_use') {
+              entry = { kind: 'tool_use', id: String(block.id ?? ''), name: String(block.name ?? ''), json: '' };
+            } else if (block?.type === 'thinking' || block?.type === 'redacted_thinking') {
+              // Kept with every field it arrived with; a redacted block arrives whole (F6).
+              entry = { kind: 'verbatim', block: { ...block } };
+            } else if (block?.type === 'text') {
+              entry = { kind: 'text', text: '' };
+            }
+            if (entry !== undefined) {
+              streamed.push(entry);
+              byIndex.set(index, entry);
             }
           } else if (type === 'content_block_delta') {
             const delta = asRecord(payload.delta);
             if (delta === null) continue;
+            const entry = byIndex.get(index);
             if (delta.type === 'text_delta' && typeof delta.text === 'string') {
               text += delta.text;
+              if (entry?.kind === 'text') entry.text += delta.text;
               onDelta?.(delta.text);
             } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
-              const entry = pending.get(index);
-              if (entry !== undefined) entry.json += delta.partial_json;
+              if (entry?.kind === 'tool_use') entry.json += delta.partial_json;
+            } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+              if (entry?.kind === 'verbatim') appendString(entry.block, 'thinking', delta.thinking);
+            } else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') {
+              if (entry?.kind === 'verbatim') appendString(entry.block, 'signature', delta.signature);
             }
           } else if (type === 'content_block_stop') {
-            const entry = pending.get(index);
-            if (entry !== undefined) {
-              pending.delete(index);
-              toolCalls.push({ id: entry.id, name: entry.name, input: parseToolInput(entry.json) });
+            const entry = byIndex.get(index);
+            byIndex.delete(index);
+            if (entry?.kind === 'tool_use' && entry.done === undefined) {
+              entry.done = { id: entry.id, name: entry.name, input: parseToolInput(entry.json) };
+              toolCalls.push(entry.done);
             }
           } else if (type === 'message_stop') {
             completed = true;
             break;
           } else if (type === 'error') {
-            const error = asRecord(payload.error);
+            const message = asRecord(payload.error)?.message;
             return {
               ok: false,
               code: ERROR_CODES.HOST_ERROR,
-              message: typeof error?.message === 'string' ? error.message : 'provider stream error',
+              message: (typeof message === 'string' ? scrub(message) : '') || 'provider stream error',
               retryable: true,
               ...(text !== '' ? { partialText: text } : {}),
             };
@@ -213,17 +484,25 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
           } else if (type === 'message_delta') {
             const usageRecord = asRecord(payload.usage);
             if (typeof usageRecord?.output_tokens === 'number') usage.outputTokens = usageRecord.output_tokens;
-            if (asRecord(payload.delta)?.stop_reason === 'max_tokens') truncated = true;
+            const stopReason = asRecord(payload.delta)?.stop_reason;
+            if (stopReason === 'max_tokens') truncated = true;
+            if (stopReason === 'refusal') refused = true;
           }
           // ping — nothing to collect
         }
       } catch (err) {
         if (isAbortError(err) || signal?.aborted === true) return cancelledResult();
-        return { ...streamDroppedResult(), ...(text !== '' ? { partialText: text } : {}) };
+        dropped = true;
       }
+      // A refusal is the turn's answer (HTTP 200, F7): named, never an empty reply and never
+      // rerouted to another model (ADR-0071). Read before anything else the stream carried —
+      // a tool call in a refused reply is not run.
+      if (refused) return anthropicErrorResult(ANTHROPIC_ERROR_CODES.MODEL_REFUSED, false, text);
       // A stream that ends without message_stop lost the rest of the reply — but NOT what
       // it already wrote. A 30-minute build that drops at minute 28 keeps its work.
-      if (!completed) return { ...streamDroppedResult(), ...(text !== '' ? { partialText: text } : {}) };
+      if (dropped || !completed) return { ...streamDroppedResult(), ...(text !== '' ? { partialText: text } : {}) };
+      const providerContent: ProviderContent | undefined =
+        toolCalls.length > 0 ? { provider: 'anthropic', blocks: blocksOf(streamed) } : undefined;
       return {
         ok: true,
         text,
@@ -231,6 +510,7 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
         stopReason: toolCalls.length > 0 ? 'tool_use' : truncated ? 'max_tokens' : 'end',
         ...(Object.keys(usage).length > 0 ? { usage } : {}),
         ...(wireModel !== undefined ? { model: wireModel } : {}),
+        ...(providerContent !== undefined ? { providerContent } : {}),
       };
     },
   };
@@ -240,6 +520,11 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** Free the connection of a response whose body is deliberately not read; never throws. */
+function discard(response: Response): void {
+  response.body?.cancel().catch(() => undefined);
 }
 
 async function safeText(response: Response): Promise<string> {

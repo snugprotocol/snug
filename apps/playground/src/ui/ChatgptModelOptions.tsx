@@ -6,13 +6,18 @@
 // visible and selected as "<id> (not on your plan)" (Rule 3: never silently "default") — and used to
 // build it four times with three drifting default labels. The view comes from `chatgptModelView`; the
 // `value` is the select's own, so the unlisted option appears only for the id that is actually selected.
+//
+// The markup itself is `AccountModelOptions` — the provider-neutral list the Claude key option renders
+// too (TASK-20261221-claude-key-models) — given the plan's own default label and its own words for an
+// unlisted id. What this renders is byte for byte what it rendered before (`accountModelOptions.test.tsx`).
 
 import type { ReactElement } from 'react';
 
 import { chatgptDefaultLabel, type ChatgptModelView } from '../state/chatgptPlan.js';
+import { ACCOUNT_DEFAULT_CHOICE, AccountModelOptions } from './AccountModelOptions.js';
 
 /** The inherit option's value — empty, so it can never collide with a model id. */
-export const CHATGPT_DEFAULT_CHOICE = '';
+export const CHATGPT_DEFAULT_CHOICE = ACCOUNT_DEFAULT_CHOICE;
 
 export interface ChatgptModelOptionsProps {
   view: ChatgptModelView;
@@ -21,16 +26,5 @@ export interface ChatgptModelOptionsProps {
 }
 
 export function ChatgptModelOptions({ view, value }: ChatgptModelOptionsProps): ReactElement {
-  const unlisted = value !== CHATGPT_DEFAULT_CHOICE && !view.models.some((model) => model.id === value) ? value : undefined;
-  return (
-    <>
-      <option value={CHATGPT_DEFAULT_CHOICE}>{chatgptDefaultLabel(view)}</option>
-      {view.models.map((model) => (
-        <option key={model.id} value={model.id}>
-          {model.name}
-        </option>
-      ))}
-      {unlisted !== undefined ? <option value={unlisted}>{unlisted} (not on your plan)</option> : null}
-    </>
-  );
+  return <AccountModelOptions models={view.models} defaultLabel={chatgptDefaultLabel(view)} unlistedSuffix="(not on your plan)" value={value} />;
 }

@@ -18,13 +18,27 @@ export interface ToolCall {
 }
 
 /**
+ * A provider's own content blocks for one assistant reply, in stream order and unchanged —
+ * what that provider requires back, whole, with the tool results that answer it
+ * (TASK-20261221-claude-key-models S2). Anthropic: every `thinking` (with its opaque
+ * `signature`) and `redacted_thinking` block alongside the `text` and `tool_use` blocks
+ * (F5: an edited, reordered or partly dropped run is a 400). Opaque to everything but the
+ * adapter named by `provider`; other adapters ignore it. Lives only within the tool loop
+ * that produced it — never persisted.
+ */
+export interface ProviderContent {
+  readonly provider: 'anthropic';
+  readonly blocks: readonly Readonly<Record<string, unknown>>[];
+}
+
+/**
  * Normalized conversation message. `tool` messages carry a tool result back to the
  * model; adapters translate them into the provider's shape (Anthropic: `tool_result`
  * user blocks; OpenAI: `role: "tool"` messages).
  */
 export type AdapterMessage =
   | { role: 'user'; content: string }
-  | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
+  | { role: 'assistant'; content: string; toolCalls?: ToolCall[]; providerContent?: ProviderContent }
   | { role: 'tool'; toolCallId: string; content: string };
 
 export interface AdapterRequest {
@@ -113,6 +127,11 @@ export type AdapterResult =
        * did not say; the UI shows what was reported rather than guessing (AC4).
        */
       model?: string;
+      /**
+       * The reply's own blocks, set only when it asked for tools — the loop sends them back
+       * with the results (see `ProviderContent`). Absent on a final reply.
+       */
+      providerContent?: ProviderContent;
     }
   | AdapterError;
 
