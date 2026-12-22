@@ -28,7 +28,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 import { createMemoryBackend, type UserDb } from '@snugprotocol/db';
-import { FRAME_TYPES, PROTOCOL_VERSION } from '@snugprotocol/protocol';
+import { FRAME_TYPES, PROTOCOL_VERSION, type DbRequestFrame } from '@snugprotocol/protocol';
 import { BOOT_REPORTER_ATTRIBUTE, RUNNER_CSP, SnugAppFrame } from '@snugprotocol/runner';
 import { act } from 'react';
 import type { ReactElement } from 'react';
@@ -265,11 +265,12 @@ beforeEach(async () => {
   kit.sessions.resetThreadSessions();
   db = await kit.helper.installTestUserDb();
   appId = db.installApp({ displayName: 'Counter', usesDb: true, html: V1 }).appId;
-  // The app holds a table, as the playground's rehearsal rows do. An app whose database is EMPTY is
-  // not rehearsed at all today, here or in the playground: the driver exports an empty database as
-  // zero bytes and refuses to import zero bytes, so `run/rehearse.ts` answers "could not run" and
-  // the update is installed unverified. Found by this file's first run; recorded in the task's
-  // journal (slice 16) for a fix in that module — it is not the kit's, and not this slice's to change.
+  // This app holds a table, so its rows are rehearsed on a COPY of its data. An app that holds
+  // nothing is rehearsed too — on a fresh, empty throwaway database: see "an app with no tables is
+  // rehearsed too" below, whose app never creates one. (Until slice 17 it was not: the driver
+  // exports a database nothing was written to as zero bytes and refuses to import zero bytes, so
+  // `run/rehearse.ts` answered "could not run" and the update was installed unverified. This
+  // file's first run found that, which is why its app got a table.)
   await db.applyAppDdl(appId, ['CREATE TABLE counts (n INTEGER)']);
 });
 
@@ -384,6 +385,96 @@ describe('a change that starts is installed', () => {
     // installs — unverified — and mounts nothing.)
     expect(frames.played).toHaveLength(1);
     expect(frames.played[0]!.srcdoc).toContain('add one');
+  });
+});
+
+// Slice 17. A game, a calculator: an app that never created a table has a database of ZERO bytes,
+// and the check used to answer "could not run" for it — so a throwing change was installed. The
+// kit's own brain, sink, host and engine (bytes on the platform seat), as above; only the app differs.
+describe('an app with no tables is rehearsed too — in the kit as in the playground', () => {
+  let seq = 0;
+  const hostFrame = (op: { op: 'export' } | { op: 'exec'; sql: string }): DbRequestFrame =>
+    ({ v: PROTOCOL_VERSION, type: FRAME_TYPES.dbRequest, requestId: `kit-tableless-${++seq}`, instanceId: 'host-test', ...op }) as DbRequestFrame;
+
+  /** The app's REAL database: what it exports as (`''` is zero bytes) and how many objects it holds. */
+  async function realDatabase(): Promise<{ bytesBase64: string | undefined; objects: unknown }> {
+    const exported = await db.driver.handle(appId, hostFrame({ op: 'export' }));
+    const counted = await db.driver.handle(appId, hostFrame({ op: 'exec', sql: 'SELECT count(*) FROM sqlite_master' }));
+    return { bytesBase64: exported.ok ? exported.bytesBase64 : undefined, objects: counted.ok ? counted.rows?.[0]?.[0] : undefined };
+  }
+
+  beforeEach(() => {
+    // The rows of this block run on THIS app: installed, never a table, its database never opened.
+    appId = db.installApp({ displayName: 'Dice', html: V1 }).appId;
+  });
+
+  it('a change that fails to start is HELD: nothing installed, the notice, the report in the repair call — and four hidden frames were mounted', async () => {
+    renderPage('thr-bare-held');
+    brainScript.replies = [edit(GOOD_LINE, BROKEN_LINE), edit(BROKEN_LINE, STILL_BROKEN_LINE)];
+    // Each check: the candidate throws, then the current version is rehearsed and starts.
+    frames.parts = ['throws', 'starts', 'throws', 'starts'];
+
+    await ask('start the counter from a saved value');
+
+    expect(versions()).toEqual([1]);
+    expect(db.getAppHtml(appId)).toBe(V1);
+    const message = lastAgent();
+    expect(message.artifact).toBeUndefined();
+    expect(message.error).toBeUndefined();
+    expect(message.notice).toEqual({
+      kind: 'not-changed',
+      reason: 'held',
+      message: `your app was not changed — the new version failed its start-up check: ${THROWN} (line 9)`,
+      retryable: true,
+    });
+    const prompts = builderPrompts();
+    expect(prompts).toHaveLength(2);
+    const reported = /<last_error>\n([\s\S]*?)\n<\/last_error>/.exec(prompts[1]!.text)?.[1] ?? '';
+    expect(reported).toContain(`error: ${THROWN}`);
+
+    // The check RAN, each time: candidate then current version, in the runner's frame (C2).
+    expect(frames.played.map((frame) => frame.part)).toEqual(['throws', 'starts', 'throws', 'starts']);
+    expect(frames.played[0]!.srcdoc).toContain(BROKEN_LINE);
+    expect(frames.played[1]!.srcdoc).toContain(GOOD_LINE);
+    for (const frame of frames.played) {
+      expect(frame.sandbox).toBe('allow-scripts');
+      const first = new DOMParser().parseFromString(frame.srcdoc, 'text/html').head.children[0];
+      expect(first?.getAttribute('content')).toBe(RUNNER_CSP);
+    }
+
+    // The app's real database is what it was: nothing in it, not one byte.
+    expect(await realDatabase()).toEqual({ bytesBase64: '', objects: 0 });
+  });
+
+  it('…a repair that starts is installed in the same turn, as ONE version', async () => {
+    renderPage('thr-bare-repaired');
+    brainScript.replies = [edit(GOOD_LINE, BROKEN_LINE), edit(BROKEN_LINE, FIXED_LINE)];
+    frames.parts = ['throws', 'starts', 'starts'];
+
+    await ask('start the counter from one');
+
+    expect(versions()).toEqual([2, 1]);
+    expect(db.getAppHtml(appId)).toBe(V1.replace(GOOD_LINE, FIXED_LINE));
+    expect(lastAgent().notice).toBeUndefined();
+    expect(frames.played.map((frame) => frame.part)).toEqual(['throws', 'starts', 'starts']);
+  });
+
+  it('a change that starts is installed after ONE hidden frame — checked, not unverified', async () => {
+    renderPage('thr-bare-healthy');
+    brainScript.replies = [edit('increment', 'add one')];
+    frames.parts = ['starts'];
+
+    await ask('rename the button');
+
+    expect(versions()).toEqual([2, 1]);
+    expect(db.getAppHtml(appId)).toBe(V1.replace('increment', 'add one'));
+    expect(lastAgent().notice).toBeUndefined();
+    expect(lastAgent().artifact).toMatchObject({ artifactId: appId, version: 2 });
+    // A check that could not run also installs, and mounts nothing: that was the defect.
+    expect(frames.played).toHaveLength(1);
+    expect(frames.played[0]!.srcdoc).toContain('add one');
+    expect(frames.played[0]!.sandbox).toBe('allow-scripts');
+    expect(await realDatabase()).toEqual({ bytesBase64: '', objects: 0 });
   });
 });
 
