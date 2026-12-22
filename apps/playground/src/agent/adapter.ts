@@ -27,6 +27,7 @@ import { getPlatform } from '../platform/platform.js';
 import { demoAuthChatScript, demoAuthVariant } from './demoAuth.js';
 import { demoRequirementChatScript, demoRequirementVariant } from './demoRequirement.js';
 import { DEMO_APP_HTML, DEMO_APP_REPLY, DEMO_APP_TITLE } from './demoApp.js';
+import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from './tools.js';
 import { webllmAdapter } from './webllm/webllmAdapter.js';
 import { APP_BUILDER_TOOL_NAME } from '@snugprotocol/knowledge';
@@ -194,6 +195,15 @@ export function createTurnAdapter(config: TurnAdapterConfig, purpose: ByokPurpos
   const fetchDep = fetchImpl !== undefined ? { fetch: fetchImpl } : {};
   const modelDep = config.model !== undefined ? { model: config.model } : {};
   const kind = adapterKindFor(routeOf(config));
+  // THE ONE OUTPUT CAP (TASK-20261221-proven-updates AC12): the resolved model's own output limit,
+  // from the one limits source — the account's list, else the adapters' table, else the kind's
+  // stated default, which IS its adapter's own ceiling (so a model nobody knows is asked for
+  // exactly what it was before, and the local brain stays at 8,192 until a person declares
+  // more). Each adapter applies it through `outputCeiling`, the only clamp there is; on the
+  // Claude arm `modelInfo` carries the same number from the same function, so nothing clamps
+  // twice. A listed model that states no ceiling passes nothing.
+  const outputTokens = turnLimits(kind, config.model)?.limits.outputTokens;
+  const capDep = outputTokens !== undefined ? { maxTokens: outputTokens } : {};
   switch (kind) {
     case 'host': {
       // The adapter the HOST supplied (TASK-20260905-host-kit P2) — reached only through
@@ -216,6 +226,7 @@ export function createTurnAdapter(config: TurnAdapterConfig, purpose: ByokPurpos
       return localAdapter({
         ...(config.localUrl !== undefined ? { baseUrl: config.localUrl } : {}),
         ...modelDep,
+        ...capDep,
         ...fetchDep,
       });
     case 'anthropic':
@@ -228,8 +239,8 @@ export function createTurnAdapter(config: TurnAdapterConfig, purpose: ByokPurpos
         throw new Error(`adapterKindFor said '${kind}' without a key`);
       }
       return kind === 'anthropic'
-        ? anthropicAdapter({ apiKey: key, ...anthropicTurnOptions(config.model, config.effort), ...fetchDep })
-        : openaiAdapter({ apiKey: key, ...modelDep, ...fetchDep });
+        ? anthropicAdapter({ apiKey: key, ...anthropicTurnOptions(config.model, config.effort), ...capDep, ...fetchDep })
+        : openaiAdapter({ apiKey: key, ...modelDep, ...capDep, ...fetchDep });
     }
     case 'chatgpt': {
       // The page's keeper as the adapter's bearer seam (D2, D3): a token is asked for per attempt
@@ -244,6 +255,8 @@ export function createTurnAdapter(config: TurnAdapterConfig, purpose: ByokPurpos
           bearer: chatgptBearerSource(),
           model,
           ...(config.effort !== undefined ? { effort: config.effort } : {}),
+          // The plan's route takes no server cap: this stays the adapter's client-side ceiling.
+          ...capDep,
           ...fetchDep,
         }),
       );

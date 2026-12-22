@@ -764,7 +764,11 @@ describe('effortForSend — the one read, by route', () => {
     await createDirectAppTransport({ mode: 'byok', provider: 'openai', appId, needsConfirm: () => false }).send(wire(), { signal: signal() });
     expect(vi.mocked(adapters.openaiAdapter)).toHaveBeenCalledTimes(1);
     const options = vi.mocked(adapters.openaiAdapter).mock.calls[0]![0] as unknown as Record<string, unknown>;
-    expect(Object.keys(options).sort()).toEqual(['apiKey', 'fetch']);
+    // Slice 11 of TASK-20261221-proven-updates (AC12): every adapter is handed its model's output
+    // limit as its one cap — here the default OpenAI model's 16,384, from the adapters' table.
+    // (This line read `['apiKey', 'fetch']` before that slice.) Still no level and no model info.
+    expect(Object.keys(options).sort()).toEqual(['apiKey', 'fetch', 'maxTokens']);
+    expect(options['maxTokens']).toBe(16_384);
     expect(anthropicSpy()).not.toHaveBeenCalled();
     expect(anthropic.modelCalls()).toHaveLength(0);
   });

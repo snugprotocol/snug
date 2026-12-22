@@ -1,0 +1,234 @@
+// contextBudget.ts — what one builder turn may spend of its model's context, DERIVED from the
+// model's limits (TASK-20261221-proven-updates S11; AC13, AC19). Pure: no I/O, no store, no key.
+//
+// Before this module every budget was a fixed number: 140,000 characters of html or a refusal,
+// 10,000 characters of history, whatever the model. A large app then overflowed a small window
+// or was cut by a small output cap, and a large window went unused. Here the turn's shares are
+// computed from `modelLimits` (the adapters' seam): how much of the app may ride WHOLE, how much
+// history is replayed, how large one tool result may be, how much room the app's map gets, and
+// where the conversation is handed to a fresh context (slice 14).
+//
+// THREE REGIMES, and which one a turn is in is never a guess:
+//   known    the model's window is stated (the account's list, the adapters' table, or limits a
+//            person declared for a local model) — every share is a fraction of it.
+//   assumed  a limits seam exists but states no window. A keyed provider names an overflow
+//            (AC18), so NOTHING IS RAISED and nothing is lowered: the pre-task numbers stand.
+//            The local brain's server truncates input silently, so it is budgeted as a small
+//            window and its whole-file share is nothing: any existing app is worked on through
+//            the map (AC13).
+//   none     a brain with no limits seam at all — the in-browser model, a host's own brain, the
+//            demo. The pre-task numbers; slice 12 budgets them from their own seats.
+//
+// Sizes are estimated at `charsPerToken` characters a token until a provider has counted a
+// request (`calibrateCharsPerToken`, from `usage.promptTokens`).
+//
+// EVERY FIXED NUMBER IS IN `BUDGET_TABLE`, WITH ITS REASON (AC19). A number written anywhere else
+// in the context path is a second budget — `CONTEXT_CAPS` in `appContext.ts` is these rows.
+
+import type { ModelLimits, ModelLimitsKind } from '@snugprotocol/adapters';
+
+export interface BudgetRow {
+  readonly value: number;
+  /** Why this number and not another — one or two sentences a reviewer can disagree with. */
+  readonly reason: string;
+}
+
+const row = (value: number, reason: string): BudgetRow => ({ value, reason });
+
+export const BUDGET_TABLE = {
+  // ── the estimate ────────────────────────────────────────────────────────────────────────────
+  charsPerToken: row(3, 'Markup and JavaScript run three to four characters a token; three over-counts tokens, so every share errs small until a provider has counted a request.'),
+  charsPerTokenMin: row(2, 'A measured ratio under two characters a token is a mis-measurement (a count that includes text this page did not send), not a tokenizer — it is clamped here.'),
+  charsPerTokenMax: row(5, 'A measured ratio over five characters a token is a mis-measurement (a cached or partial count); trusting it would over-fill the window — it is clamped here.'),
+  // ── a known window ──────────────────────────────────────────────────────────────────────────
+  replyReservePct: row(50, 'The reply is reserved out of the window at the model’s output cap, but never more than half of it: a declared output cap as large as the context would otherwise leave no input at all.'),
+  wholeFileInputPct: row(25, 'The file rides once in the context and comes back once in the transcript for every whole-file write; a quarter leaves room for that copy, two rewrites, and a quarter for everything else.'),
+  wholeFileOutputPct: row(75, 'A whole-file write must fit the output cap; a quarter of the cap is kept for the JSON escaping of the tool call, the reply’s prose and a thinking model’s thinking, which count against the same cap.'),
+  historyPct: row(10, 'Thread history is replayed on every call of the act and is the least valuable input after the file: a tenth of the window.'),
+  historyMaxChars: row(60_000, 'About 20,000 tokens re-sent with every call; past that a longer memory costs more on each round trip than it returns. Also the most history a turn ever gathers from the file.'),
+  toolResultPct: row(8, 'One read or search result: seven at their cap reach the handoff line, which is more reading than one change should need.'),
+  toolResultMaxChars: row(24_000, 'About 600 lines of code, twice slice 10’s fixed default; past that a model reads more than a change needs and every result stays in the transcript until a handoff.'),
+  mapPct: row(4, 'The map rides in every request of the segment; four per cent keeps it a table of contents, not a second copy of the file.'),
+  mapMaxChars: row(40_000, 'A 300 KB app with about a thousand declarations renders in full at 36,500 characters (measured in slice 10); more room than that buys nothing.'),
+  handoffPct: row(60, 'The next call starts fresh once the conversation fills three fifths of the window; the rest is what one more round trip may need — a tool result at its cap, the reply, and the error of the estimate.'),
+  handoffMaxTokens: row(160_000, 'A very large window is not a reason to carry a very long transcript: every round trip re-sends it. Slice 14 measures this line on a 300 KB app before fixing it.'),
+  // ── an unknown window ───────────────────────────────────────────────────────────────────────
+  unknownWindowTokens: row(128_000, 'The smallest window in the adapters’ limits table: an unlisted model on a keyed provider is assumed no smaller, and if it is, the provider says so by name (AC18). Used for the handoff line only.'),
+  unknownWholeFileChars: row(140_000, 'The html cap every direct turn had before this task. With no stated window nothing justifies moving it either way; over it the turn works through the map instead of being refused.'),
+  unknownHistoryChars: row(10_000, 'The history cap every direct turn had before this task; with no stated window it is not raised.'),
+  unknownToolResultChars: row(12_000, 'Slice 10’s default for one read (`WORKSPACE_CAPS.readChars`), chosen there for a window nobody stated.'),
+  unknownMapChars: row(12_000, 'At this size a 300 KB app’s map still names its declarations in groups (8,900 characters, measured in slice 10).'),
+  localUndeclaredWindowTokens: row(32_768, 'A local server truncates what does not fit and says nothing, so an undeclared window is budgeted small. With the 8,192-token reply reserved and about 5,500 tokens of builder instructions and tools (measured at three characters a token), this window leaves some 19,000 tokens to work in; half of it would leave under 3,000. Declaring the real window (slice 13) replaces this.'),
+  // ── fixed caps that do not follow the model ─────────────────────────────────────────────────
+  subscriptionHtmlChars: row(140_000, 'Subscription mode sends the app inside one wire message to the hub, which has no map and no draft to read through: over this the turn is refused by name (AC8). The hub’s cap, and nothing else’s.'),
+  schemaChars: row(10_000, 'The registered schema is read, never rewritten, so it may be cut with a marker. The cap the context has had since it was introduced; it is not derived from the model in this task.'),
+  docsChars: row(20_000, 'The app’s wiki docs are read, never rewritten, so they may be cut with a marker. The cap the context has had since it was introduced; it is not derived from the model in this task.'),
+} as const satisfies Record<string, BudgetRow>;
+
+const T = BUDGET_TABLE;
+
+/** The limits one turn's model has, and which adapter kind they were looked up for (`modelLimitsSource.ts`). */
+export interface TurnLimits {
+  kind: ModelLimitsKind;
+  /** The model id the limits were looked up for — the one the adapter sends; absent when none is resolved. */
+  model: string | undefined;
+  limits: ModelLimits;
+}
+
+export interface ContextBudget {
+  /** Which regime the turn is in — see the top of the file. */
+  window: 'known' | 'assumed' | 'none';
+  /** Tokens of the window left for input once the reply is reserved; absent without a limits seam. */
+  inputTokens?: number;
+  /** The request's output cap in tokens, as the limits state it. */
+  outputTokens?: number;
+  /** The characters-per-token estimate every character share below was computed with. */
+  charsPerToken: number;
+  /** An existing app of at most this many characters rides WHOLE; a larger one is worked on through the map. */
+  wholeFileChars: number;
+  /** The most thread history replayed, in characters. */
+  historyChars: number;
+  /** The most characters one `app_read` / `app_search` result holds (`maxResultChars`). */
+  toolResultChars: number;
+  /** The room the rendered app map gets (`renderAppMap`'s `maxChars`). */
+  mapChars: number;
+  /** Total prompt tokens at which the next call starts a fresh context (slice 14); absent without a limits seam. */
+  handoffTokens?: number;
+}
+
+const pct = (value: number, percent: number): number => Math.floor((value * percent) / 100);
+
+/** A usable ratio, or the table's estimate. */
+function ratioOf(charsPerToken: number | undefined): number {
+  if (charsPerToken === undefined || !Number.isFinite(charsPerToken) || charsPerToken <= 0) return T.charsPerToken.value;
+  return Math.min(T.charsPerTokenMax.value, Math.max(T.charsPerTokenMin.value, charsPerToken));
+}
+
+/** Tokens a text of `chars` characters is estimated at — rounded UP, so an estimate never under-counts. */
+export function estimateTokens(chars: number, charsPerToken: number = T.charsPerToken.value): number {
+  return chars <= 0 ? 0 : Math.ceil(chars / ratioOf(charsPerToken));
+}
+
+/**
+ * The measured characters-per-token of a request a provider has counted: what was sent, over the
+ * `usage.promptTokens` it reported. Clamped to the table's range; a count that cannot be used
+ * (absent, zero, not finite) answers the table's estimate.
+ */
+export function calibrateCharsPerToken(sentChars: number, promptTokens: number): number {
+  if (!Number.isFinite(sentChars) || !Number.isFinite(promptTokens) || sentChars <= 0 || promptTokens <= 0) return T.charsPerToken.value;
+  return ratioOf(sentChars / promptTokens);
+}
+
+/**
+ * The budget of one turn. `turn` is what `turnLimits` answered for the resolved model —
+ * `undefined` for a brain with no limits seam. `charsPerToken` is a calibrated ratio when a
+ * provider has counted a request of this act; it moves the shares measured in characters and
+ * none measured in tokens.
+ */
+export function contextBudgetFor(turn: TurnLimits | undefined, options: { charsPerToken?: number } = {}): ContextBudget {
+  const charsPerToken = ratioOf(options.charsPerToken);
+  const chars = (tokens: number): number => Math.floor(tokens * charsPerToken);
+
+  if (turn === undefined) {
+    return {
+      window: 'none',
+      charsPerToken,
+      wholeFileChars: T.unknownWholeFileChars.value,
+      historyChars: T.unknownHistoryChars.value,
+      toolResultChars: T.unknownToolResultChars.value,
+      mapChars: T.unknownMapChars.value,
+    };
+  }
+
+  const { inputTokens: window, outputTokens } = turn.limits;
+  const outputs = outputTokens !== undefined ? { outputTokens } : {};
+  // A whole-file write must come back through the output cap, whatever the window.
+  const rewriteChars = outputTokens !== undefined ? chars(pct(outputTokens, T.wholeFileOutputPct.value)) : Number.POSITIVE_INFINITY;
+  /** The window less the reply's reserve: what the request itself may fill. */
+  const usableOf = (tokens: number): number => tokens - Math.min(outputTokens ?? 0, pct(tokens, T.replyReservePct.value));
+  /** Every share of a window of `usable` input tokens. */
+  const shares = (usable: number): Pick<ContextBudget, 'historyChars' | 'toolResultChars' | 'mapChars' | 'handoffTokens'> => ({
+    historyChars: Math.min(T.historyMaxChars.value, chars(pct(usable, T.historyPct.value))),
+    toolResultChars: Math.min(T.toolResultMaxChars.value, chars(pct(usable, T.toolResultPct.value))),
+    mapChars: Math.min(T.mapMaxChars.value, chars(pct(usable, T.mapPct.value))),
+    handoffTokens: Math.min(T.handoffMaxTokens.value, pct(usable, T.handoffPct.value)),
+  });
+
+  if (window !== undefined) {
+    const usable = usableOf(window);
+    return {
+      window: 'known',
+      inputTokens: usable,
+      ...outputs,
+      charsPerToken,
+      wholeFileChars: Math.min(chars(pct(usable, T.wholeFileInputPct.value)), rewriteChars),
+      ...shares(usable),
+    };
+  }
+
+  if (turn.kind === 'local') {
+    // THE LOCAL DEFAULT (AC13): nobody declared a window and the server will not say when it is
+    // over one. No app rides whole; the rest is budgeted as a small window.
+    const usable = usableOf(T.localUndeclaredWindowTokens.value);
+    return { window: 'assumed', inputTokens: usable, ...outputs, charsPerToken, wholeFileChars: 0, ...shares(usable) };
+  }
+
+  // A keyed provider (or the plan) with an unlisted model: the pre-task numbers, and a handoff
+  // line from the smallest window any listed model has.
+  return {
+    window: 'assumed',
+    inputTokens: T.unknownWindowTokens.value,
+    ...outputs,
+    charsPerToken,
+    wholeFileChars: Math.min(T.unknownWholeFileChars.value, rewriteChars),
+    historyChars: T.unknownHistoryChars.value,
+    toolResultChars: T.unknownToolResultChars.value,
+    mapChars: T.unknownMapChars.value,
+    handoffTokens: pct(T.unknownWindowTokens.value, T.handoffPct.value),
+  };
+}
+
+/** How one call shows the app: its code whole, its map, or — when neither can be sent — not at all. */
+export type AppView = 'whole' | 'workspace' | 'refuse';
+
+/**
+ * WHOLE OR WORKSPACE, NEVER TRUNCATED (AC13). A file within the whole-file share rides whole;
+ * one character over it is worked on through the map — and a turn that cannot do that (a brain
+ * with no tools) is refused by name. There is no fourth answer: a cut file is never sent.
+ */
+export function appViewFor(htmlChars: number, wholeFileChars: number, canWorkspace: boolean): AppView {
+  if (htmlChars <= wholeFileChars) return 'whole';
+  return canWorkspace ? 'workspace' : 'refuse';
+}
+
+const sizeOf = (content: unknown): number => (typeof content === 'string' ? content.length : JSON.stringify(content)?.length ?? 0);
+
+/**
+ * The newest messages that fit `maxChars`, whole and in order — the rule the thread's own gather
+ * uses (`buildAppTurnContext`): walk back from the newest and stop at the first that does not
+ * fit, so an older, shorter message is never pulled past a longer one. Answers the SAME array
+ * when everything fits.
+ */
+export function fitHistory<M extends { content: unknown }>(messages: readonly M[], maxChars: number): readonly M[] {
+  let used = 0;
+  let from = messages.length;
+  while (from > 0) {
+    const size = sizeOf(messages[from - 1]!.content);
+    if (used + size > maxChars) break;
+    used += size;
+    from -= 1;
+  }
+  return from === 0 ? messages : messages.slice(from);
+}
+
+/**
+ * The characters a workspace request has left for the map once what it already holds
+ * (`fixedChars`: system layers, tool definitions, the app's head, the message) and ONE read
+ * window (`windowChars`) are set aside. Negative means they do not fit. `undefined` when the
+ * window is not KNOWN: a turn is never refused on an assumption (a keyed provider names an
+ * overflow; a local server cannot be asked).
+ */
+export function workspaceRoomChars(budget: ContextBudget, parts: { fixedChars: number; windowChars: number }): number | undefined {
+  if (budget.window !== 'known' || budget.inputTokens === undefined) return undefined;
+  return Math.floor(budget.inputTokens * budget.charsPerToken) - parts.fixedChars - parts.windowChars;
+}
