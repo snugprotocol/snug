@@ -254,8 +254,8 @@ differs from the playground is the OUTPUT and what the platform carries:
   `order:'post'`, after Vite's own generateBundle — any other emitted file, any leftover
   `./assets/` reference), and the build stamp `<version> <sha>[-dirty]`. Two modules are
   swapped by RESOLVED path (`swap-resolved`, a dead swap fails the build): the starter
-  source and the sql.js locator (seventeen since — the chat's data lane, the scheduled agent,
-  the cross-app card and, since TASK-20261023-siwc-chatgpt-plan, the ChatGPT plan's seven
+  source and the sql.js locator (eighteen since — the chat's data lane, the scheduled agent,
+  the cross-app card, the Claude key's account list and the ChatGPT plan's seven
   modules, all listed under *Dependency graph* below). WebLLM is aliased to a stub. The prompt files no code reads
   (`skills/` and the store README) are filtered out of the knowledge content module by
   `drop-prompt-files` (a dead rule fails the build; TASK-20261010-host-broker PR-3, −253 KB). Measured 2,219,519 B
@@ -734,7 +734,8 @@ model choice has one home (`chatgptModelView` in `state/chatgptPlan.ts`, rendere
 model offers it.
 
 **The scheduler.** A signed-in, granted plan is a real brain for *Ask [app]'s AI* steps
-(the owner's call): every unattended path runs on the resolved model's DEFAULT level; a
+(the owner's call): every unattended path (the hidden frame and a delegated run
+included — ADR-0083) runs on the resolved model's DEFAULT level; a
 live `CHATGPT_USAGE_LIMIT` refuses the step by name and is not retried; `…_UNAVAILABLE`
 gets one bounded retry — one policy for the tool-free and agent paths
 (`schedule/chatgptOutcome.ts`), and a keeper refusal that never left the page is not charged
@@ -822,49 +823,48 @@ addendum). Desktop-only by construction — a browser tab cannot open a unix soc
 
 ## Per-app model selection (TASK-20260817, ADR-0036)
 
-The model was ONE global setting applied to every app in every lane. An app may now PIN
-its own, and every app-scoped LLM call for that app routes there — the app's runtime
+An app may PIN its own model, and every app-scoped LLM call for it routes there — runtime
 turns, the builder lane, app-attached chat, and the two inference call sites that have an
-app id. All four resolve through one function, `resolveModelForApp(appId)`
-(`playground/src/state/appModel.ts`), whose precedence is **pick → Settings default →
-`undefined`**; the tail is contract, not a gap, because the adapters apply their own
-`*_DEFAULT_MODEL` when `model` is absent, which is what an empty Settings field has
-always meant.
+app id. All resolve through `resolveModelForApp(appId)`
+(`playground/src/state/appModel.ts`): **pick → Settings default → `undefined`**; the tail
+is contract — the adapters apply their own `*_DEFAULT_MODEL` when `model` is absent (on a
+Claude key: the account list's first model when the list lacks that default).
 
-Two properties are load-bearing. **Inheriting is an ABSENCE, not a copy**: an app that
-was never picked-for stores no row and therefore FOLLOWS a later change to the global
-default, which is also what keeps "pinned" distinguishable from "inherited". And
-resolution happens **per send, never at construction** — RunView memoizes its transport
-and `useBuilderChat` its agent, so a value read once would freeze the app on whatever was
-chosen when the view mounted.
+**Inheriting is an ABSENCE, not a copy**: an app never picked-for stores no row, so it
+FOLLOWS a later change to the default. Resolution happens **per send, never at
+construction** — RunView memoizes its transport and `useBuilderChat` its agent, so a value read once would
+freeze the app.
 
-Storage is a namespaced key in the EXISTING `snug_settings` KV
-(`appModel:<appId>`, shape single-homed in `packages/db/src/userdb/app-settings-keys.ts`),
-so there is **no `USERDB_SCHEMA_VERSION` bump, no migration and no spec-changelog entry**
-— the model is a host-side user preference, deliberately NOT a `RuntimeContract` field,
-which would version-link it and push the change through `packages/protocol` (ADR-0036 D1).
-The price of the shared namespace is that `deleteApp` must cascade to the key explicitly
-(step 3c, an equality delete beside the `auth:<appId>:*` prefix delete). Under the
-webllm/demo brain the pick is ignored and the control renders nothing — the brain
-overrides the configured mode entirely (ADR-0015).
+Storage is a namespaced key in the existing `snug_settings` KV (`appModel:<appId>`, shape
+single-homed in `packages/db/src/userdb/app-settings-keys.ts`): **no
+`USERDB_SCHEMA_VERSION` bump, no migration, no spec-changelog entry** — a host-side
+preference, deliberately NOT a `RuntimeContract` field (ADR-0036 D1). `deleteApp` cascades
+to the key explicitly (step 3c). Under the webllm/demo brain the pick is ignored and the control renders nothing (ADR-0015).
 
-**Multi-provider BYOK (TASK-20260821, ADR-0046).** Keys for Anthropic AND OpenAI can be
-saved side by side; the DEFAULT provider RESOLVES — an explicit `providerChoice` row
-(absence = derived) → anthropic-if-keyed → openai-if-keyed → the demo brain — into the
-same `providerStore` every consumer always read. Default models are per provider
-(`providerModel:<provider>` rows; local/subscription keep the global `model`), and a
-per-app pick now stores provider AND model (`appProvider:<appId>` beside `appModel:`,
-both deleteApp-swept): a pin is a pin, inheriting stays an absence. Provider resolution
-happens PER SEND at every adapter-construction site (transport, builder, the inference
-ladder) — the memoized transports would otherwise freeze a mid-session pin. The build
-page carries the same selector; a fresh thread's pick is session-scoped and becomes the
-new app's pin on install. Legacy rows (`provider`, `model`) adopt forward once at
-hydrate and are never deleted. The run header name prefers the DB-backed app-meta store
-over the announce frame, which is what lets a USER RENAME (`appRenamed:<appId>` marker,
-unique display names, announce-clobber guard at both altitudes) survive every run.
-Deleting the LAST sidecar-fact app additionally performs the full device unlink
-(`POST /session/forget`, nonce-only + persist tombstone; `sidecar_ctl("forget")` as the
-Rust disk backstop) — ADR-0046 §7.
+**Multi-provider BYOK (ADR-0046).** Keys for Anthropic AND OpenAI are saved side by side; the DEFAULT provider resolves — an explicit `providerChoice` row (absence =
+derived) → anthropic-if-keyed → openai-if-keyed → the demo brain — into the one
+`providerStore`. Default models are per provider (`providerModel:<provider>`;
+local/subscription keep the global `model`), and a per-app pick stores provider AND model
+(`appProvider:<appId>` beside `appModel:`, both deleteApp-swept). Provider resolution is
+PER SEND at every adapter-construction site (transport, builder, the inference ladder).
+The build page carries the same selector; a fresh thread's pick is session-scoped and
+becomes the new app's pin on install. Legacy rows (`provider`, `model`) adopt forward once
+at hydrate and are never deleted. The run header name prefers the DB-backed app-meta
+store over the announce frame, so a USER RENAME (`appRenamed:<appId>` marker, unique
+display names, announce-clobber guard at both altitudes) survives every run. Deleting the
+LAST sidecar-fact app also performs the full device unlink (`POST /session/forget`,
+nonce-only + persist tombstone; `sidecar_ctl("forget")` as the Rust disk backstop) —
+ADR-0046 §7.
+
+**The Claude key's models and levels are the account's (ADR-0083).** With an Anthropic
+key saved, every picker offers what `GET /v1/models` answers for it and each model's own
+`capabilities.effort` levels, plus "model default" (nothing sent).
+`state/anthropicModels.ts` holds the list in page memory per key generation — the key read
+per fetch, never held — and asks on a saved key, Settings or a model menu opening, or an
+attended send; never at boot. `anthropicRequestParams` shapes the request by capability;
+thinking blocks ride `providerContent` through the tool loop, never persisted;
+`state/effort.ts` reads the level once per send, and a turn nobody chose sends none. A
+failed list is named and the labelled catalogue offered; the chosen model still routes.
 
 ## Token-claim connections, Ledger, and the open-url capability (TASK-20260818, ADR-0038)
 
@@ -985,12 +985,12 @@ Until 2026-09-03 every piece of a builder turn — messages, busy flag, step tim
 - `playground/src/schedule/` (the scheduler, ADR-0074) consumes `protocol` (the shapes) + `db` (the accessors, `getFileId`); `desktop` and `host` inherit it through the source alias — change the engine, the shapes or the accessors → run `playground`, `desktop` and `host`. Since TASK-20261010-host-broker PR-4 it also reaches, through `schedule/appAgent.ts` and the `agent/` modules it composes, `adapters` (`runAgentTurn`), `knowledge` (`buildHostSystemPrompt({ scheduledAgent })` and three prompt files: `system/50-scheduled-agent.md`, `tools/fetch-connection.md`, `tools/data-propose-write-scheduled.md`) and `auth` (`fetch_connection` over `createConnectedFetch`), and the own-write engine in `access/writeBroker.ts` over `db`'s capture seat and own journal (`brokered-write.ts`, `userdb/own-undo.ts`) and `protocol`'s `own-undo.ts` — the package arrows below already hold; the host kit swaps `schedule/appAgent.ts` for a stub, so a change there also runs `host` (`kitDeadLanes.test.ts`); since PR-5 those three prompt files are also dropped from the kit page (`kitDeadPrompts.test.ts`). Since PR-5 `executors.ts` also reaches `access/fetchFirst.ts` (lazily) for a step's *fetch new data first*, and `protocol`'s `schedule.ts` carries its internal `refreshFirst` and `fetched` seats.
 - `playground/src/access/` (access between apps, ADR-0075) consumes `protocol` (the frames, the records, `record-guards.ts`; since PR-5 the internal `chat-cards.ts` and `app-provenance.ts`), `db` (the accessors, `exportAppRuntime`/`describeAppData`, the pure `scopedScratchRead` its worker bundles; since PR-5 `extractAccessWants` for the preview, `appProvenanceKey` + `readAppProvenance` for the provenance line, and the `getAccessWants`/`listAccessWants` accessors; `agent/dataTools.ts` takes `renameDmlTarget` from `db` beside it, and `state/sync.ts` the loop's history carry) and `runner` (the `AccessHandler` seat); `desktop` and `host` inherit it through the source alias, and the kit's boot imports its `canConstructWorker`. Cross-package impact as TASK-20261010 states it: `protocol` → everything rebuilds; `runner` → playground, server, host, desktop; `sdk` → knowledge's KB≡SDK suites; `db` → sdk, playground, host, host-mcp; playground source → desktop + host (+ the kit e2e on the rebuilt page); the website derives from the spec draft, the schemas, product-vision and `packages/sdk/src/types.ts`. TASK-20261010-host-broker PR-5 adds no published schema byte — its protocol shapes are internal (`chat-cards.ts`, `app-provenance.ts`, `schedule.ts`'s seats) — but its db seams (`access-wants.ts`, `userdb/app-provenance.ts`, `userdb/history-carry.ts`, `sync/loop.ts`, `brokered-write.ts` `renameDmlTarget`, the import's card drops) run `db` → playground, host, desktop, and its kit swaps run `host` (`kitDeadLanes.test.ts`, `check-host-kit`).
 - `knowledge` ← `server`, `playground`, `desktop`; `sdk` dev-depends on it (the KB≡SDK sync suite)
-- `adapters` ← `server`, `playground`, `desktop`, `host` (browser-direct byok/local, and since TASK-20261023-siwc-chatgpt-plan the Responses route on the user's ChatGPT plan; `desktop` and `host` carry the playground source that constructs them) — change `adapters` → run all four
+- `adapters` ← `server`, `playground`, `desktop`, `host` (browser-direct byok/local and the Responses route on the user's ChatGPT plan; `desktop` and `host` carry the playground source that constructs them) — change `adapters` → run all four
 - `runner` ← `playground`, `server`; `adapters`/`db`/`sdk` dev-depend on it (their suites exercise it)
 - `auth` depends on `protocol` + `db` (CredentialStore seats on the user DB); `playground` now consumes it (AL-03 wires the connected-fetch executor into the runner's NetHandler seam) — change `auth` → run `auth` + `playground`. `runner` does NOT depend on `auth` (value-blind by lint, R4).
 - `desktop` (apps/desktop) consumes the playground SOURCE (vite alias) + ALL seven @snugprotocol packages (protocol/runner/sdk/db/knowledge/adapters/auth per its package.json) — change any of those → run `desktop` too (`pnpm --filter desktop test`, plus `test:rust` and the `gate` script for shell-level changes).
 - `host-mcp` (apps/host-mcp, TASK-20260907-binding-b-plugin-host) consumes `@snugprotocol/auth` (DEEP-imported: `dist/net-guards.js` + `dist/scrub.js`, because the barrel reaches `db` and drags in sql.js and the provider registry — 4,368 B against 329,902 B measured) and `@snugprotocol/protocol` (the bundle parser). It serves `apps/host`'s ONE page (`snug-host.html`, ADR-0072 §1) — turbo runs `host-mcp#test` after `host#build` → change either package, or the kit page, and run `host-mcp` too (`pnpm --filter host-mcp test`, then `pnpm --filter host-mcp build`); root `check-host-mcp` sweeps the release bundle for the `SNUG_MCP_TEST_` prefix, builds the plugin tree and starts it.
-- `host` (apps/host, TASK-20260905-host-kit) consumes the playground SOURCE (vite alias; seventeen modules swapped by resolved path — the starter source, the sql.js locator, the chat's data lane (five modules, PR-2), the scheduled agent (PR-4) and the chat's cross-app card (two modules, PR-5), and since TASK-20261023-siwc-chatgpt-plan (Gate 5 G5-1) the ChatGPT plan's seven: the keeper `state/chatgptPlan`, `views/ChatgptPlanRows`, `views/ChatgptPlanNotice`, `desktop/ChatgptButton` (with OpenAI's two SVGs), `desktop/ChatgptSignInWait`, `ui/UsageLimitMessage`, and the adapters package's `dist/openai-responses.js` — dead for a different reason than the lanes: no kit platform carries the custody seat, so the mode is never offered there (ADR-0078 §1) and the stubs give the no-seat answers inertly rather than throwing, since boot and the scheduler do reach the keeper; `kitDeadLanes.test.ts` pins all seventeen; a kit size claim is measured with `pnpm --filter host build`, because turbo's host inputs do not cover `apps/playground/src` and a root build can replay a stale page — and the knowledge content module rewritten without the prompt files nothing shipped reads: `skills/` and the store's README (PR-3), and the scheduled agent's three (PR-5)) + ALL seven @snugprotocol packages, like `desktop` — change any of those, or playground source, → run `host` too (`pnpm --filter host test`, then `pnpm --filter host build` + `test:e2e` on the built page); root `check-host-kit` rebuilds the page twice and reads the runner's built `dist/csp.js` in the e2e.
+- `host` (apps/host) consumes the playground SOURCE (vite alias; eighteen modules swapped by resolved path — the starter source, the sql.js locator, the chat's data lane (five modules), the scheduled agent and the chat's cross-app card (two modules), the Claude key's account list `state/anthropicModels` (ADR-0083), and the ChatGPT plan's seven: the keeper `state/chatgptPlan`, `views/ChatgptPlanRows`, `views/ChatgptPlanNotice`, `desktop/ChatgptButton` (with OpenAI's two SVGs), `desktop/ChatgptSignInWait`, `ui/UsageLimitMessage`, and the adapters package's `dist/openai-responses.js` — dead for a different reason than the lanes: no kit platform carries the custody seat, so the mode is never offered there (ADR-0078 §1) and the stubs give the no-seat answers inertly rather than throwing, since boot and the scheduler do reach the keeper; `kitDeadLanes.test.ts` pins all eighteen; a kit size claim is measured with `pnpm --filter host build`, because turbo's host inputs do not cover `apps/playground/src` and a root build can replay a stale page — and the knowledge content module rewritten without the prompt files nothing shipped reads: `skills/` and the store's README, and the scheduled agent's three) + ALL seven @snugprotocol packages, like `desktop` — change any of those, or playground source, → run `host` too (`pnpm --filter host test`, then `pnpm --filter host build` + `test:e2e` on the built page); root `check-host-kit` rebuilds the page twice and reads the runner's built `dist/csp.js` in the e2e.
 - `share-relay` (apps/share-relay, ADR-0064) is a standalone Worker with NO workspace dependencies — plain `.mjs`, tested with `node:test`; its only contract with the playground is the HTTP shape in `handler.mjs` and the id/key grammar restated in `apps/playground/src/share/relayClient.ts` (a change to either → run both).
 - `website` (apps/website, ADR-0048) is the public marketing + docs/spec site — a static Astro build OUTSIDE the runtime product. It reads the playground source read-only via the same `@playground` alias (`releaseChannel.ts` constants, theme tokens) and derives its docs pages from `docs/spec-drafts/` + `packages/protocol/schemas/` + the whitepaper; drift is gated by root `check-website-sync` (manifest `apps/website/docs-sync.json`, remedy `/sync-website`). Change `releaseChannel.ts`, the spec draft, the schemas, `docs/product-vision.md`, or the whitepaper → the gate names the website pages owed an update. Both the website and the playground deploy to Cloudflare Pages as static direct uploads via `scripts/deploy-web.mjs` (ADR-0054; runbook `docs/runbooks/deploy-web.md`) — production only from merged `main`, hosted-posture invariants (ADR-0013) enforced by the script. **Live since 2026-08-24**: `snugprotocol.org` (project `snug-website`, whose `pages.dev` subdomain is `snug-website-c7z.pages.dev` — Cloudflare suffixed it) and `playground.snugprotocol.org` (project `snug-playground`). The zone's script-injecting features are OFF and read back from the API, which is how ADR-0013's no-telemetry claim is actually falsified — the `cdn-cgi` response grep alone does not prove it.
 
