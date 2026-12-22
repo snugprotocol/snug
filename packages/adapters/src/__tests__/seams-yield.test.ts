@@ -142,6 +142,86 @@ describe('shouldYield — where it is asked', () => {
   });
 });
 
+/**
+ * Ruling 12 (fix 1): a reply the OUTPUT cap cut whose calls are all whole is a tool round like any
+ * other — the calls run, the loop goes on, and the hook is asked at the top of the next iteration
+ * as usual. What is new for the hook: its state says that the reply it follows was cut, so a
+ * caller with somewhere better to go on (a fresh segment) can yield there. The key is absent
+ * after a reply that was not cut, and nothing about it reaches a result.
+ */
+describe('shouldYield — after a reply the output cap cut', () => {
+  const CUT_ROUND: MockTurn[] = [
+    { text: 'a', toolCalls: [{ name: 'read', input: { p: 1 } }, { name: 'search', input: { q: 'x' } }], truncated: {}, usage: { promptTokens: 1000, outputTokens: 8192 } },
+    { text: 'b', toolCalls: [{ name: 'search', input: { q: 'y' } }], usage: { promptTokens: 1200, outputTokens: 20 } },
+    { text: 'c', usage: { promptTokens: 1300, outputTokens: 5 } },
+  ];
+
+  it('every call whole: the calls run, the hook is asked where it always is — and is told the reply was cut, for that iteration only', async () => {
+    const { log, requests, adapter, tools } = harness(CUT_ROUND);
+    const states: AgentYieldState[] = [];
+    const result = await runAgentTurn({
+      adapter,
+      ...hi,
+      tools,
+      shouldYield: (state) => {
+        log.push(`yield? ${state.iteration}`);
+        states.push(structuredClone(state));
+        return false;
+      },
+    });
+    expect(log).toEqual(['request 0', 'run read', 'done read', 'run search', 'done search', 'yield? 1', 'request 1', 'run search', 'done search', 'yield? 2', 'request 2']);
+    expect(states[0]).toEqual({
+      iteration: 1,
+      pendingResultChars: 47,
+      truncated: { kind: 'output', completeCalls: 2 },
+      usage: { roundTrips: 1, last: { promptTokens: 1000, outputTokens: 8192 }, total: { promptTokens: 1000, outputTokens: 8192 } },
+    });
+    // The round after it was not cut: the key is gone, not `undefined`.
+    expect(states[1]).toMatchObject({ iteration: 2, pendingResultChars: 7 });
+    expect(Object.keys(states[1]!).sort()).toEqual(['iteration', 'pendingResultChars', 'usage']);
+    // The cut reply went back whole with both results, each right after its call.
+    expect(requests[1]!.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'tool', 'tool']);
+    expect(result).toMatchObject({ ok: true, text: 'abc', stopReason: 'end', usage: { roundTrips: 3 } });
+    expect(result).not.toHaveProperty('truncated');
+  });
+
+  it('a caller may yield on it: both calls have their results, nothing more is sent', async () => {
+    const { log, requests, adapter, tools } = harness(CUT_ROUND);
+    const result = await runAgentTurn({ adapter, ...hi, tools, shouldYield: (state) => state.truncated !== undefined });
+    expect(result).toEqual({
+      ok: true,
+      text: 'a',
+      stopReason: 'yielded',
+      usage: { roundTrips: 1, last: { promptTokens: 1000, outputTokens: 8192 }, total: { promptTokens: 1000, outputTokens: 8192 } },
+    });
+    expect(requests).toHaveLength(1);
+    expect(log).toEqual(['request 0', 'run read', 'done read', 'run search', 'done search']);
+  });
+
+  it('a round that was not cut never carries the key', async () => {
+    const { adapter, tools } = harness(TWO_ROUNDS);
+    const keys: string[][] = [];
+    await runAgentTurn({ adapter, ...hi, tools, shouldYield: (state) => (keys.push(Object.keys(state).sort()), false) });
+    expect(keys).toEqual([
+      ['iteration', 'pendingResultChars', 'usage'],
+      ['iteration', 'pendingResultChars', 'usage'],
+    ]);
+  });
+
+  it.each([
+    ['a cut call', { cutCall: { name: 'search' } }, { kind: 'output', completeCalls: 1, cutCall: { id: 'call_1_2', name: 'search' } }],
+    ['the context window', { kind: 'context' as const }, { kind: 'context', completeCalls: 1 }],
+  ])('%s still ends the loop there: the hook is never asked', async (_label, truncated, expected) => {
+    const { log, requests, adapter, tools } = harness([{ text: 'a', toolCalls: [{ name: 'read', input: { p: 1 } }], truncated }, { text: 'never' }]);
+    let asked = 0;
+    const result = await runAgentTurn({ adapter, ...hi, tools, shouldYield: () => ((asked += 1), false) });
+    expect(asked).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(log).toEqual(['request 0', 'run read', 'done read']);
+    expect(result).toMatchObject({ ok: true, text: 'a', stopReason: 'max_tokens', truncated: expected });
+  });
+});
+
 describe('DEFAULT — no hook, no yield, no new field', () => {
   it('the same script without the hook is today’s result and today’s requests', async () => {
     const { requests, adapter, tools } = harness(TWO_ROUNDS);

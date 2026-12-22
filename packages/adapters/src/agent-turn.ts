@@ -4,6 +4,7 @@
 
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
+import { isWholeToolRound } from './cut-call.js';
 import type {
   AdapterError,
   AdapterMessage,
@@ -133,6 +134,13 @@ export interface AgentYieldState {
    * will carry that no provider count includes yet.
    */
   pendingResultChars: number;
+  /**
+   * Present only when the reply just answered was cut by the OUTPUT cap after calls that all
+   * arrived whole: the loop ran them and goes on as it always did, and a caller with somewhere
+   * better to go on from (a fresh segment) may yield here instead. `completeCalls` is how many
+   * calls that reply held. Absent — the key itself — after a reply that was not cut.
+   */
+  truncated?: Truncation;
 }
 
 /**
@@ -141,8 +149,10 @@ export interface AgentYieldState {
  * incomplete through no fault of the model (TASK-20260812 AC3: the bridge must not
  * charge a parse-failure strike for it). `tool_use` never reaches the caller: the
  * loop only returns after an iteration with no tool calls — or after a reply a limit cut
- * short, which ends the loop whatever it holds (`truncated`; see `Truncation`): the calls
- * that arrived whole were run, the cut one was not, and nothing was sent back.
+ * short in a way it cannot go on from (`truncated`; see `Truncation`): a tool call was cut, or
+ * the limit was the context window. The calls that arrived whole were run, the cut one was
+ * not, and nothing was sent back. A reply the output cap cut whose calls are ALL whole is not
+ * such a reply: it is a tool round like any other, and never shows on the result.
  *
  * `usage` is present only when the caller asked for it.
  */
@@ -187,14 +197,20 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<Yieldi
   const snapshot = (): AgentTurnUsage => ({ ...usage, total: { ...usage.total } });
   const spent = (): { usage?: AgentTurnUsage } => (wantUsage ? { usage: snapshot() } : {});
   let pendingResultChars = 0;
+  // Set while the reply just answered was cut by the output cap and still went on (ruling 12).
+  let cutRound: Truncation | undefined;
 
   for (let iteration = 0; iteration < maxIterations; iteration++) {
     // The one place a caller may end the call: every tool result of the previous iteration is
     // appended, so no `tool_use` is left without its result.
-    if (iteration > 0 && shouldYield?.({ iteration, usage: snapshot(), pendingResultChars }) === true) {
+    if (
+      iteration > 0 &&
+      shouldYield?.({ iteration, usage: snapshot(), pendingResultChars, ...(cutRound !== undefined ? { truncated: cutRound } : {}) }) === true
+    ) {
       return { ok: true, text, stopReason: 'yielded', usage: snapshot() };
     }
     pendingResultChars = 0;
+    cutRound = undefined;
     // Snapshot the request as sent — the inspector renders this, and `conversation`
     // keeps growing, so a live reference would show the wrong thing later.
     const request = {
@@ -243,22 +259,31 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<Yieldi
     }
     text += result.text;
 
-    // A reply a limit cut short ENDS the loop: it is never sent back (an assistant message
-    // missing its cut `tool_use`, or a `tool_use` with no result, is a 400 once thinking blocks
-    // are replayed). The calls that arrived whole are run — their work is real — and the cut
-    // call never is: it used to be dispatched with `{}`. What follows is the caller's decision.
+    // A reply a limit cut short ENDS the loop when the loop cannot go on from it (ruling 12): a
+    // call was cut — an assistant message missing its cut `tool_use`, or a `tool_use` with no
+    // result, is a 400 once thinking blocks are replayed — or the limit was the context window,
+    // which the next request would meet again. Such a reply is never sent back. The calls that
+    // arrived whole are run — their work is real — and the cut call never is: it used to be
+    // dispatched with `{}`. What follows is the caller's decision.
     const truncated = truncationOf(result);
     if (truncated !== undefined) {
       // The count is an adapter's word, and adapters live outside this package too: it is read
       // as a whole number of calls from the front, never a negative index, never past the list.
       const whole = result.toolCalls.slice(0, wholeCount(truncated.completeCalls));
-      for (const call of whole) {
-        onEvent?.({ type: 'tool_call', call, roundTripIndex: iteration });
-        const toolStartedAt = now();
-        const output = await dispatch(tools, call);
-        onEvent?.({ type: 'tool_result', call, output, roundTripIndex: iteration, durationMs: now() - toolStartedAt });
+      const cut: Truncation = { ...truncated, completeCalls: whole.length };
+      if (!isWholeToolRound(cut, result.toolCalls.length)) {
+        for (const call of whole) {
+          onEvent?.({ type: 'tool_call', call, roundTripIndex: iteration });
+          const toolStartedAt = now();
+          const output = await dispatch(tools, call);
+          onEvent?.({ type: 'tool_result', call, output, roundTripIndex: iteration, durationMs: now() - toolStartedAt });
+        }
+        return { ok: true, text, stopReason: 'max_tokens', truncated: cut, ...spent() };
       }
-      return { ok: true, text, stopReason: 'max_tokens', truncated: { ...truncated, completeCalls: whole.length }, ...spent() };
+      // The output cap cut the reply and every call it holds is whole: nothing is missing from
+      // the message, so it is a tool round like any other — the path below, unchanged, as before
+      // the slice. Only the yield hook is told, at the top of the next iteration.
+      cutRound = cut;
     }
 
     if (result.toolCalls.length === 0) {
@@ -296,9 +321,9 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<Yieldi
 }
 
 /**
- * The truncation a reply carries, if a limit cut it in a way the loop must not continue from.
- * An adapter that knows says so (`truncated`). One that only says `max_tokens` on a reply
- * holding tool calls cannot say which call was cut — so none of them runs.
+ * The truncation a reply carries, if a limit cut it. An adapter that knows says so
+ * (`truncated`). One that only says `max_tokens` on a reply holding tool calls cannot say which
+ * call was cut — so none of them runs, and the loop ends there.
  */
 function truncationOf(result: Extract<AdapterResult, { ok: true }>): Truncation | undefined {
   if (result.truncated !== undefined) return result.truncated;

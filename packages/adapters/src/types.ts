@@ -115,19 +115,26 @@ export interface LimitHit {
  * reply holds tool calls, or the limit was the context window. (Text alone cut by the output
  * cap is `stopReason: 'max_tokens'` and nothing more, as it always was.)
  *
- * A truncated reply is never sent back to the model: with thinking blocks replayed, an
- * assistant message missing its cut `tool_use` is a 400, and so is a `tool_use` left without
- * a result. `runAgentTurn` ends its loop on one; what follows is the caller's decision.
+ * What `runAgentTurn` does with one (task file, ruling 12):
+ * - a call was cut (`cutCall`, or `completeCalls` short of the list), or `kind` is `'context'`
+ *   — the loop ENDS. The reply is never sent back to the model: with thinking blocks replayed,
+ *   an assistant message missing its cut `tool_use` is a 400, so is a `tool_use` left without a
+ *   result, and past the context window the next request meets the same wall. The whole calls
+ *   run first; what follows is the caller's decision.
+ * - `kind` is `'output'` and every call is whole — a tool round like any other: the calls run,
+ *   the message goes back whole with their results, and the loop goes on.
+ *
+ * Which calls are whole is one rule for every adapter (`cut-call.ts`).
  */
 export interface Truncation {
   kind: LimitKind;
   /**
    * How many entries of `toolCalls`, counted from the front, arrived whole and may run. Any
-   * entry after them was cut by the limit — its `input` is whatever parsed, usually `{}` —
-   * and must never be dispatched.
+   * entry after them is the call the limit cut, or follows it — its `input` is whatever
+   * parsed, usually `{}` — and must never be dispatched.
    */
   completeCalls: number;
-  /** The call the limit cut, when it cut inside one. */
+  /** The first call that did not arrive whole, when there is one. */
   cutCall?: { id: string; name: string };
 }
 
@@ -196,8 +203,9 @@ export type AdapterResult =
        */
       model?: string;
       /**
-       * The reply's own blocks, set only when it asked for tools — the loop sends them back
-       * with the results (see `ProviderContent`). Absent on a final reply.
+       * The reply's own blocks, set only when it asked for tools and the loop will send it back
+       * with the results (see `ProviderContent`). Absent on a final reply, and on a reply a
+       * limit cut that is never sent back (see `Truncation`).
        */
       providerContent?: ProviderContent;
       /** A limit cut this reply short — see `Truncation`. `stopReason` is then `max_tokens`. */

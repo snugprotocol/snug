@@ -3,6 +3,7 @@
 // the HTTP flow in `openai-responses.ts` stays readable and the mapping is testable through it.
 // Browser-safe: no Node APIs.
 
+import { truncationFor } from './cut-call.js';
 import type { AdapterMessage, TokenUsage, ToolCall, ToolDef, Truncation } from './types.js';
 
 export interface ResponsesRequestInput {
@@ -196,21 +197,19 @@ export function toolCallsOf(state: ResponsesStreamState): ToolCall[] {
 /**
  * What the output limit did to a reply it cut — `response.incomplete` with
  * `max_output_tokens`, or the client-side character ceiling, which is this route's only
- * output cap. A call is whole once its `function_call_arguments.done` arrived (that event is
- * authoritative); the first call without one was cut, and nothing from it on may run. Every
- * call stays listed by `toolCallsOf`, as before — `completeCalls` separates them. A reply
- * with no call answers `undefined`: text alone cut by the cap is `max_tokens` and nothing more.
+ * output cap. Which calls arrived whole is the one rule's to say (`cut-call.ts`): a call is
+ * closed once its `function_call_arguments.done` arrived, and that event's arguments are the
+ * ones read — but the event alone proves nothing, a `.done` can carry arguments the limit cut.
+ * A call is followed when another comes after it. Every call stays listed by `toolCallsOf`, in
+ * this same order, as before — the count of whole calls separates them. A reply with no call
+ * answers `undefined`: text alone cut by the cap is `max_tokens` and nothing more.
  */
 export function truncationOf(state: ResponsesStreamState): Truncation | undefined {
   const calls = [...state.calls.entries()].sort(([a], [b]) => a - b).map(([, entry]) => entry);
-  if (calls.length === 0) return undefined;
-  const cutAt = calls.findIndex((entry) => entry.done === undefined);
-  const cut = cutAt === -1 ? undefined : calls[cutAt];
-  return {
-    kind: 'output',
-    completeCalls: cut === undefined ? calls.length : cutAt,
-    ...(cut !== undefined ? { cutCall: { id: cut.id, name: cut.name } } : {}),
-  };
+  return truncationFor(
+    'output',
+    calls.map((entry, at) => ({ id: entry.id, name: entry.name, args: entry.done ?? '', closed: entry.done !== undefined, followed: at < calls.length - 1 })),
+  );
 }
 
 /**

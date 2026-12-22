@@ -4,6 +4,7 @@
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
 import { anthropicRequestParams, type AnthropicModel } from './anthropic-capabilities.js';
+import { isWholeToolRound, truncationFor, type ReceivedCall } from './cut-call.js';
 import {
   ANTHROPIC_ERROR_CODES,
   anthropicErrorResult,
@@ -29,7 +30,6 @@ import type {
   ProviderContent,
   TokenUsage,
   ToolCall,
-  Truncation,
 } from './types.js';
 
 export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5';
@@ -173,23 +173,27 @@ function parseToolInput(json: string): Record<string, unknown> {
 }
 
 /**
- * What a limit that stopped the reply did to it (`stop_reason` `max_tokens`, or
- * `model_context_window_exceeded` — "Treat the response as truncated", handling-stop-reasons
- * page). Only the LAST block can have been cut. A trailing `tool_use` whose input is not one
- * whole JSON object was: a complete object cannot be continued, so an input that parses is
- * complete, and one that is empty or does not parse is not. Text alone cut by the output cap
- * answers `undefined` — that reply is `max_tokens` and nothing more, as before.
+ * The reply's calls as the one rule reads them (`cut-call.ts`), for a reply a limit stopped
+ * (`stop_reason` `max_tokens`, or `model_context_window_exceeded` — "Treat the response as
+ * truncated", handling-stop-reasons page): its `tool_use` blocks in the order it opened them.
+ *
+ * `toolCalls` lists a block when it CLOSES, so a block counts as closed only where that list
+ * holds it at its own place. The whole calls counted from the front here are then the front of
+ * `toolCalls` by construction — on any real stream, where blocks close in the order they
+ * open, and on one that closes them out of turn, where the count simply stops. A block is
+ * `followed` when it is not the last one the reply started.
  */
-function truncationOf(kind: LimitKind, streamed: StreamedBlock[], toolCalls: ToolCall[]): Truncation | undefined {
+function receivedCalls(streamed: StreamedBlock[], toolCalls: ToolCall[]): ReceivedCall[] {
   const last = streamed[streamed.length - 1];
-  const cut = last?.kind === 'tool_use' && (last.json === '' || tryParseJsonRecord(last.json) === null) ? last : undefined;
-  if (kind === 'output' && cut === undefined && toolCalls.length === 0) return undefined;
-  return {
-    kind,
-    // A cut block that was closed is the last call listed; one that never closed is not listed.
-    completeCalls: cut?.done !== undefined ? toolCalls.length - 1 : toolCalls.length,
-    ...(cut !== undefined ? { cutCall: { id: cut.id, name: cut.name } } : {}),
-  };
+  return streamed
+    .filter((entry): entry is ToolUseBlock => entry.kind === 'tool_use')
+    .map((entry, at) => ({
+      id: entry.id,
+      name: entry.name,
+      args: entry.json,
+      closed: entry.done !== undefined && toolCalls[at] === entry.done,
+      followed: entry !== last,
+    }));
 }
 
 /**
@@ -374,6 +378,8 @@ type StreamedBlock =
   | { kind: 'verbatim'; block: Record<string, unknown> }
   | { kind: 'text'; text: string }
   | { kind: 'tool_use'; id: string; name: string; json: string; done?: ToolCall };
+
+type ToolUseBlock = Extract<StreamedBlock, { kind: 'tool_use' }>;
 
 /**
  * The reply's blocks in stream order, as Anthropic requires them back (F5/F6): `thinking` and
@@ -593,10 +599,14 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
       // A stream that ends without message_stop lost the rest of the reply — but NOT what
       // it already wrote. A 30-minute build that drops at minute 28 keeps its work.
       if (dropped || !completed) return { ...streamDroppedResult(), ...(text !== '' ? { partialText: text } : {}) };
-      const truncation = limitStop === undefined ? undefined : truncationOf(limitStop, streamed, toolCalls);
-      // A truncated reply is never sent back, so the blocks only a replay needs are not handed on.
+      const truncation = limitStop === undefined ? undefined : truncationFor(limitStop, receivedCalls(streamed, toolCalls));
+      // The blocks go back with the tool results, so they are handed on exactly when the loop
+      // sends this reply back: an uncut reply, or one the output cap cut whose calls are all
+      // whole (ruling 12 — the same blocks that went back before the slice). A reply holding a
+      // cut call, or stopped by the context window, is never sent back.
+      const sentBack = truncation === undefined || isWholeToolRound(truncation, toolCalls.length);
       const providerContent: ProviderContent | undefined =
-        toolCalls.length > 0 && truncation === undefined ? { provider: 'anthropic', blocks: blocksOf(streamed) } : undefined;
+        toolCalls.length > 0 && sentBack ? { provider: 'anthropic', blocks: blocksOf(streamed) } : undefined;
       // The total: `input_tokens` is only what followed the last cache breakpoint.
       if (reportUsage === true && usage.inputTokens !== undefined) {
         usage.promptTokens = usage.inputTokens + (usage.cacheCreationTokens ?? 0) + (usage.cacheReadTokens ?? 0);

@@ -1,6 +1,7 @@
 // openai.ts — OpenAI Chat Completions adapter (streaming + tools).
 // Reached ONLY via runAgentTurn (single choke point). Browser-safe: fetch + Web Streams.
 
+import { truncationFor } from './cut-call.js';
 import {
   cancelledResult,
   chatCompletionsLimit,
@@ -13,7 +14,7 @@ import {
 } from './errors.js';
 import { outputCeiling } from './model-limits.js';
 import { parseSse, tryParseJsonRecord } from './sse.js';
-import type { AdapterMessage, AdapterResult, AgentAdapter, FetchLike, TokenUsage, ToolCall, Truncation } from './types.js';
+import type { AdapterMessage, AdapterResult, AgentAdapter, FetchLike, TokenUsage, ToolCall } from './types.js';
 
 export const OPENAI_DEFAULT_MODEL = 'gpt-4o';
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
@@ -190,20 +191,17 @@ export function openaiAdapter(options: OpenAiAdapterOptions): AgentAdapter {
         name: entry.name,
         input: tryParseJsonRecord(entry.args === '' ? '{}' : entry.args) ?? {},
       }));
-      // `length` with tool calls: the output cap cut the reply. Only the LAST call can have been
-      // cut, and it was unless its arguments are one whole JSON object (a complete object cannot
-      // be continued; empty or unparseable arguments were cut short). It stays listed, as it
-      // always was — `completeCalls` is what keeps it from running.
-      let truncated: Truncation | undefined;
-      if (finishReason === 'length' && calls.length > 0) {
-        const last = calls[calls.length - 1];
-        const cut = last !== undefined && (last.args === '' || tryParseJsonRecord(last.args) === null) ? last : undefined;
-        truncated = {
-          kind: 'output',
-          completeCalls: cut !== undefined ? calls.length - 1 : calls.length,
-          ...(cut !== undefined ? { cutCall: { id: cut.id, name: cut.name } } : {}),
-        };
-      }
+      // `length`: the output cap cut the reply. Which of its calls arrived whole is the one
+      // rule's to say (`cut-call.ts`). This wire has no closing event, so a call's arguments
+      // alone decide, and a call is followed when another comes after it. A cut call stays
+      // listed, as it always was — the count of whole calls is what keeps it from running.
+      const truncated =
+        finishReason === 'length'
+          ? truncationFor(
+              'output',
+              calls.map((entry, at) => ({ id: entry.id, name: entry.name, args: entry.args, closed: true, followed: at < calls.length - 1 })),
+            )
+          : undefined;
       // The total: `prompt_tokens` is the whole prompt, cached tokens included.
       if (wantUsage && usage.inputTokens !== undefined) usage.promptTokens = usage.inputTokens;
       return {
