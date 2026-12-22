@@ -322,7 +322,8 @@ describe('a change that fails to start is HELD in the kit, as in the playground'
     expect(message.notice).toEqual({
       kind: 'not-changed',
       reason: 'held',
-      message: `your app was not changed — the new version failed its start-up check: ${THROWN} (line 9)`,
+      // (Slice 19, rule 6: the check's line number is the rehearsal frame's, not the file's — the notice names the error and no line.)
+      message: `your app was not changed — the new version failed its start-up check: ${THROWN}`,
       retryable: true,
     });
 
@@ -424,7 +425,8 @@ describe('an app with no tables is rehearsed too — in the kit as in the playgr
     expect(message.notice).toEqual({
       kind: 'not-changed',
       reason: 'held',
-      message: `your app was not changed — the new version failed its start-up check: ${THROWN} (line 9)`,
+      // (Slice 19, rule 6: the check's line number is the rehearsal frame's, not the file's — the notice names the error and no line.)
+      message: `your app was not changed — the new version failed its start-up check: ${THROWN}`,
       retryable: true,
     });
     const prompts = builderPrompts();
