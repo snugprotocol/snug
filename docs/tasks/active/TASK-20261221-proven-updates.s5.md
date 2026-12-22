@@ -27,3 +27,51 @@
   - `artifact-edit.md` and `artifact-write.md` are unchanged (the server shares the write prompt); only the tool RESULTS say "draft".
   - `ArtifactSink.beginDraft` is optional; a row in `appDraft.test.ts` pins that the demo wrapper forwards it.
   - Residual for the security delta: `inTransaction` and the export are two driver calls. With the app's database open they run inside one task; a `BEGIN` the app posts at the instant its database is first being opened can fall between them. Closing that needs one "export unless busy" seat in `packages/db`.
+
+### 2026-12-21 — verify slice 5 (opus/high)
+- **Verdict**: PASS
+- **C2, held** (`run/RehearsalHost.tsx:62-77`): the frame is the unmodified `SnugAppFrame`. Neither new module writes a `sandbox` attribute or builds an iframe, and the only attribute write is `tabindex` (`:54`). The wrapper and the frame are 1×1 with `visibility:hidden` and never `display:none`, keyed by nonce, with no `openUrl`, no `onAppEvent` and no `appHosts` import. `rehearse.test.tsx:171-232` pins `sandbox="allow-scripts"` exactly and the srcdoc order (policy meta, then reporter, then app) on the real component. `check-sandbox-guard` is the conductor's to rerun.
+- **AC2, held** (`run/rehearse.ts:213-218`, `:226-239`, `:267-268`):
+  - `inTransaction` is asked before the one export. The baseline reuses those same bytes (`:337`), so no second export happens.
+  - A refused export, or no host on the page, gives `not-run` with nothing exported. The open-transaction row asserts `handle` was never called and the transaction survives (`rehearse.test.tsx:466`).
+  - The transport and the net/access handlers stay pending until the frame is gone. They are bound by the live frame's own `appMayReachNetwork`/`appMayUseAccess`, pinned both ways (`:395`, `:427`).
+  - Database calls go to a memory driver imported from the app's own namespace export. That is the same bytes `exportAppRuntime` uses: that app's runtime only, never the library file that holds `snug_secrets` (C1). A write inside the rehearsal never reaches the file (`:443`).
+  - The live frame uses the same `userDb.driver` (`RunView.tsx:417`), so the guard reads the right record.
+- **AC3, held** (`rehearse.ts:326-341`, `:270-318`):
+  - The candidate runs first. The baseline runs only on a provisional `fails`, in a fresh frame with a fresh nonce on the same snapshot. A baseline that cannot run gives `unverified`, which commits.
+  - `timedOut` is set only by the 8 s bound or by a stop, as slice 1's note asked.
+  - Every path that mounted clears the mount (`:313`) and closes its throwaway after the unmount or 1 s.
+  - Rehearsals are queued page-wide, and a wrong-nonce report is ignored (`:319`, `:328` in the test).
+- **Untrusted text, held**: at most 5 reasons of at most 200 characters. Control, separator and bidi characters are stripped and backticks replaced, so a line cannot close the fence (`rehearse.ts:121-154`). The hold sentence renders as a React text node (`views/ChatLog.tsx:177`).
+- **AC4, held** (`agent/artifactSink.ts:318-427`, `agent/tools.ts`, `agent/builder.ts:322-434`):
+  - Write, edit and the tool-free document go to the draft. A contract is staged and saved with the version through `opts.contract` (`:381`).
+  - There is one module-level per-app queue (`:415`). Only `saveAppVersion` is called, and an app deleted mid-turn is refused before and after the rehearsal (`:340`, `:379`).
+  - Ledger replay on a moved base covers the case where the base moves during the rehearsal too. A whole-file write gives `base-moved`.
+  - The stop is re-checked after the rehearsal (`:369`).
+  - `onArtifact` fires only from the commit, so the card, the thread→app pin and `finalizeConnectionDeclaration` never see an uncommitted draft.
+  - A turn that creates the app opens no draft. Hub artifacts are chained in arrival order into one draft committed after `artifactWork`.
+  - A stop discards the draft. Leaving the view does not abort the turn (ADR-0062), so the same `send` closure commits it, against the app-level `RehearsalHost`.
+  - The install branch now rings the fan-out, which closes slice 4's carried note.
+- **Version signal, held**: a commit makes exactly one `onAppVersionChanged(…, 'own')` (`:383`), pinned with `bumps` called once (`appDraft.test.ts:78`).
+- **Deviation "a provider failure still commits the draft": accepted, not a defect.** AC22 picks the same rule for a turn that ends early (commit what passes AC4, report it as changed with a stopped-early notice), and before this slice every one of those edits was already a version. **Note for slice 6:** `builder.ts:434` returns `{ ok: false }` with no trace of the commit. The user sees the provider error beside an artifact card, and the outcome cannot say "stopped early after N edits". Carry the committed version, or the hold, on the error arm, and give it AC22's notice. A hold on a failed turn is dropped silently today.
+- **Deviation "a draft equal to the file commits nothing": accepted.** It is AC5's `unchanged`. A minor side effect: a whole-file write that only renames (same html, new `title`) is lost.
+- **Deviation "a contract-only turn writes on the current version": accepted** (`artifactSink.ts:353-355`). This is the pre-slice behaviour. Edge case: if the base moved under a contract-only turn, the contract lands on another thread's version without a replay check. Note for slice 6 or 7.
+- **Host kit: honest and reversible; the ceiling is Q5.1's.**
+  - The swap gives the check's own `unverified/not-run`, and a kit turn still goes through the draft, the static checks and one commit. The pins cover the swap, the names, no value imports, the answer, and that `artifactSink` is not swapped. `kitDeadLanes` passes 79/79 here.
+  - For the conductor: reversing it is not "one line". It means two `swapResolved` lines, the header count (nineteen back to seventeen), the two stubs and the new `kitDeadLanes` section.
+  - The swap does not make the gate green: 2,760,896 B is still over the ceiling. The comments at `vite.config.ts:29,90` and `stubs/rehearse.ts:4` say "at its size ceiling" when the page is over it.
+  - The stub's `defangReasons()`/`fenceStartupReport()` return empty whatever they are given. **Note for slice 6:** take the model's report from the verdict, as the sink does, never from these helpers, or a kit repair round gets an empty report.
+- **A held turn, truthful for now**: the typed `held` is on `BuildResult` and on the message (`useBuilderChat.ts:1362`, retry offered except for `app-deleted`). The file and the running frame are untouched. **Notes for slice 6:**
+  - The persisted reply may still claim the change was made, while the error line is not persisted.
+  - No label shows while the check runs. A failing candidate takes about 2.5 s and the worst case is about 18 s.
+  - Reported lines are the frame document's, 2 below the file's in the slice's probe. A repair round that quotes `(line N)` points the model at the wrong line, so re-base or drop it.
+- **Scope**: the `builder.ts` and `useBuilderChat.ts` hunks match the side file's spans. There is no diff in `edits.ts`, `webllm/`, `packages/` or `scripts/`. Everything else is in S5's Plan paths or is the kit stub the Plan allows.
+- **Tests**:
+  - The two moved pins were judged right. `accessDrift.test.ts:501` is tightened (`['own']` to `['own','own','own']`, all still `own`). `appContextChat.test.tsx:188` gives the second hub artifact its own html, so "a resumed thread versions the same app" is still asserted unchanged rather than satisfied by a no-op.
+  - No test was deleted. `kitDeadLanes` 17→19 is a count, not a loosening.
+  - C2 negatives and snapshot-guard negatives are present.
+  - Gap, not blocking: nothing pins that a `fails` path exports only once. It holds by reading.
+- **Residual, carried for slice 7's security delta**: `inTransaction` and the export are two driver calls, and a `BEGIN` that lands while the namespace is first being opened can fall between them. This is disclosed by the slice and holds otherwise, because both awaits resolve inside one task.
+- **Tests**: `pnpm --filter playground exec vitest run --no-file-parallelism src/__tests__/appDraft.test.ts src/__tests__/draftTools.test.ts src/__tests__/provenCommit.test.ts src/__tests__/provenCommitChat.test.tsx src/__tests__/rehearse.test.tsx` · tree c3c88e5 · exit 0 (83 passed)
+- **Tests**: `pnpm --filter playground exec vitest run --no-file-parallelism src/__tests__/accessDrift.test.ts src/__tests__/appContextChat.test.tsx src/__tests__/demoOverwriteGuard.test.tsx` · tree c3c88e5 · exit 0 (45 passed)
+- **Tests**: `pnpm --filter host exec vitest run --no-file-parallelism src/__tests__/kitDeadLanes.test.ts` · tree c3c88e5 · exit 0 (79 passed). No full suite, `tsc`, build or guard was run (load); the conductor reruns them.
