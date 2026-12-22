@@ -141,7 +141,7 @@ A request works on a turn-scoped *draft* and becomes ONE version when the turn e
 | 4 | S4 — the frame follows the file: version fan-out counter, RunView reconcile, idle-gated swap with the ready strip (AC6) | — | opus | high | done | 0615a8a |
 | 15 | S15 — framed text replies for tool-free brains: a per-turn frame token on every marker and a required end line, so a damaged, embedded or cut reply cannot be read as a change (AC7 text half; closes the three must-fixes and the residual of slice 2's third verification) | — | fable | xhigh | done | ccd11ec |
 | 5 | S5 — proven commit on a turn draft: RehearsalHost + rehearse.ts (guarded snapshot, lazy baseline, defanged reasons), sink draft seam (apply to the draft, ONE version at turn end, per-app queue, held results), server-mode hold (AC1 playground half, AC2, AC3, AC4) | 1,2,3,4 | fable | high | done | b5cab9d |
-| 6 | S6 — outcome contract: outcome + stopReason, repair rounds on a held draft (tooled ≤ 2, tool-free 1 call), routed-feature follow-up, `request_app_change` hand-over, AC8 refusal surfaced, the not-changed notice with retry (AC5, AC8, AC9) | 5,15 | fable | high | open | |
+| 6 | S6 — outcome contract: outcome + stopReason, repair rounds on a held draft (tooled ≤ 2, tool-free 1 call), routed-feature follow-up, `request_app_change` hand-over, AC8 refusal surfaced, the not-changed notice with retry (AC5, AC8, AC9) | 5,15 | fable | high | in-progress | |
 | 9 | S9 — adapter seams: `modelLimits`, total usage, limit classification, cut calls never dispatched, yield hook, cache split (AC12, AC18 and AC21 adapter halves) | 5 | fable | high | done | 0d5eb87 |
 | 10 | S10 — app map, `app_read`/`app_search`, workspace and handoff prompts (AC14, AC15, AC16) | 5 | fable | high | done | fc12974 |
 | 11 | S11 — budgets and whole-or-workspace: limits source, budget table, raised caps, single-segment workspace mode (AC13, AC19, AC12 playground half) | 6,9,10 | fable | high | open | |
@@ -1113,4 +1113,8 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
 - **Row 6: Model changed from opus to fable (effort high).** Every slice built on opus in this task failed its first verification (rows 2, 3, 4 and the first cuts of others); slice 6 rewires the turn's whole outcome path and is read by slices 11–14. Its verifier is opus/high (a model different from the builder's). Everything earlier slices left for it is gathered in Decisions ("Slice 6 — everything earlier slices carried to it").
 - **Next**: slice 6 in sequence in this worktree. Rows 11, 14, 13, 12, 7, 8 wait on it.
 - **Open questions**: Q5.1 (the kit size ceiling) — unanswered; nothing waits on it until slice 7.
+
+### 2026-12-22 — conductor — correction to the entry above (why row 6 moved to fable)
+- The entry above says "every slice built on opus … (rows 2, 3, 4 and the first cuts of others)". Exactly, from the verdicts in this journal: the three slices built on opus (rows 2, 3, 4) each failed their first verification; of the five built on fable, two passed first time (rows 1, 5) and three did not (rows 9, 10, 15). So fable's record is better, not clean. The reason for the move stands on that and on the slice: it rewires the whole outcome path that rows 11–14 build on.
+- Row 6 set `in-progress`.
 
