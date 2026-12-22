@@ -26,6 +26,15 @@
 // refuses (over the export cap). The read and the export are two calls; with the app's database
 // already open they run inside one task, so no frame request can fall between them.
 //
+// AN APP WITH NOTHING STORED IS REHEARSED TOO. SQLite writes no page until the first write that
+// lands, so the database of an app that never stored anything — a game, a calculator; never
+// opened, only read, or its one transaction rolled back — exports as ZERO bytes, and zero bytes
+// are not a file the driver's import accepts. There is nothing to copy: such an app is rehearsed
+// on a fresh throwaway that is simply left empty, which is exactly what its own database is. Only
+// that one answer means "empty". A snapshot that HAS bytes and cannot be read is a real failure
+// and stays `unverified`. (An empty database that has a file — a table created and dropped —
+// exports its header page and is copied like any other.)
+//
 // REPORT TEXT IS UNTRUSTED. It is the app's own output. Before a verdict leaves this module
 // every line is stripped of control and direction characters, flattened to one line, clamped
 // (`MAX_REASON_CHARS`), capped in number (`MAX_REASONS`) and — for a model — fenced as data with
@@ -181,7 +190,7 @@ export interface RehearseDeps {
 }
 
 let frameSeq = 0;
-const hostFrame = (op: { op: 'export' } | { op: 'import'; bytesBase64: string }): DbRequestFrame => ({
+const hostFrame = (op: { op: 'export' } | { op: 'import'; bytesBase64: string } | { op: 'exec'; sql: string }): DbRequestFrame => ({
   v: PROTOCOL_VERSION,
   type: FRAME_TYPES.dbRequest,
   requestId: `rehearsal-${++frameSeq}`,
@@ -191,11 +200,21 @@ const hostFrame = (op: { op: 'export' } | { op: 'import'; bytesBase64: string })
 
 const newMemoryThrowaway = (): SnugDbDriver => createDbDriver({ backend: createMemoryBackend(), ...sqlJsEngineOptions() });
 
-/** A throwaway driver holding a copy of `snapshot` under `namespace`; `undefined` when it cannot be opened (and it is closed). */
+/** What the driver's export answers for a database no page was ever written to: zero bytes. */
+const NOTHING_STORED = '';
+
+/**
+ * A throwaway driver holding a copy of `snapshot` under `namespace`; `undefined` when it cannot be
+ * opened (and it is closed). An app with nothing stored has nothing to copy: its throwaway is
+ * opened — one read, so an engine that cannot start is still "could not run" — and left empty.
+ */
 async function openSnapshot(deps: RehearseDeps, namespace: string, snapshot: string): Promise<SnugDbDriver | undefined> {
   const driver = deps.newThrowaway();
-  const imported = await driver.handle(namespace, hostFrame({ op: 'import', bytesBase64: snapshot }));
-  if (imported.ok) return driver;
+  const opened =
+    snapshot === NOTHING_STORED
+      ? await driver.handle(namespace, hostFrame({ op: 'exec', sql: 'SELECT count(*) FROM sqlite_master' }))
+      : await driver.handle(namespace, hostFrame({ op: 'import', bytesBase64: snapshot }));
+  if (opened.ok) return driver;
   await driver.close().catch(() => undefined);
   return undefined;
 }
@@ -216,6 +235,7 @@ function defaultDeps(): RehearseDeps {
 /**
  * ONE export of the app's data, or nothing. The driver is asked first whether the app holds a
  * transaction open — the export would discard it — and an app mid-change is never exported.
+ * `''` IS an answer: the app has stored nothing (`NOTHING_STORED`); only `undefined` is "no snapshot".
  */
 async function takeSnapshot(db: UserDb, appId: string): Promise<string | undefined> {
   if (db.getApp(appId) === undefined) return undefined;
