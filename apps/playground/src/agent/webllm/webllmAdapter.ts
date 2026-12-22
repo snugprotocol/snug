@@ -155,7 +155,12 @@ export function webllmAdapter(options: WebllmAdapterOptions = {}): AgentAdapter 
         ok: true,
         text,
         toolCalls: [],
-        stopReason: 'end',
+        // A CUT IS REPORTED AS A CUT (TASK-20261221-proven-updates, slice 6 ruling 6): the engine's
+        // OpenAI-shaped `finish_reason: 'length'` is its output limit ending the reply. Reported as
+        // `'end'`, the builder's "only a natural stop installs" could not see this brain's cuts,
+        // and a page cut where its text still reads whole would be installed. Every other finish
+        // reason — `'stop'`, or one this adapter does not know — stays a natural end.
+        stopReason: finishReason === 'length' ? 'max_tokens' : 'end',
         ...(usage !== undefined ? { usage } : {}),
         // The wire model name: what the ENGINE reports on its chunks; the configured id
         // only when chunks carried none (AC5 — the id shown is what actually ran).
