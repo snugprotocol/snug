@@ -21,7 +21,7 @@ block below and was not applied, so make it again as smaller edits.
 last block below.
 
 Nothing is lost: every edit you made is in the app's draft. The host wrote this note from what
-happened. Carry on from it — do not start over, and do not redo an edit listed below as made.
+happened. Carry on from it — do not start over, and do not redo any edit it lists as made.
 
 The conversation before this request, oldest first:
 

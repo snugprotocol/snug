@@ -289,6 +289,12 @@ describe('tools/builder-handoff.md — the note a fresh context is seeded with (
     expect(BLOCKS.at(-1)).toEqual(['lastError', 'last_error']);
   });
 
+  it('nothing points at a block that may be absent: only the cut and held sentences say "below", and they mean the last error', () => {
+    const pointing = paragraphs('builder-handoff').filter((paragraph) => /\bbelow\b/i.test(paragraph));
+    expect(pointing.map((paragraph) => VARIANT.exec(paragraph)?.[1])).toEqual(['cut', 'held']);
+    for (const paragraph of pointing) expect(flat(paragraph)).toMatch(/in the last block below/);
+  });
+
   it('the last error’s lead-in covers an error, a cut and a held check', () => {
     const all = paragraphs('builder-handoff');
     const lead = flat(all[all.indexOf('<last_error>\n{{lastError}}\n</last_error>') - 1] ?? '');
