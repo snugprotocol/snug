@@ -57,7 +57,8 @@ prompts/
 │   ├── builder-handoff.md           ← the note a fresh context is seeded with when a change continues past a handoff (AC5,
 │   │                                   AC17, AC18): ONE `[cause]` paragraph of four (budget · overflow · cut · held), then
 │   │                                   {{{history}}} {{{request}}} {{{plan}}} {{{changes}}} {{{effects}}} {{{appMap}}}
-│   │                                   {{{reads}}} {{{lastError}}}, each alone inside its own data block; names no tool.
+│   │                                   {{{reads}}} {{{lastError}}}, each alone inside its own data block ({{{appMap}}} is passed
+│   │                                   empty today — the per-turn block carries the map); names no tool.
 │   │                                   Filled by the playground (`fillWorkspacePrompt` in `agent/workspaceTools.ts`), which
 │   │                                   defangs every block tag and leaves an empty block out
 │   ├── artifact-write.md
@@ -65,6 +66,8 @@ prompts/
 │   ├── connection-requirement-inferrer.md  ← Dynamic Auth v2: FULL-requirement inference (few-shot outputs contract-tested)
 │   ├── data-propose-write-scheduled.md  ← the scheduled agent's own data_propose_write: one statement, values written in (D-PR4-16)
 │   ├── fetch-connection.md          ← the scheduled agent's GET-only, host-pinned look-up (ADR-0076 §9, D-PR4-13)
+│   ├── request-app-change.md        ← the hand-over tool on the data, provider and answer lanes (ADR-0082 §7): a change
+│   │                                   request routed away from the builder is handed to it, once per act
 │   └── schema-apply.md
 ├── skills/                          ← skill-builder prompts (workstream B)
 │   ├── skill-creator/               ← VENDORED Anthropic skill-creator — verbatim, commit-pinned,
@@ -159,7 +162,7 @@ prompt, that the block is data. Whoever fills it replaces a `<` that would open 
 the prompt's blocks, so a value can neither end its block nor forge another.
 
 **A block is a paragraph, and so is its lead-in.** In a prompt the playground fills
-(`fillWorkspacePrompt`: `app-workspace`, `app-workspace-text`, `builder-handoff`) a data block
+(`fillWorkspacePrompt`: `app-workspace`, `app-workspace-text`, `builder-handoff`, `builder-follow-up`) a data block
 is a paragraph of its own — the tag, the placeholder, the closing tag — and the paragraph
 directly above it says what the block holds. When there is nothing to put in a slot, both are
 left out: an empty slot renders nothing, never a heading over "(none)". So a lead-in carries no

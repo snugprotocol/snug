@@ -640,7 +640,8 @@ export interface WorkspacePromptSlots {
    * The note a fresh context is seeded with: its cause, and every item AC17 lists. `history`
    * is the bounded thread history as text; `plan` the model's last note — its plan, in its
    * own words; `changes` the edit ledger; `effects` this act's non-file effects; `appMap` a
-   * fresh map of the draft, where the per-turn block does not already carry one; `reads` the
+   * fresh map of the draft, where the per-turn block does not already carry one (it always does
+   * today, so the harness passes it empty and the block is left out); `reads` the
    * windows last read, re-cut at current lines; `lastError` the last error, what was cut, or
    * the held reasons.
    */
