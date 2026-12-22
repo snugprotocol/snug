@@ -329,10 +329,13 @@ describe('a damaged edit block never yields a partial change (verify slice 2 sec
 
   it('complete blocks, then a document that is cut off: the reply is cut off, the blocks are not applied', () => {
     const reply = [...A, ...B, '', '```html', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
-    for (const text of [reply, framed(reply)]) {
-      expect(extractAppChange(text, current, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
-      expect(extractAppHtml(text, T)).toBeUndefined();
-    }
+    expect(extractAppChange(reply, current, T)).toMatchObject({ kind: 'miss', reason: 'cut-off' });
+    expect(extractAppHtml(reply, T)).toBeUndefined();
+    // With its end line the reply is WHOLE: the unfinished page under the blocks is a quoted
+    // snippet, as one above them is — prose. (A whole unframed page beside blocks refuses the
+    // reply: framedReply.test.ts, "edit blocks AND a whole document".)
+    expect(extractAppChange(framed(reply), current, T)).toMatchObject({ kind: 'edits', html: 'const a = 2;\nconst b = 2;', count: 2 });
+    expect(extractAppHtml(framed(reply), T)).toBeUndefined();
   });
 
   it('a complete document, then a damaged block: nothing is installed', () => {

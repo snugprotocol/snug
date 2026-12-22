@@ -421,6 +421,150 @@ describe('a document that starts inside one that never closed is refused, not me
   });
 });
 
+describe('a whole document in the frame’s own fence — opened by ```html <token> — is read exactly: its content is never interpreted', () => {
+  // An independent probe of the first cut of this slice found that a COMPLETE framed reply
+  // could still install the wrong document, because a document was found by reading its text:
+  // a sample page in a prompt template, a fence line in a <pre>, a draft cut inside a script.
+  // The document's start is in-band too — so the frame marks it. Between the opening line
+  // and the end line nothing is structure: doctypes, </html>, fences, blocks of any grammar.
+  const framedDoc = (html: string): string => [M.open, html, '```', M.end].join('\n');
+  const document = (html: string): unknown => ({ kind: 'document', html, title: /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? 'your app' });
+
+  /** The probe's pages (findings 2–4) and others whose own text holds what a reply is made of. */
+  const pages = [
+    // Two fenced examples in ONE template literal: the second is a whole page.
+    '<!doctype html>\n<html><body>\n<script>\nconst prompt = `Data first:\n```json\n{}\n```\nThen the page:\n```html\n<!doctype html>\n<html><body>Hello</body></html>\n```\n`;\n</script>\n</body></html>',
+    // A fenced sample in a <pre>, in markup: an inner </html>, then a fence line.
+    '<!doctype html>\n<html><body>\n<pre>\n```html\n<html>\n<body>Hello</body>\n</html>\n```\n</pre>\n<script>start()</script>\n</body></html>',
+    // A sentence that ends in </html> on a line of its own.
+    '<!doctype html>\n<html><body>\n<p>Every page ends with\n</html>\nand nothing more.</p>\n<script>start()</script>\n</body></html>',
+    // An inner </html>, then an unescaped inner document.
+    '<!doctype html>\n<html><body>\n<pre>\n<html><body>old</body>\n</html>\n<!doctype html>\n<html><body>new</body></html>\n</pre>\n<script>start()</script>\n</body></html>',
+    // Blocks of the old grammar, another turn's framed block with its fence and end line.
+    CURRENT.replace('<body>', `<body>\n<pre>\n${search}\nx\n${divider}\ny\n${replace}\n${frameMarkers(OTHER).open}\n${frameMarkers(OTHER).search}\n${frameMarkers(OTHER).end}\n</pre>`),
+  ];
+
+  it('the page is the change, byte for byte — whatever its own text looks like', () => {
+    for (const page of pages) {
+      expect(extractAppChange(framedDoc(page), CURRENT, T), page).toEqual(document(page));
+      expect(extractAppHtml(framedDoc(page), T)?.html, page).toBe(page);
+      expect(parseEditBlocks(framedDoc(page), T), page).toEqual({ edits: [], incomplete: false });
+      // CRLF, prose before the fence, prose after the end line, no closing fence, the end line inside the fence.
+      const crlf = page.replace(/\n/g, '\r\n');
+      expect(extractAppChange(framedDoc(crlf).replace(/(?<!\r)\n/g, '\r\n'), CURRENT, T), page).toEqual(document(crlf));
+      expect(extractAppChange(`Here is the app.\n\n${framedDoc(page)}\nEnjoy — \`\`\`html and </html> and all.`, CURRENT, T), page).toEqual(document(page));
+      expect(extractAppChange([M.open, page, M.end].join('\n'), CURRENT, T), page).toEqual(document(page));
+      expect(extractAppChange([M.open, page, M.end, '```'].join('\n'), CURRENT, T), page).toEqual(document(page));
+    }
+  });
+
+  it('a draft and its revision: the LAST framed fence is the document — however the draft ended (the probe’s findings 5 and 6)', () => {
+    const cutInScript = '<!doctype html>\n<html><body>\n<script>\n  let count = 0;';
+    const drafts = [DRAFT, cutInScript, REVISION.slice(0, 40), ''];
+    for (const draft of drafts) {
+      const reply = [M.open, draft, '```', 'Let me redo that:', M.open, REVISION, '```', M.end].join('\n');
+      expect(extractAppChange(reply, CURRENT, T), draft).toEqual(document(REVISION));
+    }
+    // A revision with no doctype is not a document: refused, and the draft is not installed in its place.
+    const headless = [M.open, DRAFT, '```', 'Fixed:', M.open, REVISION.replace('<!doctype html>\n', ''), '```', M.end].join('\n');
+    expect(parseEditBlocks(headless, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'incomplete-document', line: 15 } });
+    expect(extractAppHtml(headless, T)).toBeUndefined();
+  });
+
+  it('the fence must hold ONE complete document and close right before the end line: anything else is refused by name', () => {
+    const refusedUnits: string[][] = [
+      [M.open, REVISION, '```', 'Enjoy!'],
+      [M.open, REVISION, 'Enjoy!'],
+      [M.open, REVISION.slice(0, REVISION.indexOf('</body>')), '```'],
+      [M.open, '<button>snippet</button>', '```'],
+      [M.open, '```'],
+      [M.open],
+      [M.open, `Here it is:\n${REVISION}`, '```'],
+    ];
+    for (const lines of refusedUnits) {
+      const reply = [...lines, M.end].join('\n');
+      expect(parseEditBlocks(reply, T), reply).toEqual({ edits: [], incomplete: true, fault: { reason: 'incomplete-document', line: 1 } });
+      const change = extractAppChange(reply, CURRENT, T);
+      expect(change, reply).toMatchObject(CUT_OFF);
+      if (change.kind === 'miss') expect(change.message, reply).toContain(M.open);
+    }
+    // A comment above the doctype and blank lines around the page are not the page.
+    expect(extractAppChange([M.open, '', '<!-- index.html -->', REVISION, '', '```', '', M.end].join('\n'), CURRENT, T)).toEqual(document(REVISION));
+  });
+
+  it('the opening line is a marker like the others: with the token it is exact, and a line that carries the token inside the fence refuses the reply', () => {
+    for (const open of [M.open, `  ${M.open}  `, `\`\`\`\`html ${T}`, `\`\`\`HTML\t${T}`]) {
+      expect(extractAppChange([open, REVISION, '```', M.end].join('\n'), CURRENT, T), open).toEqual(document(REVISION));
+    }
+    for (const open of [`${M.open} index.html`, `\`\`\`html${T}`, `${M.open}${REVISION.split('\n')[0]}`, `\`\`\`js ${T}`]) {
+      expect(parseEditBlocks([open, REVISION, '```', M.end].join('\n'), T), open).toMatchObject({ edits: [], incomplete: true, fault: { reason: 'malformed-marker', line: 1 } });
+    }
+    const inside = [M.open, REVISION.replace('<body>', `<body>\n<p>${T}</p>`), '```', M.end].join('\n');
+    expect(parseEditBlocks(inside, T).fault).toEqual({ reason: 'malformed-marker', line: 5 });
+    expect(parseEditBlocks([M.open, REVISION, M.divider, '```', M.end].join('\n'), T).fault).toEqual({ reason: 'stray-marker', line: 13 });
+  });
+
+  it('a framed document AND edit blocks are refused, whichever comes first; an unframed page beside the framed one is prose', () => {
+    for (const parts of [[BLUE, framedDoc(REVISION)], [[M.open, REVISION, '```'].join('\n'), BLUE, M.end]]) {
+      const reply = parts.join('\n');
+      expect(parseEditBlocks(reply, T), reply).toMatchObject({ edits: [], incomplete: true, fault: { reason: 'blocks-and-document' } });
+      expect(extractAppHtml(reply, T), reply).toBeUndefined();
+    }
+    expect(extractAppChange(`First try:\n${fenced(DRAFT)}\nBetter:\n${framedDoc(REVISION)}`, CURRENT, T)).toEqual(document(REVISION));
+  });
+
+  it('KNOWN LIMIT — the fence closes at the end line, so what a model writes after its ``` is in the document: refused, unless that text ends in </html> too', () => {
+    // The closing ``` carries no token (a page's own text may hold the same line), so it
+    // cannot say where the page stops; the end line does. A remark after the closing fence is
+    // refused by name — the frame says "anything you want to say goes before the fence".
+    for (const remark of ['Enjoy!', 'It ends with </html>, as it should.', '```js\nstart()\n```']) {
+      expect(parseEditBlocks([M.open, REVISION, '```', remark, M.end].join('\n'), T), remark).toMatchObject({ fault: { reason: 'incomplete-document', line: 1 } });
+    }
+    // Only a remark that itself ends in </html> passes the check, and rides into the page.
+    const stretch = [REVISION, '```', 'It was:', fenced(DRAFT)].join('\n');
+    const change = extractAppChange([M.open, stretch, M.end].join('\n'), CURRENT, T);
+    expect(change).toMatchObject({ kind: 'document', html: stretch.slice(0, stretch.lastIndexOf('\n```')) });
+  });
+
+  it('every prefix of such a reply is a miss until its end line is whole', () => {
+    const reply = `Here:\n${framedDoc(pages[0]!)}\nDone.`;
+    const whole = reply.indexOf(M.end) + M.end.length;
+    for (let cut = 0; cut <= reply.length; cut += 1) {
+      const got = extractAppChange(reply.slice(0, cut), CURRENT, T);
+      if (cut < whole) expect(got, `cut at ${cut}`).toMatchObject(CUT_OFF);
+      else expect(got, `cut at ${cut}`).toEqual(document(pages[0]!));
+    }
+  });
+});
+
+describe('a block that lost its token is never hidden by what stands around it (the probe’s finding 1 and its judgment call)', () => {
+  const current = 'const a = 1;\nconst b = 1;';
+  const A = [M.search, 'const a = 1;', M.divider, 'const a = 2;', M.replace];
+  const bareB = [search, 'const b = 1;', divider, 'const b = 2;', replace];
+
+  it('behind a quoted doctype snippet — fenced or bare, never finished — it still refuses the reply', () => {
+    for (const snippet of ['```html\n<!doctype html>\n<html><head><title>Counter</title></head>\n```', '<!doctype html>\n<html><head><title>Counter</title></head>']) {
+      for (const order of [[snippet, ...bareB, ...A], [...A, snippet, ...bareB], [snippet, ...bareB.slice(1), ...A]]) {
+        const reply = ['The title sits in the head:', ...order, M.end].join('\n');
+        expect(parseEditBlocks(reply, T), reply).toMatchObject({ edits: [], incomplete: true, fault: { reason: 'unframed-marker' } });
+        expect(extractAppChange(reply, current, T), reply).toMatchObject(CUT_OFF);
+      }
+    }
+  });
+
+  it('three markers in a row without the token do not merge two blocks into one: marker lines the edit would ADD refuse it', () => {
+    const merged = [M.search, 'const a = 1;', M.divider, 'const a = 2;', replace, search, 'const b = 1;', divider, 'const b = 2;', M.replace, M.end].join('\n');
+    expect(parseEditBlocks(merged, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unframed-marker', line: 5 } });
+    expect(extractAppChange(merged, current, T)).toMatchObject(CUT_OFF);
+    // …while an edit that keeps as many of them as it found — an app that shows the grammar — applies.
+    const shows = `<pre>\n${search}\nold\n${divider}\nnew\n${replace}\n</pre>`;
+    const kept = [M.search, search, 'old', M.divider, search, 'older', M.replace, M.end].join('\n');
+    expect(extractAppChange(kept, shows, T)).toMatchObject({ kind: 'edits', html: shows.replace('old', 'older'), count: 1 });
+    const removed = [M.search, `${search}\nold\n${divider}\nnew\n${replace}`, M.divider, 'nothing to see', M.replace, M.end].join('\n');
+    expect(extractAppChange(removed, shows, T)).toMatchObject({ kind: 'edits', html: '<pre>\nnothing to see\n</pre>', count: 1 });
+  });
+});
+
 describe('without a token only a whole document is read — a brain that was given no frame', () => {
   it('edit blocks are not read at all: framed, unframed, complete or cut', () => {
     const replies = [BLUE, `${BLUE}\n${M.end}`, block('color: red', 'color: blue', EDIT_BLOCK_MARKERS), `${block('color: red', 'color: blue', EDIT_BLOCK_MARKERS)}\n${search}\nadd`];
@@ -564,16 +708,22 @@ describe('renderReplyFrame — the grammar as one turn is taught it (per-turn te
       expect(parsed.incomplete, form).toBe(false);
       expect(parsed.edits, form).toHaveLength(1);
     }
-    // The document form shows the end line: a document followed by that line is read as complete.
-    const text = renderReplyFrame(T, 'document');
-    expect(scanReply(text, T).fault).toBeUndefined();
-    expect(extractAppChange(`${fenced(REVISION)}\n${text.split('\n').find((line) => line.includes(T))!}`, CURRENT, T)).toMatchObject({ kind: 'document', html: REVISION });
+    // The document forms show the fence: with a real page in the place of the example's, the
+    // text reads as that page.
+    for (const form of ['document', 'either'] as const) {
+      const lines = renderReplyFrame(T, form).split('\n');
+      expect(lines.filter((line) => line === M.open), form).toHaveLength(1);
+      const reply = form === 'document' ? lines.map((line) => (line.startsWith('<!doctype') ? REVISION : line)).join('\n') : [M.open, REVISION, '```', M.end].join('\n');
+      expect(extractAppChange(reply, CURRENT, T), form).toEqual({ kind: 'document', html: REVISION, title: 'Counter' });
+    }
+    expect(scanReply(renderReplyFrame(T, 'document'), T).fault).toBeUndefined();
   });
 
   it('teaches blocks only where blocks may be sent, and a whole document only where one may', () => {
     expect(renderReplyFrame(T, 'document')).not.toContain(M.search);
     expect(renderReplyFrame(T, 'blocks')).toContain(M.search);
     expect(renderReplyFrame(T, 'blocks')).not.toMatch(/complete document/i);
+    expect(renderReplyFrame(T, 'blocks')).not.toContain(M.open);
     expect(renderReplyFrame(T, 'either')).toContain(M.search);
     expect(renderReplyFrame(T, 'either')).toMatch(/complete document/i);
   });
@@ -618,6 +768,14 @@ describe('the framed reader is linear', () => {
       `${'> >>>>>>> '.repeat(95_000)}\n${'<<<<<<< SEARCH'.repeat(68_000)}\n${M.end}`,
       `${`${M.search}\n`.repeat(50_000)}${M.end}`,
       `${`<!doctype html>\n<html></html>\n`.repeat(30_000)}${M.end}`,
+      // The frame's own fence around a megabyte page, and around a megabyte of fences and doctypes.
+      `${M.open}\n${bigPage}\n\`\`\`\n${M.end}`,
+      `${M.open}\n<!doctype html>\n${'```html\n<!doctype html>\n</html>\n```\n'.repeat(26_000)}</html>\n\`\`\`\n${M.end}`,
+      // Lines an independent probe found the HTML reader crawling on (seconds at 40 KB): a run
+      // of backticks inside a fence, heredoc-shaped text, a flood of <title.
+      `\`\`\`\nx${'`'.repeat(950_000)}y\n\`\`\`\n${M.end}`,
+      `${'<<A>x'.repeat(190_000)} !\n${M.end}`,
+      `${fenced(`<!doctype html>\n<html><body>${'<title'.repeat(160_000)}></body></html>`)}\n${M.end}`,
     ];
     for (const reply of replies) expect(reply.length).toBeGreaterThan(900_000);
     const started = performance.now();

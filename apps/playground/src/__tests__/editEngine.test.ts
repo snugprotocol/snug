@@ -607,11 +607,15 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
   it('EVERY sequence of up to 6 lines of framed markers and UNFRAMED ones, then the end line: the unframed are text in a block, a refusal beside one', () => {
     // u, d, r: the old grammar's SEARCH, divider and REPLACE lines — no token. Inside a block
     // they are its text; a `=======` is text anywhere; a SEARCH or REPLACE stem in the prose
-    // around blocks refuses the reply (a block that lost its token is not skipped). 55,987 replies.
+    // around blocks refuses the reply (a block that lost its token is not skipped), and so
+    // does a block whose REPLACE part holds MORE of them than its SEARCH part (two blocks
+    // merged by lost tokens would add marker lines to the app). 55,987 replies.
     const LINES = { S: search, D: divider, R: replace, u: BARE.search, d: BARE.divider, r: BARE.replace } as const;
     type Kind = keyof typeof LINES;
     const KINDS: Kind[] = ['S', 'D', 'R', 'u', 'd', 'r'];
     const isText = (kind: Kind | undefined): boolean => kind === 'u' || kind === 'd' || kind === 'r';
+    /** The SEARCH and REPLACE stems among `kinds[from, to)`. */
+    const stems = (kinds: readonly Kind[], from: number, to: number): number => kinds.slice(from, to).filter((kind) => kind === 'u' || kind === 'r').length;
     function blocksIn(kinds: readonly Kind[]): number {
       let at = 0;
       let blocks = 0;
@@ -620,11 +624,14 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
         at += 1;
         if (kind === 'd') continue;
         if (kind !== 'S') return -1;
+        const searchFrom = at;
         while (isText(kinds[at])) at += 1;
         if (kinds[at] !== 'D') return -1;
+        const divider = at;
         at += 1;
         while (isText(kinds[at])) at += 1;
         if (kinds[at] !== 'R') return -1;
+        if (stems(kinds, divider + 1, at) > stems(kinds, searchFrom, divider)) return -1;
         at += 1;
         blocks += 1;
       }
@@ -651,8 +658,12 @@ describe('parseEditBlocks — every block well-formed, or no edits and a named f
   });
 
   it('a reply that holds a document cut short offers no edits either — the change the model was sending is not complete', () => {
-    const reply = [...A, '', '<!doctype html>', '<html><body>', '<p>cut', M.end].join('\n');
-    expect(parseEditBlocks(reply, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unclosed-document', line: 7 } });
+    const reply = [...A, '', '<!doctype html>', '<html><body>', '<p>cut'].join('\n');
+    expect(parseEditBlocks(reply, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'no-end-line', line: 9 } });
+    // With its end line the reply is whole, and the unfinished page is a quoted snippet: prose.
+    expect(parseEditBlocks([reply, M.end].join('\n'), T)).toEqual({ edits: [EDIT_A], incomplete: false });
+    // A page that reached its </html> beside the block is a second change: refused.
+    expect(parseEditBlocks([reply, '</body></html>', M.end].join('\n'), T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'blocks-and-document', line: 7 } });
   });
 
   it('a document’s own `=======` line is its text; a marker line of this turn is structure there too', () => {

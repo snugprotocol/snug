@@ -59,15 +59,25 @@ export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): st
     return [
       '## Reply frame',
       '',
-      'After the closing fence of your HTML document, end the reply with this line, on its own:',
+      'Send the complete HTML document in a fence opened by the first line below — exactly as written — and put the END line right after the closing fence. Anything you want to say goes before the fence:',
       '',
+      markers.open,
+      '<!doctype html> … </html>',
+      '```',
       markers.end,
       '',
-      'A reply without that line counts as cut off, and nothing is installed. Write it once, and its token nowhere else.',
+      'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on these two lines.',
     ].join('\n');
   }
   const document =
-    accepts === 'either' ? ' Or send the complete document in one ```html fence, with the END line after its closing fence. Blocks or a document, never both.' : '';
+    accepts === 'either'
+      ? [
+          'Or send the complete document instead of blocks — never both. Open its fence with the next line, exactly as written; close it with ``` and put the END line right after:',
+          '',
+          markers.open,
+          '',
+        ]
+      : [];
   return [
     '## Reply frame',
     '',
@@ -80,7 +90,8 @@ export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): st
     markers.replace,
     markers.end,
     '',
-    `Each SEARCH part must match exactly one place; blocks apply in order, all or none. The END line comes after the last block.${document}`,
+    'Each SEARCH part must match exactly one place; blocks apply in order, all or none. The END line comes after the last block.',
+    ...document,
     'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on these marker lines.',
   ].join('\n');
 }
@@ -90,9 +101,27 @@ export interface ExtractedAppHtml {
   title: string;
 }
 
+const TITLE_OPEN = /<title(?=[\s>])/gi;
+const TITLE_CLOSE = /<\/title>/iy;
+
+/**
+ * The text of the first `<title …>text</title>` whose text holds no tag. One pass: each
+ * `<title` is looked at once, and the search stops when no `>` or `<` is left to find.
+ */
 function titleOf(html: string): string {
-  const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim();
-  return title !== undefined && title !== '' ? title : 'your app';
+  TITLE_OPEN.lastIndex = 0;
+  for (let open = TITLE_OPEN.exec(html); open !== null; open = TITLE_OPEN.exec(html)) {
+    const tagEnd = html.indexOf('>', open.index);
+    const next = tagEnd === -1 ? -1 : html.indexOf('<', tagEnd + 1);
+    if (next === -1) break;
+    TITLE_CLOSE.lastIndex = next;
+    if (TITLE_CLOSE.test(html)) {
+      const title = html.slice(tagEnd + 1, next).trim();
+      if (title !== '') return title;
+      break;
+    }
+  }
+  return 'your app';
 }
 
 /**
@@ -104,8 +133,9 @@ function titleOf(html: string): string {
  * reads it (edits.ts, the reply grammar).
  *
  * With the turn's `token` the reply is read as FRAMED: no document without its end line, and
- * none when the reply also holds edit blocks. Without one — today's caller, a brain that was
- * given no frame — only a whole document is read, as before the frame.
+ * none when the reply also holds edit blocks; a document in the frame's own fence
+ * (```html <token>) is taken exactly as it stands, unread. Without one — today's caller, a
+ * brain that was given no frame — only a whole document is read, as before the frame.
  */
 export function extractAppHtml(text: string, token?: FrameToken): ExtractedAppHtml | undefined {
   const { documents } = scanReply(text, token);
@@ -117,7 +147,10 @@ export function extractAppHtml(text: string, token?: FrameToken): ExtractedAppHt
  * What a tool-free reply changes (AC7), for the tool-free arm to hand to the sink. `token` is
  * the frame token the turn was given (`mintFrameToken`, taught by `renderReplyFrame`):
  *
- * - `document` — a complete document (still accepted for every change);
+ * - `document` — a complete document (still accepted for every change). In the frame's own
+ *   fence — the form `renderReplyFrame` teaches — it is exact: nothing inside is interpreted.
+ *   Sent the old way (a plain fence, bare) it is found by reading the text as HTML, with that
+ *   reader's known limits (edits.ts, `scanLines`);
  * - `edits` — the current code with the reply's edit blocks applied (the same engine, ladder
  *   and atomicity as the `artifact_edit` tool). Only a FRAMED reply has edit blocks: without
  *   a token none is read;
@@ -126,7 +159,8 @@ export function extractAppHtml(text: string, token?: FrameToken): ExtractedAppHt
  *   - `cut-off`: the reply is NOT A COMPLETE CHANGE. Framed: it has no end line (whatever
  *     else it parses as — whole blocks, a whole draft), an edit block is damaged (a marker
  *     line missing, repeated, out of order, garbled or without its token), the end line came
- *     inside a block or a document, or it holds edit blocks AND a whole document. Unframed: it
+ *     inside a block or a document, it holds edit blocks AND a whole document, or its own
+ *     fence does not hold one complete document closed right before the end line. Unframed: it
  *     ended inside a document or on the opening of one, even after a complete earlier draft.
  *     Either way: a document starts inside one that never reached its `</html>` and was not
  *     plainly abandoned (a page that shows an unescaped sample document) — never a merge.

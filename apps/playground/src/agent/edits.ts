@@ -388,30 +388,47 @@ export function describeEditFailure(failure: EditFailure, edits: readonly EditOp
 //         <<<<<<< SEARCH <token>
 //         ======= <token>
 //         >>>>>>> REPLACE <token>
+//         ```html <token>          (opens the fence of a whole document)
 //         END <token>
 //
 //     A line without THIS token is never a marker, whatever it looks like: `=======`, the
 //     markers of the unframed grammar and the markers of another turn are TEXT — in a block's
 //     SEARCH part, in its REPLACE part, in a document. And a line that carries the token is
-//     STRUCTURE wherever it stands: it is exactly one of the four lines, or the reply is refused.
+//     STRUCTURE wherever it stands: it is exactly one of the five lines, or the reply is refused.
 //   - THE END LINE. `END <token>` comes once, after the last block or after a whole
 //     document's closing fence. A reply without it is NOT A COMPLETE CHANGE, whatever else it
 //     parses as — which is how a cut is seen from the text alone: between two blocks, after a
 //     draft, at a page's inner `</html>`. Everything after the end line is prose and is not read.
-//   - BLOCKS: ALL WELL-FORMED, OR NONE. Before the end line the marker lines spell
+//   - BLOCKS: ALL WELL-FORMED, OR NONE. Before the end line the block markers spell
 //     (SEARCH DIVIDER REPLACE)*; any other order is a named fault and nothing is applied.
+//   - A DOCUMENT IN THE FRAME'S OWN FENCE IS EXACT. From the line ```html <token> to the end
+//     line (or the next line that carries the token) NOTHING is read: a doctype, a `</html>`,
+//     a fence, a block of any grammar is the page's text. What stands there must be ONE
+//     complete document — a doctype first, `</html>` last, then at most its closing fence —
+//     or the reply is refused (`incomplete-document`). The LAST such fence is the document: a
+//     draft before it, however it ended, is not.
 //   - BLOCKS OR A DOCUMENT, NEVER BOTH. A reply that holds a complete edit block AND a
 //     complete document before its end line is refused by name: the reader does not pick one.
 //   - A MARKER THAT LOST ITS TOKEN is not skipped as prose while the blocks that kept theirs
 //     apply: in the prose around blocks, a line that begins like a SEARCH or REPLACE marker
-//     refuses the reply (`unframed-marker`). It opens and closes nothing — inside a block or a
-//     document the same line is text.
+//     refuses the reply (`unframed-marker`), and so does a block whose REPLACE part would ADD
+//     such lines to the app (two blocks merged by three lost tokens). It opens and closes
+//     nothing — a block's text and a document's may hold the same line.
 //
-// WITHOUT A TOKEN — a brain that was given none — only a whole document is read, as before
-// edit blocks existed: no line is a marker, and no edit is ever offered.
+// So a reply that uses the frame for anything — a block, a document fence — is read by
+// `scanFramed`, where prose is prose and nothing is found by reading HTML.
 //
-// `scanReply` reads the text ONCE, line by line, with one state: in prose, in a block's SEARCH
-// part, in its REPLACE part, or in a document. What a document is does not depend on the frame:
+// A framed reply that holds NO line with the token but its end line sent a document the old
+// way (a plain ```html fence, or bare — small models forget). It is still accepted, and is
+// found the way an unframed reply's document is: by `scanLines`, the reader below, which reads
+// the text as HTML reads it. That reading is a set of judgements, not a grammar — its known
+// limits are listed where it is defined — which is why the frame has a fence of its own.
+//
+// WITHOUT A TOKEN — a brain that was given none — only a whole document is read, by the same
+// `scanLines`: no line is a marker, and no edit is ever offered.
+//
+// `scanLines` reads the text ONCE, line by line, with one state: in prose or in a document
+// (and, for a text that holds the token, in a block). What a document is there:
 //
 //   - A DOCUMENT starts at a doctype that markup follows — one the reply SENDS, not one it
 //     talks about: in a sentence, in quotes, in a `code span` or in a string of someone's code
@@ -460,6 +477,7 @@ export const EDIT_BLOCK_MARKERS = {
   search: '<<<<<<< SEARCH',
   divider: '=======',
   replace: '>>>>>>> REPLACE',
+  open: '```html',
   end: 'END',
 } as const;
 
@@ -509,11 +527,13 @@ export function mintFrameToken(html: string, random: () => number = secureRandom
   }
 }
 
-/** The four marker lines of a turn, each exactly as a reply writes it. */
+/** The five marker lines of a turn, each exactly as a reply writes it. */
 export interface FrameMarkers {
   search: string;
   divider: string;
   replace: string;
+  /** Opens the fence of a whole document. */
+  open: string;
   end: string;
 }
 
@@ -522,6 +542,7 @@ export function frameMarkers(token: FrameToken): FrameMarkers {
     search: `${EDIT_BLOCK_MARKERS.search} ${token}`,
     divider: `${EDIT_BLOCK_MARKERS.divider} ${token}`,
     replace: `${EDIT_BLOCK_MARKERS.replace} ${token}`,
+    open: `${EDIT_BLOCK_MARKERS.open} ${token}`,
     end: `${EDIT_BLOCK_MARKERS.end} ${token}`,
   };
 }
@@ -542,8 +563,13 @@ export type ReplyFaultReason =
   | 'stray-marker'
   /** A line that carries the token and is not exactly a marker line: `<<<<<<< SEARCH index.html <token>`, the token in a sentence. */
   | 'malformed-marker'
-  /** In the prose around blocks, a line that begins like a SEARCH or REPLACE marker without the token. */
+  /**
+   * A line that begins like a SEARCH or REPLACE marker without the token: in the prose around
+   * blocks, or in a REPLACE part that holds more of them than its SEARCH part.
+   */
   | 'unframed-marker'
+  /** A ```html <token> fence that does not hold one complete document closed right before the end line (`line`: its opening line). */
+  | 'incomplete-document'
   /** A complete edit block and a complete document in one reply (`line`: where the second of them begins). */
   | 'blocks-and-document'
   /** The reply ended inside a document, or on the opening of one (`line`: where the document starts). */
@@ -579,6 +605,14 @@ const SEARCH_LINE = /^[ \t]*<{5,9}[ \t]*SEARCH[ \t]+(\S+)[ \t]*$/;
 const DIVIDER_LINE = /^[ \t]*={5,9}[ \t]+(\S+)[ \t]*$/;
 const REPLACE_LINE = /^[ \t]*>{5,9}[ \t]*REPLACE[ \t]+(\S+)[ \t]*$/;
 const END_LINE = /^[ \t]*END[ \t]+(\S+)[ \t]*$/;
+const OPEN_LINE = /^[ \t]*`{3,}[ \t]*html[ \t]+(\S+)[ \t]*$/i;
+/** A fence line with no info string: what closes a fence. */
+const BARE_FENCE_LINE = /^[ \t]*`{3,}[ \t]*$/;
+/** A line that begins a document — glued to a fence opener or not. Used only to REFUSE (blocks beside an unframed page). */
+const DOCTYPE_LINE = /^[ \t]*(?:`{3,}[^`<\s]*[ \t]*)?<!doctype\s+html/i;
+const HTML_CLOSE_IN_LINE = /<\/html[ \t]*>/i;
+/** `</html>` as the last thing in a text. */
+const HTML_CLOSE_LAST = /<\/html[ \t]*>$/i;
 /**
  * A line that begins like a SEARCH or REPLACE marker: a run of five or more angle brackets,
  * then the word, in any case, whatever comes after — in a markdown quote too. Read only where
@@ -773,12 +807,184 @@ export function scanReply(reply: string, token?: FrameToken): ReplyScan {
   if (token === undefined) return scanLines(reply, undefined);
   const end = endLineStart(reply, token);
   if (end === -1) return { edits: [], documents: [], fault: { reason: 'no-end-line', line: lastLineOf(reply) } };
-  return scanLines(reply.slice(0, end), token);
+  const body = reply.slice(0, end);
+  // The frame is used for something: read by the frame alone. Else the reply sent a document
+  // the old way, and it is found as an unframed reply's is — in a text known to be whole.
+  return body.includes(token) ? scanFramed(body, token) : scanLines(body, token);
+}
+
+type FramedLineKind = 'search' | 'divider' | 'replace' | 'open' | 'garbled' | 'unframed' | 'text';
+
+function framedLineKind(text: string, token: FrameToken): FramedLineKind {
+  if (text.includes(token)) {
+    if (SEARCH_LINE.exec(text)?.[1] === token) return 'search';
+    if (DIVIDER_LINE.exec(text)?.[1] === token) return 'divider';
+    if (REPLACE_LINE.exec(text)?.[1] === token) return 'replace';
+    if (OPEN_LINE.exec(text)?.[1] === token) return 'open';
+    return 'garbled';
+  }
+  return MAY_BE_STRUCTURE.test(text) && UNFRAMED_MARKER_LINE.test(text) ? 'unframed' : 'text';
 }
 
 /**
- * The pass itself. `reply` is the whole text to read: an unframed reply (`token` undefined),
- * or what a framed reply holds before its end line — a text known to be whole.
+ * `unframed`: the lines in the part so far that begin like a SEARCH or REPLACE marker without
+ * the token — text, counted (`addsAt`: the first one in the REPLACE part).
+ */
+type FramedState =
+  | { in: 'prose' }
+  | { in: 'search'; line: number; search: string[]; unframed: number }
+  | { in: 'replace'; line: number; search: string[]; replace: string[]; unframed: number; added: number; addsAt?: number }
+  /** In a document's fence: `from` is where its content starts in the body. */
+  | { in: 'fence'; line: number; from: number };
+
+/**
+ * A framed reply's body — the text before its end line, which holds at least one line with
+ * the token — read by the frame alone. The lines that carry the token are the whole
+ * structure: block markers and document fences. Everything else is a block's text, a
+ * document's text, or prose, and none of it is interpreted — with two exceptions that can
+ * only REFUSE: a marker that lost its token (see the grammar), and, beside edit blocks, prose
+ * that holds an unframed page from its doctype to a `</html>` (blocks or a document, never both).
+ */
+function scanFramed(body: string, token: FrameToken): ReplyScan {
+  const edits: EditOp[] = [];
+  /** The last document fence: where it opened, and its content's span in the body. */
+  let fenced: { line: number; from: number; to: number } | undefined;
+  let firstBlock: number | undefined;
+  /** In the prose since the last block: the line a doctype begins on, and the one of a page that also reached a `</html>`. */
+  let doctypeAt: number | undefined;
+  let unframedPage: number | undefined;
+  let state = { in: 'prose' } as FramedState;
+  let fault = undefined as ReplyFault | undefined;
+  const fail = (reason: ReplyFaultReason, line: number): void => {
+    fault ??= { reason, line };
+  };
+
+  let number = 0;
+  for (let start = 0; fault === undefined; ) {
+    const newline = body.indexOf('\n', start);
+    const terminated = newline !== -1;
+    let end = terminated ? newline : body.length;
+    if (end > start && body[end - 1] === '\r') end -= 1;
+    const text = body.slice(start, end);
+    const kind = framedLineKind(text, token);
+    const marker = kind !== 'text' && kind !== 'unframed';
+    number += 1;
+
+    // Any line that carries the token ends a document's fence: its content stops above it.
+    if (state.in === 'fence' && marker) {
+      fenced = { line: state.line, from: state.from, to: start };
+      state = { in: 'prose' };
+    }
+
+    if (state.in === 'fence') {
+      // The document's text: not read.
+    } else if (state.in === 'search') {
+      if (kind === 'divider') state = { in: 'replace', line: state.line, search: state.search, replace: [], unframed: state.unframed, added: 0 };
+      else if (kind === 'search' || kind === 'open') fail('nested-marker', number);
+      else if (kind === 'replace') fail('missing-divider', number);
+      else if (kind === 'garbled') fail('malformed-marker', number);
+      else {
+        if (kind === 'unframed') state.unframed += 1;
+        state.search.push(text);
+      }
+    } else if (state.in === 'replace') {
+      if (kind === 'replace') {
+        // Marker lines the edit would ADD to the app: two blocks merged by lost tokens.
+        if (state.added > state.unframed) fail('unframed-marker', state.addsAt ?? number);
+        edits.push({ oldString: state.search.join('\n'), newString: state.replace.join('\n') });
+        state = { in: 'prose' };
+      } else if (kind === 'search' || kind === 'open') fail('nested-marker', number);
+      else if (kind === 'divider') fail('repeated-divider', number);
+      else if (kind === 'garbled') fail('malformed-marker', number);
+      else {
+        if (kind === 'unframed') {
+          state.added += 1;
+          state.addsAt ??= number;
+        }
+        state.replace.push(text);
+      }
+    } else if (kind === 'search') {
+      state = { in: 'search', line: number, search: [], unframed: 0 };
+      firstBlock ??= number;
+      // A doctype quoted above the block and never finished is a snippet, not a page.
+      doctypeAt = undefined;
+    } else if (kind === 'open') {
+      state = { in: 'fence', line: number, from: terminated ? newline + 1 : body.length };
+    } else if (kind === 'divider' || kind === 'replace') {
+      fail('stray-marker', number);
+    } else if (kind === 'garbled') {
+      fail('malformed-marker', number);
+    } else if (kind === 'unframed') {
+      fail('unframed-marker', number);
+    } else {
+      if (doctypeAt === undefined && DOCTYPE_LINE.test(text)) doctypeAt = number;
+      if (doctypeAt !== undefined && HTML_CLOSE_IN_LINE.test(text)) unframedPage ??= doctypeAt;
+    }
+
+    if (!terminated) break;
+    start = newline + 1;
+  }
+
+  if (state.in === 'search' || state.in === 'replace') fail('unclosed-block', state.line);
+  if (state.in === 'fence') fenced = { line: state.line, from: state.from, to: body.length };
+  if (fault !== undefined) return { edits: [], documents: [], fault };
+
+  const page = fenced ?? (unframedPage !== undefined ? { line: unframedPage } : undefined);
+  if (firstBlock !== undefined && edits.length > 0 && page !== undefined) {
+    return { edits: [], documents: [], fault: { reason: 'blocks-and-document', line: Math.max(firstBlock, page.line) } };
+  }
+  if (fenced === undefined) return { edits, documents: [] };
+  const html = fencedDocument(body.slice(fenced.from, fenced.to));
+  if (html === undefined) return { edits: [], documents: [], fault: { reason: 'incomplete-document', line: fenced.line } };
+  return { edits, documents: [html] };
+}
+
+/**
+ * The document a ```html <token> fence holds, or `undefined` when what stands there is not
+ * one complete document: blank lines and comments, a doctype, the page, `</html>`, blank
+ * lines, and at most the closing fence. The page comes back in the reply's own bytes.
+ */
+function fencedDocument(content: string): string | undefined {
+  let end = content.trimEnd().length;
+  const lastLine = content.lastIndexOf('\n', end - 1) + 1;
+  if (BARE_FENCE_LINE.test(content.slice(lastLine, end))) end = content.slice(0, lastLine).trimEnd().length;
+  let start = 0;
+  for (;;) {
+    NON_SPACE.lastIndex = start;
+    const next = NON_SPACE.exec(content)?.index ?? end;
+    if (next >= end) return undefined;
+    start = next;
+    if (!content.startsWith('<!--', start)) break;
+    const close = content.indexOf('-->', start + 4);
+    if (close === -1 || close >= end) return undefined;
+    start = close + 3;
+  }
+  if (matchAt(DOCTYPE, content, start) === undefined) return undefined;
+  // (`</html>` is 7 characters; white space inside the tag is forgiven up to a short tail.)
+  return HTML_CLOSE_LAST.test(content.slice(Math.max(start, end - 32), end)) ? content.slice(start, end) : undefined;
+}
+
+/**
+ * The pass that reads a document out of text AS HTML READS IT. `reply` is the whole text to
+ * read: an unframed reply (`token` undefined), or the body of a framed reply that used the
+ * frame for nothing but its end line — a text known to be whole. (A body that holds the token
+ * is `scanFramed`'s, so under `scanReply` the marker branches below are never reached; they
+ * stay correct for a direct caller.)
+ *
+ * KNOWN LIMITS — where this reading installs a page the model did not send, on a complete
+ * reply (an independent probe, 2026-12-21; each is exact in the frame's own fence, which is
+ * why that fence exists):
+ * - a page whose ONE template literal holds two fenced examples, the second a whole page:
+ *   the example is answered (a bare fence line in the page's text reads as its fence closing);
+ * - a page that shows a fenced sample in its markup (`<pre>`), or ends a sentence on a
+ *   `</html>` line: the page is cut at that inner `</html>`;
+ * - an inner `</html>` followed by an unescaped inner doctype: the two are merged
+ *   (`nested-document` refuses only while the outer page has reached no `</html>`);
+ * - a draft cut inside a script, a title or a tag, then a BARE revision: merged;
+ * - a revision sent without its doctype: the draft before it is answered.
+ * And three shapes of hostile input are read in more than linear time (`holdsOwnTag` per tag
+ * after a `</html>`; the comment loop in `doctypeAt`; `codeSpans` on backtick runs of rising
+ * length): seconds at 100 KB.
  */
 function scanLines(reply: string, token: FrameToken | undefined): ReplyScan {
   const framed = token !== undefined;
@@ -1191,7 +1397,7 @@ function scanLines(reply: string, token: FrameToken | undefined): ReplyScan {
       const opener = glued ?? (kind === 'fence' ? FENCE_LINE.exec(text) : null);
       if (opener !== null && state.in === 'document') readDocumentFence(state, opener[1]!.length, opener[2]!);
       else if (opener !== null) readFence(opener[1]!.length, opener[2]!);
-      else if (state.in === 'prose' && fence !== undefined && GLUED_FENCE_CLOSE.test(text)) fence = undefined;
+      else if (state.in === 'prose' && fence !== undefined && GLUED_FENCE_CLOSE.test(lineTail(text))) fence = undefined;
       const lead = glued !== null ? glued[0].length : text.length - text.trimStart().length;
       const line: Line = { text, number, start, terminated, lead, quotedAbove };
       if (start === tailStart) tailLine = line;
@@ -1201,7 +1407,7 @@ function scanLines(reply: string, token: FrameToken | undefined): ReplyScan {
     }
     if (!keepsFresh) freshFence = false;
     if (kind !== 'fence') quotedAbove = !blank && endsInOpenTemplate(text);
-    stringAbove = !blank && STRING_OPENER.test(text);
+    stringAbove = !blank && STRING_OPENER.test(lineTail(text));
 
     if (!terminated) break;
     start = newline + 1;
@@ -1232,6 +1438,14 @@ function scanLines(reply: string, token: FrameToken | undefined): ReplyScan {
   // A page inside someone's code is the app only when the reply sends no other document.
   const sent = documents.some((document) => !document.embedded) ? documents.filter((document) => !document.embedded) : documents;
   return { edits, documents: sent.map((span) => reply.slice(span.start, span.end)), ...openFence };
+}
+
+/**
+ * The end of a line, for the patterns that only ask how the line ENDS: run on a whole
+ * megabyte line they re-scan it from every candidate start.
+ */
+function lineTail(text: string): string {
+  return text.length > 256 ? text.slice(-256) : text;
 }
 
 /** Whether `text` holds, from `from` on, a tag that is not a phrase's: the line is still the document's. */
@@ -1361,11 +1575,13 @@ const FAULT_WORDS: Record<ReplyFaultReason, (line: number, markers: FrameMarkers
     `Line ${line} opens an edit block inside another one: the block before it is missing its ${markers.divider} or ${markers.replace} line.`,
   'stray-marker': (line, markers) => `Line ${line} is an edit-block marker outside any block: its block is missing its ${markers.search} line.`,
   'malformed-marker': (line, markers) =>
-    `Line ${line} is not a clean edit-block marker: the token stands on the lines ${markers.search}, ${markers.divider}, ${markers.replace} and ${markers.end}, each on its own, and nowhere else.`,
+    `Line ${line} is not a clean edit-block marker: the token stands on the lines ${markers.search}, ${markers.divider}, ${markers.replace}, ${markers.open} and ${markers.end}, each on its own, and nowhere else.`,
   'unframed-marker': (line, markers) =>
-    `Line ${line} looks like an edit-block marker but does not carry this turn's token: the marker lines are ${markers.search}, ${markers.divider} and ${markers.replace}.`,
+    `Line ${line} looks like an edit-block marker but does not carry this turn's token: the marker lines are ${markers.search}, ${markers.divider} and ${markers.replace}. (To add such a line to the app itself, send the whole document.)`,
   'blocks-and-document': (line) =>
     `The reply holds both edit blocks and a whole HTML document (line ${line}): send edit blocks or one complete document, not both.`,
+  'incomplete-document': (line, markers) =>
+    `The ${markers.open} fence that opens on line ${line} must hold one complete HTML document and nothing else — <!doctype html> first, </html> last — and close with \`\`\` right before the ${markers.end} line.`,
   'unclosed-document': (line) => `The HTML document that starts on line ${line} has no closing </html> before the reply ends.`,
   'nested-document': (line) =>
     `Line ${line} starts an HTML document inside another document that has not reached its </html>: whether it replaces that one or is part of it cannot be told. Send ONE complete document, with any markup it shows as text escaped.`,

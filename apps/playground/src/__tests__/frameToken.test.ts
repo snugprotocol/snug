@@ -84,12 +84,13 @@ describe('mintFrameToken', () => {
 });
 
 describe('frameMarkers', () => {
-  it('writes the four marker lines of a turn: each a stem, one space, the token', () => {
+  it('writes the five marker lines of a turn: each a stem, one space, the token', () => {
     const token = mintFrameToken('', seeded(3));
     expect(frameMarkers(token)).toEqual({
       search: `<<<<<<< SEARCH ${token}`,
       divider: `======= ${token}`,
       replace: `>>>>>>> REPLACE ${token}`,
+      open: `\`\`\`html ${token}`,
       end: `END ${token}`,
     });
   });

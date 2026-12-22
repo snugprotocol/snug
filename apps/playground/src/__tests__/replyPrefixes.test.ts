@@ -190,6 +190,26 @@ function documentRow(name: string, html: string, body: string, on: { current: st
 
 const ON_GRAMMAR_APP = { current: GRAMMAR_APP, token: G };
 const GRAMMAR_APP_2 = GRAMMAR_APP.replace('Merge Tutor', 'Merge Tutor 2');
+/** `html` in the frame's own document fence: its opening line carries the token. */
+const ownFence = (html: string, token: FrameToken): string => `${frameMarkers(token).open}\n${html}\n\`\`\``;
+/** An independent probe's page: the document reader that reads HTML took its second example for the app. */
+const TWO_EXAMPLES = [
+  '<!doctype html>',
+  '<html><head><title>Prompter</title></head><body>',
+  '<script>',
+  'const prompt = `Data first:',
+  '```json',
+  '{}',
+  '```',
+  'Then the page:',
+  '```html',
+  '<!doctype html>',
+  '<html><body>Hello</body></html>',
+  '```',
+  '`;',
+  '</script>',
+  '</body></html>',
+].join('\n');
 
 const FRAMED_ROWS: FramedRow[] = [
   blocksRow('one edit block', [EDITS[0]!], ([a]) => a!),
@@ -230,6 +250,14 @@ const FRAMED_ROWS: FramedRow[] = [
   documentRow('a draft full of text that looks like structure, then its revision', REVISION, `${fenced(EXPORTER)}\nSmaller:\n${fenced(REVISION)}`),
   documentRow('a document, then prose after the end line that looks like a draft, a block and another end line', REVISION, fenced(REVISION), undefined, `\n${fenced(DRAFT)}\n${blockText(EDITS[0]!, T)}\n${frameMarkers(T).end}\n`),
   documentRow('the whole document of an app whose code holds `=======`, the old unframed grammar and another turn’s token, fenced', GRAMMAR_APP_2, fenced(GRAMMAR_APP_2), ON_GRAMMAR_APP),
+  // In the frame's OWN fence — opened by ```html <token> — the page is not read at all.
+  documentRow('a document in the frame’s own fence, prose before and after', REVISION, `Here is your app:\n\n${ownFence(REVISION, T)}`, undefined, '\nEnjoy — tap add.\n'),
+  documentRow('a document in the frame’s own fence that is never closed', REVISION, `${frameMarkers(T).open}\n${REVISION}`),
+  documentRow('a document full of text that looks like structure, in the frame’s own fence', EXPORTER, ownFence(EXPORTER, T)),
+  documentRow('a page whose prompt template holds two fenced examples, the second a whole page, in the frame’s own fence', TWO_EXAMPLES, ownFence(TWO_EXAMPLES, T)),
+  documentRow('a draft cut inside its script, then its revision, each in the frame’s own fence', REVISION, `${ownFence(DRAFT.slice(0, DRAFT.indexOf('function render')), T)}\nLet me redo that:\n${ownFence(REVISION, T)}`),
+  documentRow('an unframed draft, then the revision in the frame’s own fence', REVISION, `${fenced(DRAFT)}\nBetter:\n${ownFence(REVISION, T)}`),
+  documentRow('the whole document of the app that holds the grammar, in the frame’s own fence', GRAMMAR_APP_2, ownFence(GRAMMAR_APP_2, G), ON_GRAMMAR_APP, `\n${STALE.open}\n${STALE.end}\n`),
   documentRow('the same document, bare, prose before and after', GRAMMAR_APP_2, `Renamed:\n${GRAMMAR_APP_2}\nThat is all.`, ON_GRAMMAR_APP, `\n${STALE.end}\n`),
 ];
 
@@ -287,6 +315,7 @@ describe('every prefix of a framed reply is "not a complete change" until its en
       'prose before and after',
       'prose after the end line',
       'holds `=======`, the old unframed grammar and another turn’s token',
+      'in the frame’s own fence',
     ];
     for (const shape of shapes) expect(names, shape).toContain(shape);
     // Both kinds of change are in the table against the app that holds the grammar.
