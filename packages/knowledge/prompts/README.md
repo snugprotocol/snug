@@ -49,11 +49,14 @@ prompts/
 │   ├── app-workspace-text.md           is the per-turn instruction for a tooled brain and `app-workspace-text` its sibling for
 │   │                                   a tool-free one (names no tool; teaches only the read-request grammar — the format of
 │   │                                   the change itself is the turn's own text). Both carry the app map in an <app_map> data
-│   │                                   block ({{{appMap}}}); the text one also {{{readFence}}} / {{{maxRequests}}}
-│   ├── builder-handoff.md           ← the note a fresh context is seeded with when a change continues past a handoff (AC17):
-│   │                                   {{{request}}} {{{plan}}} {{{changes}}} {{{effects}}} {{{reads}}} {{{lastError}}}, each
-│   │                                   alone inside its own data block; names no tool. Filled by the playground
-│   │                                   (`fillWorkspacePrompt` in `agent/workspaceTools.ts`), which defangs every block tag
+│   │                                   block ({{{appMap}}}); the text one also {{{readFence}}} / {{{maxRequests}}}, the code
+│   │                                   the brain asked to see so far in <code_read> ({{{reads}}}) and {{{roundsLeft}}}
+│   ├── builder-handoff.md           ← the note a fresh context is seeded with when a change continues past a handoff (AC5,
+│   │                                   AC17, AC18): ONE `[cause]` paragraph of four (budget · overflow · cut · held), then
+│   │                                   {{{history}}} {{{request}}} {{{plan}}} {{{changes}}} {{{effects}}} {{{appMap}}}
+│   │                                   {{{reads}}} {{{lastError}}}, each alone inside its own data block; names no tool.
+│   │                                   Filled by the playground (`fillWorkspacePrompt` in `agent/workspaceTools.ts`), which
+│   │                                   defangs every block tag and leaves an empty block out
 │   ├── artifact-write.md
 │   ├── auth-spec-inferrer.md        ← D8 inference prompt, v3 hints (few-shot outputs contract-tested; retired by P4)
 │   ├── connection-requirement-inferrer.md  ← Dynamic Auth v2: FULL-requirement inference (few-shot outputs contract-tested)
@@ -151,6 +154,19 @@ write — the app's code or map, a tool's output, the user's words — puts each
 alone on its own line inside a tag pair (`<app_map>`, `<user_request>`, …) and says, in the
 prompt, that the block is data. Whoever fills it replaces a `<` that would open or close ANY of
 the prompt's blocks, so a value can neither end its block nor forge another.
+
+**A block is a paragraph, and so is its lead-in.** In a prompt the playground fills
+(`fillWorkspacePrompt`: `app-workspace`, `app-workspace-text`, `builder-handoff`) a data block
+is a paragraph of its own — the tag, the placeholder, the closing tag — and the paragraph
+directly above it says what the block holds. When there is nothing to put in a slot, both are
+left out: an empty slot renders nothing, never a heading over "(none)". So a lead-in carries no
+placeholder and nothing the rest of the prompt needs, and two blocks never share one.
+
+**A `[key] ` paragraph is kept for that key alone.** Where the host must say ONE of several
+things — why a handoff happened — each wording is a paragraph that opens with its key in square
+brackets (`[cut] Why: …`). The filler keeps the paragraph whose key the caller names, without
+the key, and drops the others; a key with no paragraph is an error. The wordings stay here, in
+the store, and the caller passes only the key.
 
 **Runtime placeholders are triple-brace.** `{{{userName}}}`-style placeholders (see
 `templates/user-identity.md`, `ui/build-app-prompt.md`) are IGNORED by the strict renderer

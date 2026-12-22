@@ -24,7 +24,8 @@
 //   the map does not hold: each is an `Error: …` sentence the model can act on, never a throw.
 //
 // Slice 11 wires the tools into the builder's workspace mode; the tool-free text workspace
-// (slice 12) reaches the same reader and search through `readApp` / `searchApp`.
+// (slice 12) reaches the same reader and search through `readApp` / `searchApp`, and hands
+// their answers back to the brain inside a store template (`fillWorkspacePrompt`, at the end).
 
 import type { AgentTool } from '@snugprotocol/adapters';
 import { getToolPrompt } from '@snugprotocol/knowledge';
@@ -400,18 +401,16 @@ function renderBlock(file: AppFile, block: Block): string {
   const where = block.first === block.last ? `line ${block.first}` : `lines ${block.first}–${block.last}`;
   const listed = block.matchLines.slice(0, 8).join(', ') + (block.matchLines.length > 8 ? ', …' : '');
   const header = `— ${where} · ${block.matchLines.length === 1 ? 'match on line' : 'matches on lines'} ${listed} —`;
-  let long = false;
-  const lines: string[] = [];
+  // The file's own characters, line breaks included (`\n` or `\r\n`, each line its own): a
+  // line too long to show is named in place, and the break after it is still the file's.
+  let text = '';
   for (let line = block.first; line <= block.last; line++) {
     const start = index.starts[line - 1] as number;
     const end = lineEnd(html, index, line);
-    if (end - start > WORKSPACE_CAPS.searchLineChars) {
-      long = true;
-      lines.push(`⟦line ${line}: ${end - start} characters not shown⟧`);
-    } else lines.push(html.slice(start, end));
+    text += end - start > WORKSPACE_CAPS.searchLineChars ? `⟦line ${line}: ${end - start} characters not shown⟧` : html.slice(start, end);
+    if (line < block.last) text += html.slice(end, index.starts[line] as number);
   }
-  // With no line replaced, the block is the file's own characters, line breaks included.
-  return `${header}\n${long ? lines.join('\n') : html.slice(index.starts[block.first - 1] as number, lineEnd(html, index, block.last))}`;
+  return `${header}\n${text}`;
 }
 
 function searchResult(file: AppFile, input: Record<string, unknown>, cap: number): string {
@@ -609,30 +608,107 @@ export function describeEditEffect(before: string, after: string): string {
 
 // ── Filling the workspace prompts ────────────────────────────────────────────────────────────
 
+/**
+ * Why a change is carried into a fresh context. The turn harness names one; the handoff note
+ * states that one, in the sentence `builder-handoff.md` keeps for it (the paragraph that opens
+ * with the key — the wording lives in the store, never here).
+ *
+ *   budget    the conversation reached its prompt-token budget (AC17)
+ *   overflow  the provider refused the request as too large for its context; the budget was lowered (AC18)
+ *   cut       the last reply was cut off by the output limit — `lastError` names what was cut (AC18)
+ *   held      the draft failed its start-up check: a repair round — `lastError` carries the held reasons (AC5)
+ */
+export const HANDOFF_CAUSES = ['budget', 'overflow', 'cut', 'held'] as const;
+export type HandoffCause = (typeof HANDOFF_CAUSES)[number];
+
 /** What the harness supplies for each workspace prompt: exactly the prompt's runtime placeholders. */
 export interface WorkspacePromptSlots {
   /** The per-turn workspace instruction for a tooled brain. */
   'app-workspace': { appMap: string };
-  /** Its sibling for a tool-free brain; the grammar's fence and limit are filled from this module. */
-  'app-workspace-text': { appMap: string };
-  /** The note a fresh context is seeded with. */
-  'builder-handoff': { request: string; plan: string; changes: string; effects: string; reads: string; lastError: string };
+  /**
+   * Its sibling for a tool-free brain, rebuilt for each call of the turn. `reads` is what the
+   * brain has asked to see so far — the `readApp` / `searchApp` answers, in order; `''` on the
+   * first call — and `roundsLeft` how many more rounds of requests the host will answer. The
+   * grammar's fence and limit are filled from this module.
+   */
+  'app-workspace-text': { appMap: string; reads: string; roundsLeft: number };
+  /**
+   * The note a fresh context is seeded with: its cause, and every item AC17 lists. `history`
+   * is the bounded thread history as text; `plan` the model's last note — its plan, in its
+   * own words; `changes` the edit ledger; `effects` this act's non-file effects; `appMap` a
+   * fresh map of the draft, where the per-turn block does not already carry one; `reads` the
+   * windows last read, re-cut at current lines; `lastError` the last error, what was cut, or
+   * the held reasons.
+   */
+  'builder-handoff': {
+    cause: HandoffCause;
+    history: string;
+    request: string;
+    plan: string;
+    changes: string;
+    effects: string;
+    appMap: string;
+    reads: string;
+    lastError: string;
+  };
 }
 
 /** A `<` that would open or close ANY of the prompts' data blocks: the primitive, not one spelling. */
-const BLOCK_TAG = /<(\/?(?:app_map|user_request|your_plan|changes_made|effects_made|code_read|last_error)\b)/gi;
+const BLOCK_TAG = /<(\/?(?:app_map|earlier_messages|user_request|your_plan|changes_made|effects_made|code_read|last_error)\b)/gi;
+/** A paragraph that is one data block: its slot, alone on a line inside its tag pair. */
+const DATA_BLOCK = /^<(\w+)>\n\{\{(\w+)\}\}\n<\/\1>$/;
+/** A paragraph the template keeps for ONE key: `[cut] Why: …`. */
+const KEYED = /^\[(\w+)\] /;
+
+/** A slot's value as text: a count is a whole number of 0 or more; anything that is neither is empty. */
+function slotText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value !== 'number') return '';
+  return Number.isFinite(value) && value > 0 ? String(Math.floor(value)) : '0';
+}
 
 /**
- * A workspace prompt with its placeholders filled. Each value sits in a block the prompt
- * calls data, and is defanged so it can neither end that block nor forge another; the template
- * is walked once, so placeholder-looking text inside a value stays text. An empty value reads
- * "(none)". A placeholder this filler does not know is a build error, pinned by a test.
+ * A workspace prompt with its placeholders filled.
+ *
+ * The template is read a paragraph at a time. A data block is a paragraph of its own, and the
+ * paragraph above it is its lead-in: an EMPTY slot renders nothing — both are left out, so no
+ * heading is left over nothing. A paragraph that opens with `[key] ` is kept only for the
+ * cause of that name, without the key; a cause the template has no paragraph for is an error.
+ *
+ * Each value sits in a block the prompt calls data, and is defanged so it can neither end that
+ * block nor forge another; what is left is walked once, so placeholder-looking or key-looking
+ * text inside a value stays text. A placeholder this filler does not know is a build error,
+ * pinned by a test.
  */
 export function fillWorkspacePrompt<K extends keyof WorkspacePromptSlots>(name: K, slots: WorkspacePromptSlots[K]): string {
-  const values = new Map<string, string>([...Object.entries(slots), ['readFence', READ_REQUEST_FENCE], ['maxRequests', String(READ_REQUESTS_MAX)]]);
-  return getToolPrompt(name).replace(/\{\{(\w+)\}\}/g, (_whole, key: string) => {
+  const values = new Map<string, string>();
+  for (const [key, value] of Object.entries(slots)) values.set(key, slotText(value));
+  // The grammar's two literals are this module's, whatever a caller passed.
+  values.set('readFence', READ_REQUEST_FENCE).set('maxRequests', String(READ_REQUESTS_MAX));
+  const cause = values.get('cause');
+
+  const kept: string[] = [];
+  let keyed = false;
+  let stated = false;
+  for (const paragraph of getToolPrompt(name).split('\n\n')) {
+    const key = KEYED.exec(paragraph);
+    if (key !== null) {
+      keyed = true;
+      if (key[1] !== cause) continue;
+      stated = true;
+      kept.push(paragraph.slice(key[0].length));
+      continue;
+    }
+    const slot = DATA_BLOCK.exec(paragraph)?.[2];
+    // Nothing to carry: the block goes, and the lead-in paragraph above it.
+    if (slot !== undefined && values.get(slot)?.trim() === '') kept.pop();
+    else kept.push(paragraph);
+  }
+  if (keyed && !stated) throw new Error(`fillWorkspacePrompt: "${name}" has no paragraph for the cause "${cause ?? ''}"`);
+
+  return kept.join('\n\n').replace(/\{\{(\w+)\}\}/g, (_whole, key: string) => {
     const value = values.get(key);
     if (value === undefined) throw new Error(`fillWorkspacePrompt: "${name}" has a placeholder {{${key}}} this filler does not fill`);
-    return value.trim() === '' ? '(none)' : value.replace(BLOCK_TAG, '‹$1');
+    return value.replace(BLOCK_TAG, '‹$1');
   });
 }

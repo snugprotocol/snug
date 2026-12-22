@@ -322,6 +322,8 @@ describe('the filled prompts keep the two shapes their filler reads', () => {
     // Every block tag the text holds opens one of these paragraphs: none is written another way.
     expect(blocks).toHaveLength(getToolPrompt(name).match(/^<\w+>$/gm)?.length ?? -1);
     expect(blocks.length).toBeGreaterThan(0);
+    // The text ends in prose: what to do with the blocks is said after them.
+    expect(blocks.at(-1)).toBeLessThan(all.length - 1);
     for (const at of blocks) {
       const lead = all[at - 1] ?? '';
       // An empty slot takes the paragraph above it away: that paragraph must be this block's own.
