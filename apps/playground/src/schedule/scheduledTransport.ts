@@ -20,7 +20,9 @@
 //           credential-shaped can ride a `schedule-result` into the file. A FAILED reply's
 //           message is text the hidden frame reads too — a provider's error body can repeat a
 //           key — and takes the same policy (`failureForApp`; TASK-20261221-proven-updates
-//           S20, R-129): it used to be returned before the scrub.
+//           S20, R-129): it used to be returned before the scrub. That door reads a bounded
+//           part of the reason and forwards at most what the frame keeps, and forwards a
+//           `code` only when it is one (S20 fix 1) — so no reply, however long, can hold it.
 //   WHOLE.  `onDelta` is never forwarded: a streamed fragment is unscrubbed by construction, so
 //           a scheduled reply arrives once, whole, after the scrub. The hidden frame declares
 //           `streaming: false` to match (the runner's rule: the flag follows the transport).

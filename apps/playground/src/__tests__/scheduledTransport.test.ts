@@ -115,6 +115,31 @@ describe('createScheduledTransport — the C1 wall on the reply side', () => {
     expect(transport.calls).toBe(1);
   });
 
+  // TASK-20261221-proven-updates S20, fix 1: a FAILED reply goes to the same door the seam's own failures
+  // leave by (`scrub.ts` `failureForApp`) — its reason read in part and cut to what the frame keeps, its
+  // code forwarded only when it is one. `appFailureScrub.test.ts` holds the door to its time bound and its
+  // cuts at this seat too; these two rows are the decorator's own contract.
+  it('a FAILED reply’s reason leaves cut to the frame’s 1,000 characters, word for word — and is still charged', async () => {
+    const reason = 'the brain is busy and said so at length. '.repeat(200);
+    const brain = inner(() => ({ ok: false as const, code: ERROR_CODES.NETWORK_ERROR, message: reason, retryable: true }));
+    const transport = createScheduledTransport(brain, { onCall: () => true });
+    expect(await transport.send('w', { signal: signal() })).toEqual({ ok: false, code: ERROR_CODES.NETWORK_ERROR, message: reason.slice(0, 1_000), retryable: true });
+    expect(transport.calls).toBe(1);
+  });
+
+  it('a FAILED reply’s code that is not a code reads as HOST_ERROR; one that is a code is kept', async () => {
+    const read = async (code: string): Promise<unknown> => {
+      const brain = inner(() => ({ ok: false as const, code, message: 'offline', retryable: true }));
+      return createScheduledTransport(brain, { onCall: () => true }).send('w', { signal: signal() });
+    };
+    for (const code of ['rate limited upstream', 'network_error', 'zqWTmKpXcLhVnRbdYjsGfaEu', 'A'.repeat(500), '']) {
+      expect(await read(code), code).toEqual({ ok: false, code: ERROR_CODES.HOST_ERROR, message: 'offline', retryable: true });
+    }
+    for (const code of ['WEBLLM_LOAD_FAILED', 'STREAM_DROPPED', ERROR_CODES.CANCELLED]) {
+      expect(await read(code), code).toEqual({ ok: false, code, message: 'offline', retryable: true });
+    }
+  });
+
   it('a clean reply passes byte-for-byte, with its stopReason', async () => {
     const brain = inner(() => ({ ok: true as const, text: '{"answer":"sunny, 18°"}', stopReason: 'end' as const }));
     const transport = createScheduledTransport(brain, { onCall: () => true });
