@@ -38,6 +38,8 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { hostCapabilities } from '@playground/platform/hostCapabilities.js';
 import { setPlatform } from '@playground/platform/platform.js';
 
+import { readKitSwaps } from './fixtures/kitGraph.js';
+
 // PR-5 (D-PR5-16, F20): the stubs' shapes against the real modules' — type-only, erased at runtime.
 import type { AccessCardState as RealAccessCardState } from '@playground/agent/accessCard.js';
 import type { AccessProposal as RealAccessProposal } from '@playground/agent/accessProposeTool.js';
@@ -278,10 +280,10 @@ describe('6 — PR-5 D-PR5-16: the cross-app card is swapped for loud stubs, and
     expect(table).toContain(`/${real}\``);
   });
 
-  it('the header’s count of swapped modules is the table’s: twenty (eighteen before the update check, seventeen before the Claude key list, ten before G5-1, eight before PR-5)', () => {
+  it('the header’s count of swapped modules is the table’s: eighteen (twenty while the update check was swapped out — slice 5 to slice 16 of TASK-20261221-proven-updates; seventeen before the Claude key list, ten before G5-1, eight before PR-5)', () => {
     // Every entry of the table — the playground keys and, since G5-1, the adapters package's own module.
     const entries = [...table.matchAll(/^\s*\[[^\n]+\]\s*:\s*here\(/gm)].length;
-    expect(entries).toBe(20);
+    expect(entries).toBe(18);
     expect(raw).toContain(`${NUMBER_WORDS[entries]} modules are swapped by resolved path`);
   });
 
@@ -748,60 +750,88 @@ describe('9 — the Claude key option’s account list (state/anthropicModels.ts
 });
 
 // ---------------------------------------------------------------------------------------------
-// 10 — TASK-20261221-proven-updates slice 5: the update check stays out of the kit page
+// 10 — TASK-20261221-proven-updates slice 16: the update check RIDES IN the kit page
 // ---------------------------------------------------------------------------------------------
 //
 // `run/rehearse.ts` (the start-up check a chat's new version passes before it replaces the running
-// app) and `run/RehearsalHost.tsx` (its hidden frame) are swapped out — NOT because they are
-// unreachable (a kit turn does change apps), but because the page is at its size ceiling and the
-// check is a quality signal, never a guard. So these stubs are not loud: `rehearseUpdate` gives the
-// check's own "could not run" answer, which the sink reads as commit, unverified — what every
-// update was before the task — and the host renders nothing. The turn draft and its ONE commit,
-// static checks included, are NOT swapped: they ride in the kit as in the playground.
+// app) and `run/RehearsalHost.tsx` (its hidden frame) are the playground's own modules in the kit
+// page. Slice 5 of the task swapped them for stubs to stay under the page's size limit — the one
+// swap in this file that was never a dead lane: a kit turn DOES change apps, so the kit shipped
+// updates with no check. The owner's answer to that slice's question (Q5.1, 2026-12-22: set a new
+// limit, cut nothing) put the check back, and this section pins that it stays: neither module is in
+// the table or anywhere else in the config, no stub of either exists, and the table is EXACTLY the
+// eighteen swaps it was before the check was taken out — one more entry, or one fewer, reds here.
+// What the kit then does with the check is `kitRehearsal.test.tsx`'s, on the page's own graph.
 
-const REHEARSAL_SWAPS = [
-  { real: 'run/rehearse.ts', stub: 'src/stubs/rehearse.ts' },
-  { real: 'run/RehearsalHost.tsx', stub: 'src/stubs/RehearsalHost.tsx' },
-] as const;
+const UPDATE_CHECK = [{ real: 'run/rehearse.ts' }, { real: 'run/RehearsalHost.tsx' }] as const;
 
-describe('10 — the update check (run/rehearse.ts, run/RehearsalHost.tsx) is swapped for its "could not run" answer', () => {
+/** The whole table, in the config's order: the module swapped (a playground module, or a path from the host package) and its stub. */
+const KIT_SWAP_TABLE: readonly (readonly [string, string])[] = [
+  ['playground:starter/starterSource.ts', 'src/starterSource.ts'],
+  ['playground:run/wasm.ts', 'src/stubs/wasm-locator.ts'],
+  ['playground:agent/chatRouter.ts', 'src/stubs/chatRouter.ts'],
+  ['playground:agent/laneTools.ts', 'src/stubs/laneTools.ts'],
+  ['playground:agent/accessProposeTool.ts', 'src/stubs/accessProposeTool.ts'],
+  ['playground:agent/accessCard.ts', 'src/stubs/accessCard.ts'],
+  ['playground:access/AccessCard.tsx', 'src/stubs/AccessCard.tsx'],
+  ['playground:schedule/appAgent.ts', 'src/stubs/appAgent.ts'],
+  ['playground:agent/accessWriteCard.ts', 'src/stubs/accessWriteCard.ts'],
+  ['playground:access/AccessWriteCard.tsx', 'src/stubs/AccessWriteCard.tsx'],
+  ['playground:state/chatgptPlan.ts', 'src/stubs/chatgptPlan.ts'],
+  ['playground:views/ChatgptPlanRows.tsx', 'src/stubs/ChatgptPlanRows.tsx'],
+  ['playground:views/ChatgptPlanNotice.tsx', 'src/stubs/ChatgptPlanNotice.tsx'],
+  ['playground:desktop/ChatgptButton.tsx', 'src/stubs/ChatgptButton.tsx'],
+  ['playground:desktop/ChatgptSignInWait.tsx', 'src/stubs/ChatgptSignInWait.tsx'],
+  ['playground:ui/UsageLimitMessage.tsx', 'src/stubs/UsageLimitMessage.tsx'],
+  ['../../packages/adapters/dist/openai-responses.js', 'src/stubs/openaiResponsesAdapter.ts'],
+  ['playground:state/anthropicModels.ts', 'src/stubs/anthropicModels.ts'],
+];
+
+/** The names only the update check exports — a stub of it would have to export them too. */
+const UPDATE_CHECK_NAMES = ['rehearseUpdate', 'rehearsalMountStore', 'registerRehearsalHost', 'RehearsalHost'];
+
+describe('10 — the update check (run/rehearse.ts, run/RehearsalHost.tsx) is NOT swapped: the kit page carries the real one', () => {
   const config = stripComments(read(path.join(HOST, 'vite.config.ts')));
 
-  it.each(REHEARSAL_SWAPS)('vite.config.ts swaps $real for $stub by resolved path, inside the swapResolved table', ({ real, stub: target }) => {
-    const table = config.slice(config.indexOf('swapResolved({'), config.indexOf('}),', config.indexOf('swapResolved({')));
-    expect(table).toContain(`\`\${playgroundSrc}/${real}\`]: here('./${target}')`);
-    expect(existsSync(path.join(HOST, target))).toBe(true);
+  it('the swap table is exactly the eighteen entries it was before the check was taken out — nothing added, nothing dropped, each to the same stub', () => {
+    expect(readKitSwaps().map((swap) => [swap.key, swap.target])).toEqual(KIT_SWAP_TABLE);
   });
 
-  it.each(REHEARSAL_SWAPS)('$stub exports every runtime name $real exports', ({ real, stub: target }) => {
-    const realNames = valueExports(read(path.join(PLAYGROUND, real)));
-    expect(realNames.length).toBeGreaterThan(0);
-    expect(valueExports(read(path.join(HOST, target)))).toEqual(expect.arrayContaining(realNames));
+  it.each(UPDATE_CHECK)('vite.config.ts does not swap $real — not in the table, not by an alias, not by a plugin', ({ real }) => {
+    expect(readKitSwaps().map((swap) => swap.key)).not.toContain(`playground:${real}`);
+    expect(config).not.toContain(real);
+    expect(existsSync(path.join(PLAYGROUND, real))).toBe(true);
   });
 
-  it.each(REHEARSAL_SWAPS)('$stub imports no value from the playground, the runner or the db — no frame, no judge, no driver rides back in', ({ stub: target }) => {
-    const code = stripComments(read(path.join(HOST, target)));
-    const valueImports = [...code.matchAll(/^import\s+(?!type\b)[^'"]*from\s+['"]([^'"]+)['"]/gm)].map((match) => match[1]!);
-    expect(valueImports).toEqual([]);
+  it('the config names the update check nowhere outside its comments', () => {
+    expect(config).not.toMatch(/rehears/i);
   });
 
-  it('rehearseUpdate answers "could not run" — which commits, unverified — and never mounts or exports anything', async () => {
-    const mod = await stub<typeof import('@playground/run/rehearse.js')>('src/stubs/rehearse.ts');
-    await expect(mod.rehearseUpdate({ appId: 'app-1', candidateHtml: '<html></html>', baselineHtml: '<html></html>' })).resolves.toEqual({
-      verdict: 'unverified',
-      cause: 'not-run',
-      warnings: [],
-    });
-    mod.rehearsalMountStore.set({} as never);
-    expect(mod.rehearsalMountStore.get()).toBeUndefined();
-    expect(() => mod.registerRehearsalHost()()).not.toThrow();
+  it('no stub of the update check exists: no file under src/stubs/ is named for it or exports its names', () => {
+    const stubs = readdirSync(path.join(HOST, 'src/stubs'));
+    expect(stubs.length).toBeGreaterThan(0);
+    expect(stubs.filter((file) => /rehears/i.test(file))).toEqual([]);
+    for (const file of stubs) {
+      const exported = valueExports(read(path.join(HOST, 'src/stubs', file)));
+      expect(exported.filter((name) => UPDATE_CHECK_NAMES.includes(name)), `src/stubs/${file}`).toEqual([]);
+    }
   });
 
-  it('the stub host renders nothing', async () => {
-    const mod = await stub<{ RehearsalHost: () => unknown; REHEARSAL_HOST_TEST_ID: string }>('src/stubs/RehearsalHost.tsx');
-    expect(mod.RehearsalHost()).toBeNull();
-    const real = await import('@playground/run/RehearsalHost.js');
-    expect(mod.REHEARSAL_HOST_TEST_ID).toBe(real.REHEARSAL_HOST_TEST_ID);
+  it('the kit mounts the hidden frame: its page renders the playground’s App, which is not swapped and mounts RehearsalHost', () => {
+    const boot = stripComments(read(path.join(HOST, 'src/boot.tsx')));
+    expect(boot).toMatch(/import \{ App \} from '@playground\/App'/);
+    expect(boot).toContain('<App />');
+    expect(config).not.toMatch(/\/App\.tsx`\]/);
+    const app = stripComments(read(path.join(PLAYGROUND, 'App.tsx')));
+    expect(app).toMatch(/import \{ RehearsalHost \} from '\.\/run\/RehearsalHost\.js'/);
+    expect(app.match(/<RehearsalHost \/>/g)).toHaveLength(1);
+  });
+
+  it('the chat hook hands the sink the check: agent/useBuilderChat.ts imports rehearseUpdate from run/rehearse.ts, and neither is swapped', () => {
+    const hook = stripComments(read(path.join(PLAYGROUND, 'agent/useBuilderChat.ts')));
+    expect(hook).toMatch(/import \{ rehearseUpdate \} from '\.\.\/run\/rehearse\.js'/);
+    expect(hook).toMatch(/verify:\s*rehearseUpdate\b/);
+    expect(config).not.toMatch(/agent\/useBuilderChat\.ts`\]/);
   });
 
   it('the turn draft and its commit are NOT swapped: agent/artifactSink.ts rides in the kit', () => {
