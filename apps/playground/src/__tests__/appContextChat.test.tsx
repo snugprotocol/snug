@@ -185,7 +185,10 @@ describe('durable thread→app pin (AC3, review F10)', () => {
           'event: done\ndata: {"text":"done"}\n\n',
         ]);
       }
-      if (url.startsWith('/artifacts/')) return new Response(APP_HTML, { status: 200 });
+      // Each turn's artifact is its own code (the second turn "adds dark mode"): a write identical
+      // to the version already in the file is no change, and a turn draft commits none
+      // (TASK-20261221-proven-updates AC4 — `appDraft.test.ts`).
+      if (url.startsWith('/artifacts/')) return new Response(url.endsWith('/srv-1') ? APP_HTML : APP_HTML.replace('<body>', '<body class="dark">'), { status: 200 });
       throw new Error(`unexpected fetch ${url}`);
     });
 
