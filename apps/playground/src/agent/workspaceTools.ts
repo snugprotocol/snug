@@ -77,8 +77,8 @@ interface AppFile {
   index: LineIndex;
   map: AppMap;
   spans: DataSpan[];
-  /** `html` with ASCII letters lowered, same length — made on the first case-blind search. */
-  lowered?: string;
+  /** `html` lowered at the same length, and how — made on the first case-blind search. */
+  lowered?: { text: string; lower: (text: string) => string };
 }
 
 function prepare(html: string, map: AppMap = buildAppMap(html)): AppFile {
@@ -274,7 +274,7 @@ function readFile(file: AppFile, request: ReadRequest, maxChars: number): ReadWi
     }
   }
 
-  const shownLast = lineAt(index, Math.max(from, textEnd - 1));
+  const shownLast = lineAt(index, textEnd);
   const shownLastStart = index.starts[shownLast - 1] as number;
   const shownLastEnd = lineEnd(html, index, shownLast);
   return {
@@ -370,11 +370,20 @@ export function readApp(html: string, input: Record<string, unknown>, options: {
 
 // ── Searching ────────────────────────────────────────────────────────────────────────────────
 
-/** `text` with ASCII capitals lowered: the same length, so an offset in one is an offset in the other. */
-function lowerAscii(text: string): string {
-  const lowered = text.toLowerCase();
-  // Lowering can only ever lengthen a string (İ), so an equal length means every offset held.
-  return lowered.length === text.length ? lowered : text.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+const lowerAll = (text: string): string => text.toLowerCase();
+const lowerAscii = (text: string): string => text.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+
+/**
+ * The file lowered WITHOUT moving a character, and the lowering that did it — the pattern is
+ * lowered the same way. Lowering can only ever lengthen a string (İ), so an equal length means
+ * every offset held; a file it would lengthen is lowered in its ASCII letters alone.
+ */
+function lowered(file: AppFile): { text: string; lower: (text: string) => string } {
+  if (file.lowered === undefined) {
+    const all = lowerAll(file.html);
+    file.lowered = all.length === file.html.length ? { text: all, lower: lowerAll } : { text: lowerAscii(file.html), lower: lowerAscii };
+  }
+  return file.lowered;
 }
 
 type Block =
@@ -423,9 +432,9 @@ function searchResult(file: AppFile, input: Record<string, unknown>, cap: number
   if (input.ignoreCase !== undefined && input.ignoreCase !== null && typeof input.ignoreCase !== 'boolean') return 'Error: "ignoreCase" must be true or false.';
 
   // LITERAL: `indexOf`, and nothing that compiles its argument.
-  const blind = input.ignoreCase === true;
-  const haystack = blind ? (file.lowered ??= lowerAscii(html)) : html;
-  const needle = blind ? lowerAscii(pattern) : pattern;
+  const blind = input.ignoreCase === true ? lowered(file) : undefined;
+  const haystack = blind === undefined ? html : blind.text;
+  const needle = blind === undefined ? pattern : blind.lower(pattern);
   const hits: number[] = [];
   let count = 0;
   let inData = 0;
@@ -466,8 +475,10 @@ function searchResult(file: AppFile, input: Record<string, unknown>, cap: number
     } else blocks.push({ kind: 'lines', first, last, matchLines: [firstLine], hits: 1 });
   }
 
-  // Whole places only: one that does not fit is left out and counted, never cut.
-  const budget = cap - WORKSPACE_CAPS.overheadChars;
+  // Whole places only: one that does not fit is left out and counted, never cut. The header
+  // repeats the pattern, so its length comes out of the same cap.
+  const quoted = quote(pattern);
+  const budget = cap - quoted.length - 160;
   let body = '';
   let shownHits = 0;
   for (const block of blocks) {
@@ -481,7 +492,7 @@ function searchResult(file: AppFile, input: Record<string, unknown>, cap: number
   const total = count + inData >= WORKSPACE_CAPS.matchCount ? `${count}+` : String(count);
   const showing = shownHits < count ? ` · showing ${shownHits}` : '';
   const data = inData > 0 ? ` · ${inData} more inside embedded data, not shown` : '';
-  const header = `[app search · ${quote(pattern)} · ${total} match${count === 1 ? '' : 'es'}${showing}${data}]`;
+  const header = `[app search · ${quoted} · ${total} match${count === 1 ? '' : 'es'}${showing}${data}]`;
   const left = shownHits < count ? `\n⟦${count - shownHits}${total.endsWith('+') ? '+' : ''} more matches not shown — narrow the text you search for⟧` : '';
   return `${header}${body}${left}`;
 }

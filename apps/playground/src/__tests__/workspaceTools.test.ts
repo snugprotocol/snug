@@ -143,6 +143,13 @@ describe('app_read — raw text under one header line (AC14)', () => {
     expect(body.trimStart().startsWith('function App() {')).toBe(true);
   });
 
+  it('a window that ends on an empty line counts that line', async () => {
+    const { header, body } = parts(await tools('first\n\nthird\n\nfifth').read({ startLine: 1, endLine: 2 }));
+    expect(header).toBe('[app code · lines 1–2 of 5]');
+    expect(body).toBe('first\n');
+    expect(parts(await tools('first\n\nthird').read({ startLine: 2, endLine: 2 }))).toEqual({ header: '[app code · line 2 of 3]', body: '' });
+  });
+
   it('one line, and the whole file when no end is given and it fits', async () => {
     const { read } = tools(BABEL_APP);
     expect(parts(await read({ startLine: 5, endLine: 5 }))).toEqual({ header: `[app code · line 5 of ${BABEL_APP.split('\n').length}]`, body: '  <title>Ledger</title>' });
@@ -475,6 +482,17 @@ describe('app_search — literal, with context (AC14)', () => {
     expect(body).toBe('— line 2 · match on line 2 —\nconst label = "Save Changes";');
   });
 
+  it('ignoreCase lowers the pattern the way it lowered the file: letters past ASCII match in either case', async () => {
+    const { search } = tools('École primaire\nÉCOLE secondaire\n');
+    expect(await search({ pattern: 'école', ignoreCase: true })).toContain('· 2 matches]');
+    expect(await search({ pattern: 'ÉCOLE', ignoreCase: true })).toContain('· 2 matches]');
+    expect(await search({ pattern: 'école' })).toContain('· 0 matches]');
+    // In a file that can only be lowered in its ASCII letters, the pattern is lowered that way too:
+    // the text as written is still found.
+    const turkish = tools('İzmir\nÉcole primaire\n');
+    expect(await turkish.search({ pattern: 'École PRIMAIRE', ignoreCase: true })).toContain('· 1 match]');
+  });
+
   it('a pattern that spans lines is found, and its block covers them', async () => {
     const { search } = tools(BABEL_APP);
     const line = lineOfText(BABEL_APP, 'class Store');
@@ -517,6 +535,14 @@ describe('app_search — capped (AC14, binding list)', () => {
     expect(result.length).toBeLessThanOrEqual(900);
     expect(result).toMatch(/more matches not shown/);
     for (const block of parts(result).body.split(/^(?=— line)/m).slice(0, -1)) expect(html.includes(block.split('\n').slice(1).join('\n').trimEnd())).toBe(true);
+  });
+
+  it('the cap holds whatever the pattern is: a pattern that is costly to repeat leaves less room, never a longer result', async () => {
+    const pattern = '\u0001'.repeat(60);
+    const page = `${`const a = "${pattern}";\n`.repeat(40)}`;
+    const result = await tools(page, 700).search({ pattern });
+    expect(result.length).toBeLessThanOrEqual(700);
+    expect(result).toMatch(/· 40 matches · showing \d+\]/);
   });
 
   it('a match on a line too long to show comes back as a character window around it', async () => {
