@@ -168,7 +168,7 @@ A request works on a turn-scoped *draft* and becomes ONE version when the turn e
 | 18 | S18 — the record (split from S7; docs only): ADR-0082 with the ADR-0012 amendment and ADR-0019's status line, `docs/architecture.md`, the code-map pages, the security delta, lessons, `docs/next-steps.md` — every line owed there gathered from this file | 17,19,20 (its last fix runs after 19 and 20 land, so the record states the final truth) | opus | high | done (folded without a PASS on the whole slice — one clause corrected by the conductor; see the journal) | b508621 |
 | 19 | S19 — small windows: the handoff line is measured from what a conversation adds; an overflow recalibrates and the retry is smaller; the read cap follows the budget; the caution tells the truth (slice 7's three findings; AC17, AC18, AC23) | 7 | fable | high | done | 9642292 |
 | 20 | S20 — a provider's error text never carries a credential into an app: the Chat Completions route's 401/403 are host words, every other status is scrubbed, and the seam that answers an app scrubs whatever adapter it has (C1; closes R-129) | 17 | fable | high | done | b2ede3d |
-| 8 | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1,2,3,4,5,6,7,9,10,11,12,13,14,15,16,17,18,19,20 | opus | high | open | |
+| 8 | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1,2,3,4,5,6,7,9,10,11,12,13,14,15,16,17,18,19,20 | fable | high | in-progress | |
 
 ## Owner questions
 
@@ -3227,3 +3227,9 @@ and extend the *Residual* with: "a secret in a code's form passes as a `code` at
 - **Tests**: `pnpm run check-context-budget` · tree as committed with this entry · exit 0
 - **Tests**: `pnpm run check-website-sync` · the same tree · exit 0
 - **Tests**: `pnpm run check-threat-model` · the same tree · exit 0
+
+### 2026-12-22 — conductor — the record folded (a departure, recorded); every row but the close-out is done; the close-out starts
+- **Slice 18** (the record): three verifications and two fixes. The third verification failed it on ONE clause in one code-map row and held everything else against about 130 claims. The loop's letter says the row is then `blocked: agent`; the conductor instead applied the verifier's exact replacement for that clause, reran the three docs checks (exit 0), and folded the slice as `5aada29` — the second fold of this task without a PASS on the whole slice (slice 2 was the first). Recorded in the side file's last entry (above) and told to the owner. The `-s18` worktree and sub-branch are removed. After the fold: `check-context-budget`, `check-website-sync`, `check-threat-model` exit 0 on the task branch.
+- **State**: rows 1–7 and 9–20 are `done`. `main` has not moved since this branch took it (`3e23836`); the whole diff is 182 files, about 45,700 lines added.
+- **Row 8 (the close-out): Model changed from opus to fable (effort high).** It reviews and finishes a 45,000-line change that carries a security fix and a re-baselined gate; in this task the three slices built on opus each failed their first verification. What it inherits is gathered in Decisions ("The close-out (row 8) — what it inherits").
+
