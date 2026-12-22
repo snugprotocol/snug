@@ -799,21 +799,23 @@ describe('a read block’s own requests are never a change (slice 12 fix 2, ruli
     expect(result.ok && result.text).toBe('It adds nine.');
   });
 
-  it('the verifier’s second script — a read block whose own lines search for the doctype and the closing tag — and the same block with a tag searched for between them: requests, answered, never an attempt', async () => {
+  it('the verifier’s second script — a read block whose own lines search for the doctype and the closing tag — and blocks that search for more of a page, down to one whose own text IS the opening of one: requests, answered, never an attempt', async () => {
     for (const lines of [
       ['search <!DOCTYPE html>', 'search </html>'],
       ['search <!DOCTYPE html>', 'search <body>', 'search </html>'],
+      // A request for the file's first two tags as ONE text: read as words it is a doctype with markup straight after it — a page — and it is a request.
+      ['search <!DOCTYPE html><html>', 'search </html>'],
     ]) {
       const { requests, result } = await run([asks(...lines), { text: 'It is an html page.' }, { text: 'never' }], QUESTION);
       expect(requests, lines.join(' | ')).toHaveLength(2);
-      expect(codeRead(requests[1]!), lines.join(' | ')).toContain('<title>Ledger</title>'); // the searches ran: the first lines of the file are shown
+      expect(codeRead(requests[1]!), lines.join(' | ')).toContain('</body>'); // the searches ran: the file's last lines are shown around its closing tag
       expect(result, lines.join(' | ')).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
       expect(noticeForOutcome(result.outcome), lines.join(' | ')).toBeUndefined();
     }
   });
 
   it('…and the same holds for a block the reply never closed, and for a parroted example beside such words: neither is an attempt', async () => {
-    const unclosed: MockTurn = { text: `Let me look first.\n${FENCE}${READ_REQUEST_FENCE}\nsearch <!DOCTYPE html>\nsearch <body>\nsearch </html>` };
+    const unclosed: MockTurn = { text: `Let me look first.\n${FENCE}${READ_REQUEST_FENCE}\nsearch <!DOCTYPE html><html>\nsearch <body>\nsearch </html>` };
     const open = await run([unclosed, ANSWER, { text: 'never' }], QUESTION);
     expect(open.requests).toHaveLength(2);
     expect(open.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
