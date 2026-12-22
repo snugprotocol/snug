@@ -120,6 +120,16 @@ async function drive(script: MockScriptEntry[], options: Partial<RunBuilderTurnO
 }
 
 describe('when a segment ends at the handoff line', () => {
+  it('a provider that counts ZERO prompt tokens is not believed: the estimate decides, as when no count is given', async () => {
+    // The first tool result is 3,300 characters — 1,100 tokens at three a token, over the line of
+    // 1,000 — so the second request is over the line by the estimate, and by any true count.
+    const zero = { usage: { promptTokens: 0, outputTokens: 1 } };
+    const counted = await drive([call('r'.repeat(3_300), zero), call('x', zero), { text: 'done' }]);
+    const uncounted = await drive([call('r'.repeat(3_300)), call('x'), { text: 'done' }]);
+    expect(uncounted.handoffs).toEqual([{ cause: 'budget', lastError: '', said: '' }]);
+    expect(counted.handoffs).toEqual(uncounted.handoffs);
+  });
+
   // (Slice 19, rule 1: a conversation that has made ONE round trip always makes a second, so the
   // line is met here by the second request's count — before, the first's.)
   it('the provider’s count: prompt + reply + the tool results since, at the line → the next round is a fresh segment; one token under → it goes on', async () => {

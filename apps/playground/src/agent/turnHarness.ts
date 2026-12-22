@@ -740,7 +740,10 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
         if (handoffTokens === undefined && fitTokens === undefined) return false;
         // The next request: what the last one held, the reply to it, and the tool results since —
         // the provider's own counts where it gave them, the estimate where it did not.
-        const prompt = state.usage.last?.promptTokens ?? estimateTokens(lastRequestChars, charsPerToken);
+        // A count of zero is not a count: it is not believed here, as it is not where a count
+        // calibrates the estimate above (`told`).
+        const countedPrompt = state.usage.last?.promptTokens;
+        const prompt = countedPrompt !== undefined && countedPrompt > 0 ? countedPrompt : estimateTokens(lastRequestChars, charsPerToken);
         const reply = state.usage.last?.outputTokens ?? estimateTokens(lastReplyChars, charsPerToken);
         const nextTokens = prompt + reply + estimateTokens(state.pendingResultChars, charsPerToken);
         // What this segment started from — the measure of what the conversation itself has added.
