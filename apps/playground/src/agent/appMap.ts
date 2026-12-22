@@ -147,13 +147,6 @@ export function snapForward(text: string, offset: number): number {
   return splitsPair(text, offset) ? offset + 1 : offset;
 }
 
-/** The offsets a range covers: `[from, to)`. */
-export function offsetsOf(html: string, index: LineIndex, range: AppMapRange): { from: number; to: number } {
-  const lineStart = index.starts[range.startLine - 1] ?? html.length;
-  if (range.startChar !== undefined && range.endChar !== undefined) return { from: lineStart + range.startChar - 1, to: lineStart + range.endChar };
-  return { from: lineStart, to: lineEnd(html, index, range.endLine) };
-}
-
 // ── Character classes ────────────────────────────────────────────────────────────────────────
 
 const isSpace = (code: number): boolean => code === 32 || code === 9 || code === 10 || code === 13 || code === 12;

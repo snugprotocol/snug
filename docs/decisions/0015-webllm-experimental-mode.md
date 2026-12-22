@@ -1,6 +1,6 @@
 # 0015 — WebLLM experimental mode: engine, model default, fallback
 
-- **Status:** accepted
+- **Status:** accepted (amended by [0082](0082-proven-updates.md), 2026-12-22 — §4: a tool-free reply is read only inside the turn's token-framed, counted reply; `extractAppHtml`'s last-complete-document reading remains only for a caller that passes no token)
 - **Date:** 2026-08-06
 - **Task:** TASK-20260806-webllm-spike (AL-07; umbrella Phase-0 decision 3 delegated the model choice here)
 
