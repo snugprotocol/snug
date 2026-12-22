@@ -249,13 +249,16 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<Yieldi
     // call never is: it used to be dispatched with `{}`. What follows is the caller's decision.
     const truncated = truncationOf(result);
     if (truncated !== undefined) {
-      for (const call of result.toolCalls.slice(0, truncated.completeCalls)) {
+      // The count is an adapter's word, and adapters live outside this package too: it is read
+      // as a whole number of calls from the front, never a negative index, never past the list.
+      const whole = result.toolCalls.slice(0, wholeCount(truncated.completeCalls));
+      for (const call of whole) {
         onEvent?.({ type: 'tool_call', call, roundTripIndex: iteration });
         const toolStartedAt = now();
         const output = await dispatch(tools, call);
         onEvent?.({ type: 'tool_result', call, output, roundTripIndex: iteration, durationMs: now() - toolStartedAt });
       }
-      return { ok: true, text, stopReason: 'max_tokens', truncated, ...spent() };
+      return { ok: true, text, stopReason: 'max_tokens', truncated: { ...truncated, completeCalls: whole.length }, ...spent() };
     }
 
     if (result.toolCalls.length === 0) {
@@ -300,6 +303,11 @@ export async function runAgentTurn(options: RunAgentTurnOptions): Promise<Yieldi
 function truncationOf(result: Extract<AdapterResult, { ok: true }>): Truncation | undefined {
   if (result.truncated !== undefined) return result.truncated;
   return result.stopReason === 'max_tokens' && result.toolCalls.length > 0 ? { kind: 'output', completeCalls: 0 } : undefined;
+}
+
+/** A count of calls as a non-negative whole number; anything that is not a number counts none. */
+function wholeCount(count: number): number {
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
 }
 
 /** Add one round trip to the running account. Observation only. */

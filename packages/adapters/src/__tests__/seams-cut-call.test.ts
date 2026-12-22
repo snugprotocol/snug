@@ -251,6 +251,27 @@ describe('runAgentTurn — the cut call is never dispatched, the loop ends, the 
     expect(result).toEqual({ ok: true, text: 't', stopReason: 'max_tokens', truncated: { kind: 'output', completeCalls: 0 } });
   });
 
+  it.each([
+    ['negative', -1, 0],
+    ['past the list', 99, 2],
+    ['fractional', 1.5, 1],
+    ['not a number', Number.NaN, 0],
+  ])('a `completeCalls` that is %s never runs more than it can mean, and the result says what ran', async (_label, completeCalls, expected) => {
+    const odd: AgentAdapter = {
+      complete: async () => ({
+        ok: true,
+        text: '',
+        toolCalls: [{ id: 'x1', name: 'edit', input: { n: 1 } }, { id: 'x2', name: 'edit', input: { n: 2 } }],
+        stopReason: 'max_tokens',
+        truncated: { kind: 'output', completeCalls },
+      }),
+    };
+    const ran: unknown[] = [];
+    const result = await runAgentTurn({ adapter: odd, ...hi, tools: [editTool(ran)] });
+    expect(ran).toHaveLength(expected);
+    expect(result).toEqual({ ok: true, text: '', stopReason: 'max_tokens', truncated: { kind: 'output', completeCalls: expected } });
+  });
+
   it('a truncated reply reports usage like any other when it was asked for', async () => {
     const { fetchImpl } = fakeFetch(() => sseResponse(cutStream));
     const result = await runAgentTurn({ adapter: anthropicAdapter({ apiKey: 'k', fetch: fetchImpl }), ...hi, tools: [editTool([])], reportUsage: true });
