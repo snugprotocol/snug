@@ -10,13 +10,16 @@ export type {
   AdapterResult,
   AgentAdapter,
   FetchLike,
+  LimitHit,
+  LimitKind,
   ProviderContent,
   TokenUsage,
   ToolCall,
   ToolDef,
+  Truncation,
 } from './types.js';
 
-export { mockAdapter, type MockTurn } from './mock.js';
+export { mockAdapter, type MockAdapterOptions, type MockScriptEntry, type MockTurn } from './mock.js';
 
 export { ANTHROPIC_DEFAULT_MODEL, anthropicAdapter, type AnthropicAdapterOptions } from './anthropic.js';
 
@@ -49,8 +52,25 @@ export {
   type AgentTool,
   type AgentTurnEvent,
   type AgentTurnResult,
+  type AgentTurnUsage,
+  type AgentYieldState,
   type RunAgentTurnOptions,
+  type YieldingAgentTurnResult,
 } from './agent-turn.js';
+
+// The limits seam (TASK-20261221-proven-updates S9, AC12): what a model can take in and give
+// out — from the caller's list, else a sourced table, else the kind's stated default — and the
+// one rule every adapter's output cap goes through.
+export {
+  DEFAULT_OUTPUT_TOKENS,
+  MODEL_LIMITS_TABLE,
+  modelLimits,
+  outputCeiling,
+  type KnownModelLimits,
+  type ModelLimits,
+  type ModelLimitsKind,
+  type ModelLimitsRow,
+} from './model-limits.js';
 
 export { STREAM_DROPPED_CODE } from './errors.js';
 

@@ -8,6 +8,7 @@ import {
   ANTHROPIC_ERROR_CODES,
   anthropicErrorResult,
   anthropicKeyFailure,
+  anthropicLimit,
   cancelledResult,
   httpErrorResult,
   isAbortError,
@@ -15,16 +16,20 @@ import {
   redactThenCap,
   streamDroppedResult,
   thrownMessage,
+  withLimit,
 } from './errors.js';
+import { outputCeiling } from './model-limits.js';
 import { parseSse, tryParseJsonRecord } from './sse.js';
 import type {
   AdapterMessage,
   AdapterResult,
   AgentAdapter,
   FetchLike,
+  LimitKind,
   ProviderContent,
   TokenUsage,
   ToolCall,
+  Truncation,
 } from './types.js';
 
 export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5';
@@ -80,6 +85,53 @@ function supportsCaching(baseUrl: string): boolean {
 
 type WireMessage = { role: 'user' | 'assistant'; content: string | Record<string, unknown>[] };
 
+const EPHEMERAL = { type: 'ephemeral' } as const;
+
+/**
+ * Where a split of `system` may fall: `offset` floored and kept off the middle of a surrogate
+ * pair (half a character is not text). Anything that leaves one side empty answers 0 — "do not
+ * split" — because an empty text block is not a block the API takes.
+ */
+function splitPoint(text: string, offset: number): number {
+  if (!Number.isFinite(offset)) return 0;
+  let at = Math.floor(offset);
+  if (at <= 0 || at >= text.length) return 0;
+  const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(at);
+  if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) at -= 1;
+  return at;
+}
+
+/**
+ * `system` as cached blocks. One block with one breakpoint caches tools + system together
+ * (render order is tools -> system -> messages; ADR-0012). With a split point there are two:
+ * the stable prefix — read back by every turn that shares it — and the per-turn rest, read
+ * back by the later requests of the same tool loop.
+ */
+function cachedSystem(system: string, prefixChars: number | undefined): Record<string, unknown>[] {
+  const at = prefixChars === undefined ? 0 : splitPoint(system, prefixChars);
+  const parts = at === 0 ? [system] : [system.slice(0, at), system.slice(at)];
+  return parts.map((text) => ({ type: 'text', text, cache_control: EPHEMERAL }));
+}
+
+/**
+ * The third breakpoint of a split request: on the NEWEST tool result, so each request of a
+ * tool loop reads back the conversation the previous one wrote. It moves forward every
+ * iteration; a `cache_control` marker is not part of a message's content, so moving it edits
+ * nothing a replayed thinking block is bound to. The blocks are this request's own copies.
+ */
+function markNewestToolResult(messages: WireMessage[]): void {
+  for (let at = messages.length - 1; at >= 0; at -= 1) {
+    const content = messages[at]?.content;
+    if (!Array.isArray(content)) continue;
+    const last = content[content.length - 1];
+    if (last?.type === 'tool_result') {
+      last.cache_control = EPHEMERAL;
+      return;
+    }
+  }
+}
+
 /**
  * Map normalized messages to Anthropic shape: assistant tool calls become `tool_use`
  * content blocks; tool results become `tool_result` blocks on a user message, with
@@ -118,6 +170,26 @@ function toAnthropicMessages(messages: AdapterMessage[]): WireMessage[] {
 
 function parseToolInput(json: string): Record<string, unknown> {
   return tryParseJsonRecord(json === '' ? '{}' : json) ?? {};
+}
+
+/**
+ * What a limit that stopped the reply did to it (`stop_reason` `max_tokens`, or
+ * `model_context_window_exceeded` — "Treat the response as truncated", handling-stop-reasons
+ * page). Only the LAST block can have been cut. A trailing `tool_use` whose input is not one
+ * whole JSON object was: a complete object cannot be continued, so an input that parses is
+ * complete, and one that is empty or does not parse is not. Text alone cut by the output cap
+ * answers `undefined` — that reply is `max_tokens` and nothing more, as before.
+ */
+function truncationOf(kind: LimitKind, streamed: StreamedBlock[], toolCalls: ToolCall[]): Truncation | undefined {
+  const last = streamed[streamed.length - 1];
+  const cut = last?.kind === 'tool_use' && (last.json === '' || tryParseJsonRecord(last.json) === null) ? last : undefined;
+  if (kind === 'output' && cut === undefined && toolCalls.length === 0) return undefined;
+  return {
+    kind,
+    // A cut block that was closed is the last call listed; one that never closed is not listed.
+    completeCalls: cut?.done !== undefined ? toolCalls.length - 1 : toolCalls.length,
+    ...(cut !== undefined ? { cutCall: { id: cut.id, name: cut.name } } : {}),
+  };
 }
 
 /**
@@ -288,6 +360,15 @@ function errorBodyText(body: string): string {
   return typeof message === 'string' ? message : '';
 }
 
+/**
+ * The structured `error.type` of an error body — compared against fixed names by the limit
+ * classifier and never forwarded, so it needs no scrub.
+ */
+function errorBodyType(body: string): string | undefined {
+  const type = asRecord(tryParseJsonRecord(body)?.error)?.type;
+  return typeof type === 'string' ? type : undefined;
+}
+
 /** One content block as it streams — rebuilt whole by `content_block_stop`. */
 type StreamedBlock =
   | { kind: 'verbatim'; block: Record<string, unknown> }
@@ -324,20 +405,23 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
   const model = options.model ?? options.modelInfo?.id ?? ANTHROPIC_DEFAULT_MODEL;
   // Capabilities apply only to the model they describe; anything else sends today's request.
   const params = options.modelInfo?.id === model ? anthropicRequestParams(options.modelInfo, options.effort) : {};
-  // ONE rule for the ceiling: the model's reported `max_tokens` where known clamps the
-  // adapter's own; it never raises it.
-  const maxTokens = Math.min(options.maxTokens ?? DEFAULT_MAX_TOKENS, params.maxTokensCap ?? Number.POSITIVE_INFINITY);
+  // The adapter's own ceiling. The model's reported `max_tokens` (`params.maxTokensCap`, read
+  // through `modelLimits`) and the per-turn cap narrow it per request — ONE rule, `outputCeiling`.
+  const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
   const scrub = keyScrubber(options.apiKey);
 
   // Whether this endpoint COULD cache; whether a given turn SHOULD is per-request.
   const endpointSupportsCaching = supportsCaching(baseUrl);
 
   return {
-    async complete({ system, messages, tools, signal, onDelta, cache, maxOutputTokens }): Promise<AdapterResult> {
+    async complete({ system, messages, tools, signal, onDelta, cache, maxOutputTokens, reportUsage, cachePrefixChars }): Promise<AdapterResult> {
       const caching = cache === true && endpointSupportsCaching;
-      // The per-turn cap NARROWS the construction ceiling and can never widen it (D4).
-      const turnMaxTokens =
-        maxOutputTokens === undefined ? maxTokens : Math.min(maxOutputTokens, maxTokens);
+      // The split refines a cached request; it is never a second way to ask for caching.
+      const split = caching && cachePrefixChars !== undefined;
+      // The model's limit and the per-turn cap NARROW the ceiling and can never widen it (D4).
+      const turnMaxTokens = outputCeiling(maxTokens, params.maxTokensCap, maxOutputTokens);
+      const wireMessages = toAnthropicMessages(messages);
+      if (split) markNewestToolResult(wireMessages);
       let response: Response;
       try {
         response = await fetchImpl(`${baseUrl}/v1/messages`, {
@@ -355,11 +439,13 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
             max_tokens: turnMaxTokens,
             // Render order is tools -> system -> messages, so ONE breakpoint on the last
             // system block caches tools+system together — the whole stable prefix. The
-            // volatile tail (messages) deliberately carries none: a breakpoint there
-            // would write a fresh entry per request and never read one.
-            system: caching ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system,
+            // volatile tail (messages) carries none by default: a breakpoint there on a
+            // single-request turn would write a fresh entry and never read one. A caller
+            // running a tool loop asks for the split (`cachePrefixChars`): two system blocks
+            // and the newest tool result — three of the four breakpoints allowed.
+            system: caching ? cachedSystem(system, split ? cachePrefixChars : undefined) : system,
             stream: true,
-            messages: toAnthropicMessages(messages),
+            messages: wireMessages,
             ...(tools !== undefined && tools.length > 0
               ? {
                   tools: tools.map((tool) => ({
@@ -398,7 +484,11 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
           discard(response);
           return keyFailure;
         }
-        return httpErrorResult(response.status, scrub(errorBodyText(await safeText(response))));
+        // The limit is read from the status, the structured `error.type` and the SCRUBBED
+        // message — the same text the result carries, never the raw body (C1).
+        const body = await safeText(response);
+        const detail = scrub(errorBodyText(body));
+        return withLimit(httpErrorResult(response.status, detail), anthropicLimit(response.status, errorBodyType(body), detail));
       }
 
       let text = '';
@@ -407,7 +497,7 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
       const byIndex = new Map<number, StreamedBlock>();
       let completed = false;
       let dropped = false;
-      let truncated = false;
+      let limitStop: LimitKind | undefined;
       let refused = false;
       let wireModel: string | undefined;
       const usage: TokenUsage = {};
@@ -485,7 +575,9 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
             const usageRecord = asRecord(payload.usage);
             if (typeof usageRecord?.output_tokens === 'number') usage.outputTokens = usageRecord.output_tokens;
             const stopReason = asRecord(payload.delta)?.stop_reason;
-            if (stopReason === 'max_tokens') truncated = true;
+            if (stopReason === 'max_tokens') limitStop = 'output';
+            // The reply filled the context window before it reached `max_tokens` (4.5+).
+            if (stopReason === 'model_context_window_exceeded') limitStop = 'context';
             if (stopReason === 'refusal') refused = true;
           }
           // ping — nothing to collect
@@ -501,16 +593,23 @@ export function anthropicAdapter(options: AnthropicAdapterOptions): AgentAdapter
       // A stream that ends without message_stop lost the rest of the reply — but NOT what
       // it already wrote. A 30-minute build that drops at minute 28 keeps its work.
       if (dropped || !completed) return { ...streamDroppedResult(), ...(text !== '' ? { partialText: text } : {}) };
+      const truncation = limitStop === undefined ? undefined : truncationOf(limitStop, streamed, toolCalls);
+      // A truncated reply is never sent back, so the blocks only a replay needs are not handed on.
       const providerContent: ProviderContent | undefined =
-        toolCalls.length > 0 ? { provider: 'anthropic', blocks: blocksOf(streamed) } : undefined;
+        toolCalls.length > 0 && truncation === undefined ? { provider: 'anthropic', blocks: blocksOf(streamed) } : undefined;
+      // The total: `input_tokens` is only what followed the last cache breakpoint.
+      if (reportUsage === true && usage.inputTokens !== undefined) {
+        usage.promptTokens = usage.inputTokens + (usage.cacheCreationTokens ?? 0) + (usage.cacheReadTokens ?? 0);
+      }
       return {
         ok: true,
         text,
         toolCalls,
-        stopReason: toolCalls.length > 0 ? 'tool_use' : truncated ? 'max_tokens' : 'end',
+        stopReason: limitStop !== undefined ? 'max_tokens' : toolCalls.length > 0 ? 'tool_use' : 'end',
         ...(Object.keys(usage).length > 0 ? { usage } : {}),
         ...(wireModel !== undefined ? { model: wireModel } : {}),
         ...(providerContent !== undefined ? { providerContent } : {}),
+        ...(truncation !== undefined ? { truncated: truncation } : {}),
       };
     },
   };

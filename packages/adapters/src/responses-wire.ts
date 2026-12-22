@@ -3,7 +3,7 @@
 // the HTTP flow in `openai-responses.ts` stays readable and the mapping is testable through it.
 // Browser-safe: no Node APIs.
 
-import type { AdapterMessage, TokenUsage, ToolCall, ToolDef } from './types.js';
+import type { AdapterMessage, TokenUsage, ToolCall, ToolDef, Truncation } from './types.js';
 
 export interface ResponsesRequestInput {
   model: string;
@@ -194,12 +194,32 @@ export function toolCallsOf(state: ResponsesStreamState): ToolCall[] {
 }
 
 /**
+ * What the output limit did to a reply it cut — `response.incomplete` with
+ * `max_output_tokens`, or the client-side character ceiling, which is this route's only
+ * output cap. A call is whole once its `function_call_arguments.done` arrived (that event is
+ * authoritative); the first call without one was cut, and nothing from it on may run. Every
+ * call stays listed by `toolCallsOf`, as before — `completeCalls` separates them. A reply
+ * with no call answers `undefined`: text alone cut by the cap is `max_tokens` and nothing more.
+ */
+export function truncationOf(state: ResponsesStreamState): Truncation | undefined {
+  const calls = [...state.calls.entries()].sort(([a], [b]) => a - b).map(([, entry]) => entry);
+  if (calls.length === 0) return undefined;
+  const cutAt = calls.findIndex((entry) => entry.done === undefined);
+  const cut = cutAt === -1 ? undefined : calls[cutAt];
+  return {
+    kind: 'output',
+    completeCalls: cut === undefined ? calls.length : cutAt,
+    ...(cut !== undefined ? { cutCall: { id: cut.id, name: cut.name } } : {}),
+  };
+}
+
+/**
  * Usage as the wire reports it — each field only when the provider said it. The route reports
  * `input_tokens_details.cached_tokens` and `cache_write_tokens`; a reported 0 is a fact ("cached
  * 0%"), an absent field means "said nothing" — the UI tells those apart (AC13), so nothing is
  * coerced.
  */
-export function usageOf(response: Record<string, unknown>): TokenUsage | undefined {
+export function usageOf(response: Record<string, unknown>, reportTotal = false): TokenUsage | undefined {
   const wire = asRecord(response.usage);
   if (wire === null) return undefined;
   const usage: TokenUsage = {};
@@ -208,6 +228,8 @@ export function usageOf(response: Record<string, unknown>): TokenUsage | undefin
   const details = asRecord(wire.input_tokens_details);
   if (typeof details?.cached_tokens === 'number') usage.cacheReadTokens = details.cached_tokens;
   if (typeof details?.cache_write_tokens === 'number') usage.cacheCreationTokens = details.cache_write_tokens;
+  // The total, when asked: `input_tokens` is the whole prompt — `cached_tokens` is a detail OF it.
+  if (reportTotal && usage.inputTokens !== undefined) usage.promptTokens = usage.inputTokens;
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
@@ -223,6 +245,12 @@ export function errorDetailOf(bodyText: string): string {
   const error = asRecord(body.error);
   if (typeof error?.message === 'string') return error.message;
   return bodyText;
+}
+
+/** The structured `error.code` of a pre-stream error body, when the body is JSON and states one. */
+export function errorCodeOf(bodyText: string): string | undefined {
+  const code = asRecord(parseRecord(bodyText)?.error)?.code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 function indexOf(data: Record<string, unknown>): number {
