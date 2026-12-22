@@ -5,6 +5,12 @@
 // and a context rebuilt from the draft; a turn the classifier called a change request that ends
 // with no version gets exactly ONE follow-up call, and a turn nobody classified gets none; a turn
 // the provider failed says what its draft became; a schema that moved without its code is named.
+//
+// After the slice's first verification (Decisions, "Slice 6 after its first verification"): an
+// ATTEMPT is what the turn tried, not what landed — a file call that failed counts (ruling 1);
+// every direct-mode return states the outcome, the confirm guard's too (ruling 2); a schema change
+// with no file call at all is not a failure (ruling 3); the checking label ends with the check
+// (ruling 4).
 
 import type { AdapterRequest, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
@@ -12,21 +18,27 @@ import { ARTIFACT_EDIT_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/k
 import { ERROR_CODES } from '@snugprotocol/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { REPAIRABLE_HOLD_KINDS, createAppTargetSink, type UpdateVerdict, type VerifyUpdate } from '../agent/artifactSink.js';
+import { REPAIRABLE_HOLD_KINDS, createAppTargetSink, type ArtifactSink, type UpdateVerdict, type VerifyUpdate } from '../agent/artifactSink.js';
 import { buildAppTurnContext } from '../agent/appContext.js';
 import { ACT_ALLOWANCE, CHECKING_UPDATE_ACTIVITY, createDirectBuilder, type ArtifactEvent, type BuildResult, type BuilderTurn } from '../agent/builder.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
-import { UNCHANGED_REASONS } from '../agent/turnOutcome.js';
+import { UNCHANGED_REASONS, noticeForOutcome } from '../agent/turnOutcome.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
-const h = vi.hoisted(() => ({ script: [] as unknown[], requests: [] as unknown[] }));
+const h = vi.hoisted(() => ({ script: [] as unknown[], requests: [] as unknown[], marks: [] as string[] }));
 
 vi.mock('../agent/adapter.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../agent/adapter.js')>();
   const { mockAdapter } = await import('@snugprotocol/adapters');
   return {
     ...actual,
-    createTurnAdapter: () => mockAdapter(h.script as MockScriptEntry[], { onRequest: (request) => h.requests.push(request) }),
+    createTurnAdapter: () =>
+      mockAdapter(h.script as MockScriptEntry[], {
+        onRequest: (request) => {
+          h.requests.push(request);
+          h.marks.push('<call>');
+        },
+      }),
   };
 });
 
@@ -69,7 +81,13 @@ interface RunOptions {
   changeRequested?: boolean;
   controller?: AbortController;
   duringVerify?: (db: UserDb, appId: string) => void | Promise<void>;
+  wrapSink?: (sink: ArtifactSink) => ArtifactSink;
+  /** The F15 confirm guard: endpoint settings from an imported file are not yet confirmed. */
+  needsConfirm?: boolean;
 }
+
+/** What the surface is told when a label's step has ended. */
+const ended = (label: string): string => `ended: ${label}`;
 
 async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise<Run> {
   const db = await installTestUserDb();
@@ -77,7 +95,9 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
   const app = existing ? db.installApp({ displayName: 'Counter', html: V1 }) : undefined;
   const verdicts = options.verdicts ?? [BOOTS];
   let commits = 0;
+  // One ordered record of the run: activity labels, their ends, each model call and each check.
   const activities: string[] = [];
+  h.marks = activities;
   const verify = vi.fn<VerifyUpdate>(async () => {
     activities.push('<verify>');
     await options.duringVerify?.(db, app?.appId ?? '');
@@ -85,11 +105,19 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
     commits += 1;
     return verdict;
   });
-  const sink = createAppTargetSink({ ...(app !== undefined ? { pinnedAppId: app.appId } : {}), getDb: () => Promise.resolve(db), verify });
+  const inner = createAppTargetSink({ ...(app !== undefined ? { pinnedAppId: app.appId } : {}), getDb: () => Promise.resolve(db), verify });
+  const sink = options.wrapSink?.(inner) ?? inner;
   const appId = await sink.ensureTargetId();
   h.script = script;
   h.requests = [];
-  const builder = createDirectBuilder({ mode: 'byok', provider: 'anthropic', sink, getKey: () => Promise.resolve('sk-test'), needsConfirm: () => false, model: 'test-model' });
+  const builder = createDirectBuilder({
+    mode: 'byok',
+    provider: 'anthropic',
+    sink,
+    getKey: () => Promise.resolve('sk-test'),
+    needsConfirm: () => options.needsConfirm === true,
+    model: 'test-model',
+  });
   const context = await buildAppTurnContext(db, app?.appId, 'thr-outcome');
   const turn: BuilderTurn = {
     message: 'rename the button',
@@ -101,7 +129,7 @@ async function run(script: MockScriptEntry[], options: RunOptions = {}): Promise
   const artifacts: ArtifactEvent[] = [];
   const result = await builder.send(
     turn,
-    { onArtifact: (a) => artifacts.push(a), onActivity: (label) => activities.push(label) },
+    { onArtifact: (a) => artifacts.push(a), onActivity: (label) => activities.push(label), onActivityEnd: (label) => activities.push(ended(label)) },
     (options.controller ?? new AbortController()).signal,
   );
   return { db, appId, result, artifacts, activities, verify, requests: h.requests as AdapterRequest[] };
@@ -116,6 +144,7 @@ const lastUserText = (request: AdapterRequest): string => {
 beforeEach(() => {
   h.script = [];
   h.requests = [];
+  h.marks = [];
 });
 
 describe('the allowance of one user act, as this slice sets it', () => {
@@ -166,8 +195,24 @@ describe('every turn has a stated outcome and a stop reason', () => {
       { text: 'never read' },
     ];
     const { result, db, appId } = await run(script, { controller });
-    expect(result).toMatchObject({ ok: false, code: ERROR_CODES.CANCELLED, stopReason: 'aborted', outcome: { status: 'unchanged', reason: 'stopped', attempted: false } });
+    // Fix 1 (ruling 1): `attempted` is what the turn TRIED, on every outcome — this turn had made a
+    // file call when it was stopped (it read `attempted: false` before the ruling). A stopped turn
+    // still shows no notice: stopping is the user's own act.
+    expect(result).toMatchObject({ ok: false, code: ERROR_CODES.CANCELLED, stopReason: 'aborted', outcome: { status: 'unchanged', reason: 'stopped', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
     expect(versions(db, appId)).toEqual([1]);
+  });
+
+  it('a turn stopped before it tried anything is `stopped` and not an attempt', async () => {
+    const controller = new AbortController();
+    const script: MockScriptEntry[] = [
+      () => {
+        controller.abort();
+        return { text: 'It counts' };
+      },
+    ];
+    const { result } = await run(script, { controller });
+    expect(result).toMatchObject({ ok: false, code: ERROR_CODES.CANCELLED, stopReason: 'aborted', outcome: { status: 'unchanged', reason: 'stopped', attempted: false } });
   });
 
   it('a reply the output limit cut inside a file call is `cut-off`, by that name, and is never a change', async () => {
@@ -184,6 +229,93 @@ describe('every turn has a stated outcome and a stop reason', () => {
     ]);
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'changed', version: 2, edits: 1, stoppedEarly: 'cut-off' } });
     expect(db.getAppHtml(appId)).toContain('add one');
+  });
+});
+
+describe('an attempt is what the turn TRIED, not what landed (ruling 1 after the first verification)', () => {
+  const failingEdit = editCall('<p id="nope">0</p>', '<p id="nope">zero</p>');
+  const emptyWrite: MockTurn = { text: '', toolCalls: [{ name: ARTIFACT_WRITE_TOOL_NAME, input: { content: '' } }] };
+
+  it('an edit that FAILED — its text is not in the file — is an attempt: a reply that claims the change is answered `unchanged`', async () => {
+    const { result, db, appId, requests, verify } = await run([failingEdit, { text: 'I changed the total to say zero.' }]);
+    expect(result).toMatchObject({
+      ok: true,
+      text: 'I changed the total to say zero.',
+      stopReason: 'end',
+      outcome: { status: 'unchanged', reason: 'no-change', attempted: true, retryable: true },
+    });
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('your app was not changed — no change was produced');
+    expect(noticeForOutcome(result.outcome)).toEqual({ kind: 'not-changed', reason: 'no-change', message: 'your app was not changed — no change was produced', retryable: true });
+    // The model was told its edit failed; the host adds no call of its own to an unclassified turn.
+    expect(JSON.stringify(requests[1]!.messages)).toContain('did not match');
+    expect(requests).toHaveLength(2);
+    expect(verify).not.toHaveBeenCalled();
+    expect(versions(db, appId)).toEqual([1]);
+    expect(db.getAppHtml(appId)).toBe(V1);
+  });
+
+  it('a write that FAILED counts the same — an empty file body on an app that exists', async () => {
+    const { result, db, appId } = await run([emptyWrite, { text: 'Rewritten.' }]);
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: true, retryable: true } });
+    expect(versions(db, appId)).toEqual([1]);
+  });
+
+  it('…and on a first build the file refused: "no app was saved", by that name', async () => {
+    const { result, db } = await run([{ text: '', toolCalls: [{ name: ARTIFACT_WRITE_TOOL_NAME, input: { content: V1 } }] }, { text: 'Built.' }], {
+      existing: false,
+      wrapSink: (sink) => ({ ...sink, write: () => Promise.reject(new Error('disk quota exceeded')) }),
+    });
+    expect(db.listApps()).toEqual([]);
+    expect(result).toMatchObject({ ok: true, text: 'Built.', outcome: { status: 'unchanged', reason: 'no-change', attempted: true, retryable: true } });
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('no app was saved — no change was produced');
+  });
+
+  it('several file calls, all failed, are one attempt — and a later one that lands is a change like any other', async () => {
+    const allFailed = await run([failingEdit, emptyWrite, { text: 'Done.' }]);
+    expect(allFailed.result).toMatchObject({ outcome: { status: 'unchanged', reason: 'no-change', attempted: true } });
+    const thenLanded = await run([failingEdit, editCall('increment', 'add one'), { text: 'Done.' }]);
+    expect(thenLanded.result).toMatchObject({ outcome: { status: 'changed', version: 2, edits: 1 } });
+    expect(noticeForOutcome(thenLanded.result.outcome)).toBeUndefined();
+  });
+
+  it('a provider failure after a failed file call is `failed` AND an attempt: the notice stands beside the error line', async () => {
+    const { result } = await run([failingEdit, { text: '', error: { code: 'PROVIDER_ERROR', message: 'upstream 529 SECRET-BODY', retryable: true } }]);
+    expect(result).toMatchObject({ ok: false, code: 'PROVIDER_ERROR', stopReason: 'error', outcome: { status: 'unchanged', reason: 'failed', attempted: true } });
+    // Host words only: nothing of the provider's message is in the outcome's sentence.
+    if (result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('your app was not changed — the turn did not finish');
+    expect(result.outcome.message).not.toContain('SECRET-BODY');
+  });
+
+  it('a classified change request the provider failed before any file call stays as it was: the error line is its statement, not a notice', async () => {
+    const { result } = await run([{ text: '', error: { code: 'PROVIDER_ERROR', message: 'upstream 529', retryable: true } }], { changeRequested: true });
+    expect(result).toMatchObject({ ok: false, outcome: { status: 'unchanged', reason: 'failed', attempted: false } });
+  });
+
+  it('a classified change request whose only file call failed gets its ONE follow-up, and then the notice', async () => {
+    const { result, requests } = await run([failingEdit, { text: 'I changed it.' }, { text: 'I could not find that text.' }, { text: 'never' }], { changeRequested: true });
+    expect(requests).toHaveLength(3);
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', attempted: true } });
+  });
+});
+
+describe('every direct-mode return states the outcome and the stop reason (ruling 2)', () => {
+  it('the confirm guard refuses before anything runs: `not-run`, `unchanged: refused`, not an attempt, and no model call', async () => {
+    const { result, requests, verify, db, appId } = await run([{ text: 'never' }], { needsConfirm: true });
+    expect(result).toMatchObject({
+      ok: false,
+      code: ERROR_CODES.CONSENT_REQUIRED,
+      retryable: false,
+      stopReason: 'not-run',
+      outcome: { status: 'unchanged', reason: 'refused', attempted: false, retryable: false },
+    });
+    expect(Object.keys(result).sort()).toEqual(['code', 'message', 'ok', 'outcome', 'retryable', 'stopReason']);
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+    expect(requests).toHaveLength(0);
+    expect(verify).not.toHaveBeenCalled();
+    expect(versions(db, appId)).toEqual([1]);
   });
 });
 
@@ -305,6 +437,28 @@ describe('a held draft earns repair rounds — fresh conversations, at most two'
     const marks = activities.filter((label) => label === CHECKING_UPDATE_ACTIVITY || label === '<verify>');
     expect(marks).toEqual([CHECKING_UPDATE_ACTIVITY, '<verify>', CHECKING_UPDATE_ACTIVITY, '<verify>']);
   });
+
+  it('…and the label ENDS with the check (ruling 4): it is taken down as each commit settles — before the repair round’s call, and before the turn returns', async () => {
+    const { activities } = await run([editCall('increment', 'add one'), { text: 'done' }, editCall('add one', 'add two'), { text: 'fixed' }], { verdicts: [FAILS, BOOTS] });
+    const kept = new Set([CHECKING_UPDATE_ACTIVITY, '<verify>', ended(CHECKING_UPDATE_ACTIVITY), '<call>']);
+    expect(activities.filter((mark) => kept.has(mark))).toEqual([
+      '<call>',
+      '<call>',
+      CHECKING_UPDATE_ACTIVITY,
+      '<verify>',
+      ended(CHECKING_UPDATE_ACTIVITY),
+      '<call>',
+      '<call>',
+      CHECKING_UPDATE_ACTIVITY,
+      '<verify>',
+      ended(CHECKING_UPDATE_ACTIVITY),
+    ]);
+  });
+
+  it('a turn with nothing to check raises no label and ends none', async () => {
+    const { activities } = await run([{ text: 'It counts clicks.' }]);
+    expect(activities.filter((mark) => mark === CHECKING_UPDATE_ACTIVITY || mark === ended(CHECKING_UPDATE_ACTIVITY))).toEqual([]);
+  });
 });
 
 describe('the follow-up: a classified change request that ends with no version is asked ONCE more', () => {
@@ -374,6 +528,39 @@ describe('a schema that moved without its code is named (addendum review, S6)', 
   it('a schema change alone, with no code written, is an attempt too', async () => {
     const { result } = await run([schemaCall, { text: 'I added the table.' }]);
     expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'no-change', attempted: true, schemaChanged: true } });
+  });
+
+  it('…but it is NOT a failure (ruling 3): no file call at all — the sentence says what happened, without the not-changed frame, and offers no retry', async () => {
+    const { result, db, appId } = await run([schemaCall, { text: 'I added the table.' }]);
+    expect(db.getAppSchema(appId)?.objects.map((o) => o.name)).toContain('fees');
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', reason: 'no-change', schemaChanged: true, schemaOnly: true, retryable: false } });
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('your app’s database was changed — its code was not touched');
+    expect(result.outcome.message).not.toMatch(/not changed|no change was produced/);
+    expect(noticeForOutcome(result.outcome)).toEqual({ kind: 'schema-only', message: 'your app’s database was changed — its code was not touched', retryable: false });
+  });
+
+  it('a schema change beside a file call that did NOT land stays the not-changed notice, naming the schema that moved without its code', async () => {
+    const { result } = await run([schemaCall, editCall('<p id="nope">0</p>', '<p id="nope">zero</p>'), { text: 'done' }]);
+    expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'no-change', attempted: true, schemaChanged: true, retryable: true } });
+    expect(result.outcome).not.toHaveProperty('schemaOnly');
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('your app was not changed — no change was produced — the database changed, the code did not');
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed', reason: 'no-change', schemaChanged: true, retryable: true });
+  });
+
+  it('a schema applied in a turn the provider then failed is not called schema-only: the turn did not finish', async () => {
+    const { result } = await run([schemaCall, { text: '', error: { code: 'PROVIDER_ERROR', message: 'upstream 529', retryable: true } }]);
+    expect(result).toMatchObject({ ok: false, outcome: { status: 'unchanged', reason: 'failed', attempted: true, schemaChanged: true } });
+    expect(result.outcome).not.toHaveProperty('schemaOnly');
+  });
+
+  it('a schema designed for an app that was then never written is still "no app was saved" — there is no code to leave untouched', async () => {
+    const { result } = await run([schemaCall, { text: 'I designed the tables.' }], { existing: false });
+    expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'no-change', attempted: true, schemaChanged: true, retryable: true } });
+    expect(result.outcome).not.toHaveProperty('schemaOnly');
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('no app was saved — no change was produced — the database changed, the code did not');
   });
 
   it('a change that landed does not say it', async () => {

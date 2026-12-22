@@ -900,6 +900,108 @@ describe('PR-5 D-PR5-20 — the chat’s *fetch new data first*', () => {
       expect(fetchGate.calls).toEqual([]);
     });
   }
+
+  // TASK-20261221-proven-updates, slice 6 fix 1 (ruling 5): the not-changed notice's retry asks
+  // again WHAT WAS SENT — the words and the options the send carried. The options live with the
+  // page, not with the row: after a reload a retry re-sends the row's text and nothing else.
+  describe('the retry of a turn re-sends what was sent (proven-updates ruling 5)', () => {
+    const lastAgentId = (chat: () => BuilderChat): number => {
+      const agents = chat().messages.filter((message) => message.role === 'agent');
+      return agents[agents.length - 1]!.id;
+    };
+    const userTexts = (chat: () => BuilderChat): string[] => chat().messages.filter((message) => message.role === 'user').map((message) => message.displayText);
+
+    it('a turn sent with *fetch new data first* is retried with it: the fetch runs again, and the option is consumed again', async () => {
+      await spyDoor();
+      modeStore.set('local');
+      intent = 'data_read';
+      const onConsumed = vi.fn();
+      const { chat } = await sendFetching('compare this with my ledger', onConsumed);
+      expect(fetchGate.calls).toHaveLength(1);
+      expect(onConsumed).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        chat().retryUpdate(lastAgentId(chat));
+      });
+      await settleUntilIdle(chat);
+
+      expect(userTexts(chat)).toEqual(['compare this with my ledger', 'compare this with my ledger']);
+      expect(sends).toHaveLength(2);
+      expect(fetchGate.calls, 'the retry carried the option').toHaveLength(2);
+      expect(onConsumed).toHaveBeenCalledTimes(2);
+    });
+
+    it('a turn sent without options is retried without any', async () => {
+      await spyDoor();
+      modeStore.set('local');
+      intent = 'data_read';
+      const { chat } = renderChat();
+      await act(async () => {
+        chat().send('compare this with my ledger');
+      });
+      await settleUntilIdle(chat);
+      await act(async () => {
+        chat().retryUpdate(lastAgentId(chat));
+      });
+      await settleUntilIdle(chat);
+      expect(userTexts(chat)).toEqual(['compare this with my ledger', 'compare this with my ledger']);
+      expect(sends).toHaveLength(2);
+      expect(fetchGate.calls).toEqual([]);
+    });
+
+    it('each turn keeps its OWN options: retrying an earlier turn does not borrow a later one’s', async () => {
+      await spyDoor();
+      modeStore.set('local');
+      intent = 'data_read';
+      const { chat } = renderChat();
+      await act(async () => {
+        chat().send('how much did I spend?');
+      });
+      await settleUntilIdle(chat);
+      const first = lastAgentId(chat);
+      await act(async () => {
+        (chat().send as unknown as SendWithFetch)('compare this with my ledger', undefined, { fetchFirst: true });
+      });
+      await settleUntilIdle(chat);
+      expect(fetchGate.calls).toHaveLength(1);
+
+      await act(async () => {
+        chat().retryUpdate(first);
+      });
+      await settleUntilIdle(chat);
+      expect(userTexts(chat)).toEqual(['how much did I spend?', 'compare this with my ledger', 'how much did I spend?']);
+      expect(fetchGate.calls, 'the first turn was sent without the option').toHaveLength(1);
+    });
+
+    it('after a reload the options are gone with the page — the row keeps the text — so the retry re-sends the text alone', async () => {
+      const { resetThreadSessions } = await import('../agent/threadSessions.js');
+      await spyDoor();
+      modeStore.set('local');
+      intent = 'data_read';
+      const onConsumed = vi.fn();
+      await sendFetching('compare this with my ledger', onConsumed);
+      expect(fetchGate.calls).toHaveLength(1);
+
+      act(() => root?.unmount());
+      root = undefined;
+      container?.remove();
+      container = undefined;
+      resetThreadSessions();
+      const { chat } = renderChat();
+      const deadline = Date.now() + 5_000;
+      while (chat().messages.length === 0 && Date.now() < deadline) await settle();
+      expect(userTexts(chat)).toEqual(['compare this with my ledger']);
+
+      await act(async () => {
+        chat().retryUpdate(lastAgentId(chat));
+      });
+      await settleUntilIdle(chat);
+      expect(userTexts(chat)).toEqual(['compare this with my ledger', 'compare this with my ledger']);
+      expect(sends).toHaveLength(2);
+      expect(fetchGate.calls, 'no option survived the reload').toHaveLength(1);
+      expect(onConsumed).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 // =================================================================================================

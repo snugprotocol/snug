@@ -87,6 +87,26 @@ describe('webllmAdapter — contract (AC4)', () => {
     expect(deltas).toEqual(['hel', 'lo']);
   });
 
+  // TASK-20261221-proven-updates, slice 6 fix 1 (ruling 6): "only a natural stop installs" is
+  // true for this brain only if its cut is REPORTED as a cut.
+  it('a reply the engine ended at its output limit (finish_reason "length") reports stopReason max_tokens — a cut is a cut', async () => {
+    const cut: WebllmChunk = { model: 'fake-model', choices: [{ delta: {}, finish_reason: 'length' }] };
+    const fake = fakeEngine([delta('<!doctype html><html><body>half a pa'), cut, usageChunk(900, 4096)]);
+    setWebllmEngineLoaderForTests(() => Promise.resolve(fake.engine));
+    const result = await webllmAdapter().complete({ system: 'sys', messages: [{ role: 'user', content: 'build it' }] });
+    expect(result).toMatchObject({ ok: true, text: '<!doctype html><html><body>half a pa', stopReason: 'max_tokens', toolCalls: [] });
+  });
+
+  it('every other finish reason is a natural end — "stop", and one this adapter does not know', async () => {
+    for (const reason of ['stop', 'abort', 'something-new']) {
+      resetWebllmEngineForTests();
+      const fake = fakeEngine([delta('ok'), { model: 'fake-model', choices: [{ delta: {}, finish_reason: reason }] }]);
+      setWebllmEngineLoaderForTests(() => Promise.resolve(fake.engine));
+      const result = await webllmAdapter().complete({ system: 'sys', messages: [{ role: 'user', content: 'hi' }] });
+      expect(result, reason).toMatchObject({ ok: true, text: 'ok', stopReason: 'end' });
+    }
+  });
+
   it('sends the system prompt as the leading system message and maps history in order', async () => {
     const fake = fakeEngine([delta('x'), finish()]);
     setWebllmEngineLoaderForTests(() => Promise.resolve(fake.engine));
@@ -316,6 +336,15 @@ describe('webllmAdapter — abort (AC8)', () => {
     });
     expect(result).toMatchObject({ ok: false, code: 'CANCELLED', retryable: false, partialText: 'before-abort ' });
     expect(interrupts).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('webllmAdapter through runAgentTurn — a cut reply reaches the caller as one (ruling 6)', () => {
+  it('finish_reason "length" is the turn’s stopReason max_tokens', async () => {
+    const fake = fakeEngine([delta('half'), { model: 'fake-model', choices: [{ delta: {}, finish_reason: 'length' }] }]);
+    setWebllmEngineLoaderForTests(() => Promise.resolve(fake.engine));
+    const result = await runAgentTurn({ adapter: webllmAdapter(), system: 's', messages: [{ role: 'user', content: 'u' }], tools: [] });
+    expect(result).toEqual({ ok: true, text: 'half', stopReason: 'max_tokens' });
   });
 });
 

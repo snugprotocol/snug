@@ -4,8 +4,14 @@
 // held candidate saves nothing and is reported on the turn. A direct turn's hold, returned by
 // the builder, is reported the same way. What the user sees for a held turn after this slice is
 // pinned here: the reply text, no artifact card, and the reason on the message's error line.
+//
+// Fix 1 after the slice's first verification — its two probes, kept: an attempt that failed BEFORE
+// it reached the draft is still an attempt. A direct turn whose only file call failed, and a
+// subscription turn whose hub artifact could not be fetched, each carry the not-changed notice —
+// live, on the stored row (so after a reload), and in the history the next call is built from —
+// under a reply that claims the change was made.
 
-import type { MockTurn } from '@snugprotocol/adapters';
+import type { AdapterRequest, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 import { ARTIFACT_EDIT_TOOL_NAME } from '@snugprotocol/knowledge';
 import { act } from 'react';
@@ -13,7 +19,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildAppTurnContext } from '../agent/appContext.js';
 import type { UpdateVerdict, VerifyUpdateInput } from '../agent/artifactSink.js';
+import { resetThreadSessions } from '../agent/threadSessions.js';
+import { metaToUpdateNotice } from '../agent/turnOutcome.js';
 import { useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
 import { byokKeyPresenceStore, endpointsNeedConfirmStore, modeStore, providerStore, setByokKey } from '../state/mode.js';
 import { installTestUserDb } from './userdbTestHelper.js';
@@ -28,6 +37,8 @@ const h = vi.hoisted(() => ({
   verdict: { verdict: 'boots', warnings: [] } as unknown,
   verifyCalls: [] as unknown[],
   script: [] as unknown[],
+  /** Every request a direct turn's brain was sent, in order. */
+  requests: [] as unknown[],
 }));
 
 // The hook hands the sink the page's start-up check; these rows decide what it answers.
@@ -51,7 +62,7 @@ vi.mock('../agent/adapter.js', async (importOriginal) => {
     ...actual,
     createTurnAdapter: (_config: unknown, purpose: unknown) =>
       purpose === 'chat'
-        ? mockAdapter(h.script as MockTurn[])
+        ? mockAdapter(h.script as MockTurn[], { onRequest: (request) => h.requests.push(request) })
         : { complete: async () => ({ ok: false as const, code: 'TEST_NO_CLASSIFIER', message: 'no classifier in this test', retryable: false }) },
   };
 });
@@ -117,22 +128,41 @@ function sse(blocks: string[]): Response {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
-/** The hub: `/invoke` streams two artifact events and a reply; `/artifacts/:id` serves each one's html. */
-function stubHub(): void {
+/**
+ * The hub: `/invoke` streams an artifact event per id in `sent`, then a reply; `/artifacts/:id`
+ * serves the html of each id in `served` and answers 404 for any other — an artifact the hub's
+ * cache no longer holds. The default is two artifacts, both served.
+ */
+function stubHub(
+  sent: readonly string[] = ['art-a', 'art-b'],
+  served: Readonly<Record<string, string>> = { 'art-a': HUB_A, 'art-b': HUB_B },
+  reply = 'I updated the total.',
+): void {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = String(input);
     if (url === '/invoke') {
       return sse([
-        'event: artifact\ndata: {"artifactId":"art-a","displayName":"Ledger"}\n\n',
-        'event: artifact\ndata: {"artifactId":"art-b","displayName":"Ledger"}\n\n',
-        'event: done\ndata: {"text":"I updated the total."}\n\n',
+        ...sent.map((id) => `event: artifact\ndata: {"artifactId":"${id}","displayName":"Ledger"}\n\n`),
+        `event: done\ndata: ${JSON.stringify({ text: reply })}\n\n`,
       ]);
     }
-    if (url === '/artifacts/art-a') return new Response(HUB_A, { status: 200 });
-    if (url === '/artifacts/art-b') return new Response(HUB_B, { status: 200 });
-    return new Response('not found', { status: 404 });
+    const id = url.startsWith('/artifacts/') ? url.slice('/artifacts/'.length) : '';
+    const html = served[id];
+    return html !== undefined ? new Response(html, { status: 200 }) : new Response('not found', { status: 404 });
   });
 }
+
+/** A reload: the page's sessions are gone and the thread is read back from the file. */
+async function reload(threadId: string, pinnedAppId?: string): Promise<() => BuilderChat> {
+  act(() => root?.unmount());
+  container?.remove();
+  resetThreadSessions();
+  const chat = renderChat(threadId, pinnedAppId);
+  await settleUntil(() => chat().messages.length > 0, 'the thread was read back from the file');
+  return chat;
+}
+
+const assistantRows = (threadId: string): ReturnType<UserDb['listChatMessages']> => db.listChatMessages(threadId).filter((m) => m.role === 'assistant');
 
 const lastAgent = (chat: () => BuilderChat): BuilderChat['messages'][number] => {
   const agents = chat().messages.filter((m) => m.role === 'agent');
@@ -145,6 +175,7 @@ beforeEach(async () => {
   h.verdict = { verdict: 'boots', warnings: [] };
   h.verifyCalls = [];
   h.script = [];
+  h.requests = [];
   providerStore.set('mock');
   byokKeyPresenceStore.set({ anthropic: false, openai: false });
   endpointsNeedConfirmStore.set(false);
@@ -216,6 +247,105 @@ describe('subscription mode: the hub’s artifacts for an app that exists go int
   });
 });
 
+describe('subscription mode: an artifact the hub SENT is an attempt, whether or not it could be fetched (must-fix 2)', () => {
+  beforeEach(() => {
+    modeStore.set('subscription');
+  });
+
+  const NOT_SAVED = 'your app was not changed — the new version was built on the hub but could not be saved into your snug file';
+
+  it('the verifier’s probe: one artifact, not fetchable, under a reply that claims the change — the notice is shown AND stored, and survives a reload', async () => {
+    stubHub(['art-gone'], {});
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-lost', app.appId);
+
+    await turn(chat, 'thr-hub-lost', 'show the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
+    expect(db.getAppHtml(app.appId)).toBe(V1);
+    expect(h.verifyCalls).toHaveLength(0);
+    const message = lastAgent(chat);
+    expect(message.displayText).toBe('I updated the total.');
+    expect(message.artifact).toBeUndefined();
+    const notice = { kind: 'not-changed', reason: 'failed', message: NOT_SAVED, retryable: true };
+    expect(message.notice).toEqual(notice);
+    // The live error line still names the failed fetch; it is the notice that is kept.
+    expect(message.error).toMatchObject({ code: 'ARTIFACT_FETCH_FAILED' });
+
+    // What is stored says what happened…
+    const stored = assistantRows('thr-hub-lost');
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.content).toBe('I updated the total.');
+    expect(metaToUpdateNotice(stored[0]!.meta)).toEqual(notice);
+    // …so the history the next call is built from says it too, in the host's own words…
+    const { history } = await buildAppTurnContext(db, app.appId, 'thr-hub-lost');
+    expect(history[history.length - 1]!.content).toBe(
+      'I updated the total.\n\n[Host note: the app was NOT changed by this reply — the turn failed before a new version was saved.]',
+    );
+    // …and so does the chat after a reload.
+    const reloaded = await reload('thr-hub-lost', app.appId);
+    expect(lastAgent(reloaded).displayText).toBe('I updated the total.');
+    expect(lastAgent(reloaded).notice).toEqual(notice);
+  });
+
+  it('a FIRST build whose artifact could not be fetched: "no app was saved", shown and stored', async () => {
+    stubHub(['art-gone'], {}, 'I built your ledger.');
+    const chat = renderChat('thr-hub-first');
+
+    await turn(chat, 'thr-hub-first', 'build me a ledger');
+
+    expect(db.listApps()).toEqual([]);
+    const notice = { kind: 'not-changed', reason: 'failed', message: 'no app was saved — the app was built on the hub but could not be saved into your snug file', retryable: true };
+    expect(lastAgent(chat).displayText).toBe('I built your ledger.');
+    expect(lastAgent(chat).notice).toEqual(notice);
+    const stored = assistantRows('thr-hub-first');
+    expect(stored).toHaveLength(1);
+    expect(metaToUpdateNotice(stored[0]!.meta)).toEqual(notice);
+    const reloaded = await reload('thr-hub-first');
+    expect(lastAgent(reloaded).notice).toEqual(notice);
+  });
+
+  it('two artifacts, the LAST one lost: the version saved is the earlier write, and the turn says it stopped early', async () => {
+    stubHub(['art-a', 'art-gone'], { 'art-a': HUB_A });
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-last-lost', app.appId);
+
+    await turn(chat, 'thr-hub-last-lost', 'show the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([2, 1]);
+    expect(db.getAppHtml(app.appId)).toBe(HUB_A);
+    const notice = { kind: 'stopped-early', message: 'your app was updated to version 2, but the turn stopped early after 1 edit — ask again to continue', retryable: true };
+    expect(lastAgent(chat).notice).toEqual(notice);
+    expect(lastAgent(chat).artifact).toMatchObject({ version: 2 });
+    expect(metaToUpdateNotice(assistantRows('thr-hub-last-lost')[0]!.meta)).toEqual(notice);
+  });
+
+  it('two artifacts, an EARLIER one lost: the hub’s last write is whole and saved — the change landed, and no notice says otherwise', async () => {
+    stubHub(['art-gone', 'art-b'], { 'art-b': HUB_B });
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-first-lost', app.appId);
+
+    await turn(chat, 'thr-hub-first-lost', 'show the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([2, 1]);
+    expect(db.getAppHtml(app.appId)).toBe(HUB_B);
+    expect(lastAgent(chat).notice).toBeUndefined();
+    expect(metaToUpdateNotice(assistantRows('thr-hub-first-lost')[0]!.meta)).toBeUndefined();
+  });
+
+  it('a hub turn that sent no artifact attempted nothing: no notice, nothing stored about one', async () => {
+    stubHub([], {}, 'It shows a total.');
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-none', app.appId);
+
+    await turn(chat, 'thr-hub-none', 'what does it show?');
+
+    expect(lastAgent(chat).notice).toBeUndefined();
+    expect(lastAgent(chat).error).toBeUndefined();
+    expect(metaToUpdateNotice(assistantRows('thr-hub-none')[0]!.meta)).toBeUndefined();
+  });
+});
+
 describe('direct mode: the builder’s typed hold reaches the message', () => {
   beforeEach(async () => {
     modeStore.set('byok');
@@ -259,5 +389,67 @@ describe('direct mode: the builder’s typed hold reaches the message', () => {
     expect(message.error).toBeUndefined();
     expect(message.notice).toMatchObject({ kind: 'not-changed', reason: 'held', retryable: true });
     expect(message.notice?.message).toContain('Uncaught TypeError: x is undefined (line 233)');
+  });
+
+  // Must-fix 1 — the verifier's probe, kept: an unrouted turn (the classifier's call fails), one
+  // `artifact_edit` whose text is not in the file, then a reply that claims the change.
+  it('a file call that FAILED and a reply that claims the change: the notice is live, on the stored row, and in the next call’s history', async () => {
+    h.script = [
+      { text: '', toolCalls: [{ name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: '<p id="nope">0</p>', newString: '<p id="nope">zero</p>' }] } }] },
+      { text: 'I changed the total to say zero.' },
+    ];
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-direct-failed-call', app.appId);
+
+    await turn(chat, 'thr-direct-failed-call', 'spell the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
+    expect(db.getAppHtml(app.appId)).toBe(V1);
+    expect(h.verifyCalls).toHaveLength(0);
+    const message = lastAgent(chat);
+    expect(message.displayText).toBe('I changed the total to say zero.');
+    expect(message.artifact).toBeUndefined();
+    expect(message.error).toBeUndefined();
+    const notice = { kind: 'not-changed', reason: 'no-change', message: 'your app was not changed — no change was produced', retryable: true };
+    expect(message.notice).toEqual(notice);
+
+    // The stored row: the reply's own words, and the host's statement beside them.
+    const stored = assistantRows('thr-direct-failed-call');
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.content).toBe('I changed the total to say zero.');
+    expect(metaToUpdateNotice(stored[0]!.meta)).toEqual(notice);
+
+    // After a reload the claim does not stand alone.
+    const reloaded = await reload('thr-direct-failed-call', app.appId);
+    expect(lastAgent(reloaded).notice).toEqual(notice);
+
+    // The NEXT model call is told, after the reply that claimed it.
+    h.script = [{ text: 'It shows 0.' }];
+    h.requests = [];
+    await turn(reloaded, 'thr-direct-failed-call', 'what does it show?');
+    const next = (h.requests as AdapterRequest[])[0]!;
+    const replayed = next.messages.filter((m) => m.role === 'assistant');
+    expect(replayed).toHaveLength(1);
+    expect(replayed[0]!.content).toBe('I changed the total to say zero.\n\n[Host note: the app was NOT changed by this reply — no change to the app was produced.]');
+    expect(lastAgent(reloaded).notice).toBeUndefined();
+  });
+
+  it('a provider’s error body never reaches the notice: a failed file call, then a provider failure, is told in host words', async () => {
+    h.script = [
+      { text: '', toolCalls: [{ name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: '<p id="nope">0</p>', newString: '<p id="nope">zero</p>' }] } }] },
+      { text: '', error: { code: 'PROVIDER_ERROR', message: 'upstream said: sk-ant-LEAK <script>alert(1)</script>', retryable: true } },
+    ];
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-direct-failed-both', app.appId);
+
+    act(() => chat().send('spell the total'));
+    await settleUntil(() => !chat().busy && lastAgent(chat).streaming !== true, 'the failed turn settled');
+
+    const message = lastAgent(chat);
+    expect(message.error).toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(message.notice).toEqual({ kind: 'not-changed', reason: 'failed', message: 'your app was not changed — the turn did not finish', retryable: true });
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
+    // A turn whose result is not ok stores no reply at all (deviation 6 of the slice).
+    expect(assistantRows('thr-direct-failed-both')).toEqual([]);
   });
 });

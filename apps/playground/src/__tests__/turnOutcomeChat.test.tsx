@@ -9,6 +9,8 @@
 //  - AC9: a non-feature lane hands a change over ONCE per user act; the builder then acts on the
 //    USER'S OWN WORDS, in the same act, and the user sees one message.
 //  - The retry action asks again with the same words.
+//  - Fix 1, ruling 4: the "checking that the new version starts…" label ends with the check — it is
+//    gone while the turn's later steps (the connection scan, the contract) still run.
 
 import type { AdapterRequest, MockScriptEntry, MockTurn } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
@@ -20,7 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { APP_HTML_TOO_LARGE_CODE, CONTEXT_CAPS } from '../agent/appContext.js';
 import { REQUEST_APP_CHANGE_TOOL_NAME } from '../agent/requestAppChangeTool.js';
-import { metaToUpdateNotice } from '../agent/turnOutcome.js';
+import { CHECKING_UPDATE_ACTIVITY, metaToUpdateNotice } from '../agent/turnOutcome.js';
 import { useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
 import { byokKeyPresenceStore, endpointsNeedConfirmStore, modeStore, providerStore, setByokKey } from '../state/mode.js';
 import { installTestUserDb } from './userdbTestHelper.js';
@@ -37,22 +39,37 @@ const h = vi.hoisted(() => ({
   requests: [] as unknown[],
   /** What the stubbed classifier answers; `''` means this turn has no classifier at all. */
   intent: '',
+  /** How many times a turn asked for the inference brain: the classifier's ask is the first, a post-turn step's any later one. */
+  inferenceAsks: 0,
+  /** When set, a post-turn step's ask for the inference brain waits on it — the turn is held open after its commit. */
+  postTurnGate: undefined as Promise<void> | undefined,
+  /** What the start-up check waits on, when set — the check is held open. */
+  verifyGate: undefined as Promise<void> | undefined,
 }));
 
 vi.mock('../run/rehearse.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../run/rehearse.js')>();
-  return { ...actual, rehearseUpdate: async () => h.verdict };
+  return {
+    ...actual,
+    rehearseUpdate: async () => {
+      if (h.verifyGate !== undefined) await h.verifyGate;
+      return h.verdict;
+    },
+  };
 });
 
 vi.mock('../agent/inferrerAdapter.js', () => ({
   completeWithAdapter: () => async () => ({ ok: true as const, text: '{}' }),
-  liveInferenceAdapter: async () =>
-    h.intent === ''
+  liveInferenceAdapter: async () => {
+    h.inferenceAsks += 1;
+    if (h.inferenceAsks > 1 && h.postTurnGate !== undefined) await h.postTurnGate;
+    return h.intent === ''
       ? { ok: false as const, code: 'TEST_NO_CLASSIFIER', message: 'no classifier in this test', retryable: false }
       : {
           ok: true as const,
           adapter: { complete: async () => ({ ok: true as const, text: `{"intent":"${h.intent}","confidence":0.9}`, toolCalls: [], stopReason: 'end' as const }) },
-        },
+        };
+  },
 }));
 
 vi.mock('../agent/adapter.js', async (importOriginal) => {
@@ -142,6 +159,9 @@ beforeEach(async () => {
   h.script = [];
   h.requests = [];
   h.intent = '';
+  h.inferenceAsks = 0;
+  h.postTurnGate = undefined;
+  h.verifyGate = undefined;
   endpointsNeedConfirmStore.set(false);
   db = await installTestUserDb();
   modeStore.set('byok');
@@ -257,6 +277,48 @@ describe('AC5 — a change that did not land is a notice, and the stored row say
     expect(users.map((m) => m.displayText)).toEqual(['spell the total', 'spell the total']);
     expect(versions(app.appId)).toEqual([2, 1]);
     expect(lastAgent(chat).notice).toBeUndefined();
+  });
+});
+
+describe('ruling 4 — the checking label ends with the check', () => {
+  /** A deferred the test opens. */
+  const gate = (): { promise: Promise<void>; open: () => void } => {
+    let open!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open };
+  };
+  // An app that talks to its agent and has no runtime contract yet: after the commit, the turn
+  // goes on to synthesize one — a step that asks for the inference brain, and can take seconds.
+  const TALKS = page('<p id="total">0</p>\n<script>function ask() { sendMessage("total?"); }</script>');
+
+  it('shown while the start-up check runs, and gone once the commit has settled — though the turn’s later steps are still running', async () => {
+    const verifying = gate();
+    const postTurn = gate();
+    h.verifyGate = verifying.promise;
+    h.postTurnGate = postTurn.promise;
+    h.script = [editCall('<p id="total">0</p>', '<p id="total">zero</p>'), { text: 'Done.' }];
+    const app = db.installApp({ displayName: 'Ledger', html: TALKS });
+    const chat = renderChat('thr-checking', app.appId);
+
+    act(() => chat().send('spell the total'));
+    // The check is running: the label is up.
+    await settleUntil(() => chat().activity === CHECKING_UPDATE_ACTIVITY, 'the checking label was shown');
+    expect(chat().busy).toBe(true);
+    expect(versions(app.appId)).toEqual([1]);
+
+    // The check answers and the version is saved; the turn goes on to its post-turn step and waits there.
+    verifying.open();
+    await settleUntil(() => h.inferenceAsks >= 2, 'the turn reached its post-turn step');
+    expect(versions(app.appId)).toEqual([2, 1]);
+    expect(chat().busy).toBe(true);
+    expect(chat().activity).toBeUndefined();
+
+    postTurn.open();
+    await settleUntil(() => !chat().busy, 'the turn settled');
+    expect(chat().activity).toBeUndefined();
+    expect(lastAgent(chat).artifact).toMatchObject({ version: 2 });
   });
 });
 

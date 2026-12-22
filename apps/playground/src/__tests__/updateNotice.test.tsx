@@ -85,6 +85,17 @@ describe('the not-changed notice', () => {
     expect(dom.querySelector('[data-testid="update-notice"]')!.getAttribute('data-kind')).toBe('stopped-early');
   });
 
+  it('a schema-only turn’s line is its own kind and offers no retry — nothing failed (ruling 3)', () => {
+    const dom = render({
+      messages: [user, agent({ kind: 'schema-only', message: 'your app’s database was changed — its code was not touched', retryable: false })],
+      onRetryUpdate: vi.fn(),
+    });
+    const notice = dom.querySelector('[data-testid="update-notice"]')!;
+    expect(notice.getAttribute('data-kind')).toBe('schema-only');
+    expect(notice.textContent).toBe('your app’s database was changed — its code was not touched');
+    expect(notice.querySelector('button')).toBeNull();
+  });
+
   it('a message without a notice shows none', () => {
     expect(render({ messages: [user, agent(undefined)] }).querySelector('[data-testid="update-notice"]')).toBeNull();
   });
