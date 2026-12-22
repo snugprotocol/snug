@@ -1,6 +1,6 @@
 # TASK-20261221-proven-updates: a change asked for in an app's chat always lands in the running app — or says exactly why not
 
-- **Status**: in-progress — rows 1–6, 9–16 done (16 awaits its rerun and verification); next: 7, then 8; the kit page is 2,885,375 B with the start-up check back in, under the new ceiling of 3,400,000 B (Q5.1: raise only — `check-host-kit` exits 0); FOUND by slice 16 and NOT fixed (outside its paths): an app whose database is empty is never rehearsed, in the playground and the kit alike — see slice 16's entry, "For slice 7"
+- **Status**: in-progress — rows 1–6, 9–17 done (17 awaits its rerun and verification); next: 7, then 8; an app that has stored nothing is now rehearsed, on a fresh empty throwaway database (slice 17 — `run/rehearse.ts`; playground and kit); the kit page is 2,885,483 B under the ceiling of 3,400,000 B (`check-host-kit` exits 0); slice 7's browser proof of AC11 (b) uses a table-less app — see slice 17's entry, "For slice 7"
 - **Owner**: Jeetu (conductor session: Fable 5.2)
 - **Risk tier**: high (`packages/runner` is touched — a second sandboxed frame and a host-injected boot reporter; C2 negative tests required)
 - **Branch**: `feat/TASK-20261221-proven-updates` (worktree `/Users/jeetu/SnugProtocol/snug-proven-updates`, off `origin/main` @ `d02e433`)
@@ -157,7 +157,7 @@ A request works on a turn-scoped *draft* and becomes ONE version when the turn e
 | 12 | S12 — workspace in text for tool-free brains, calls pinned (AC20) | 14,15 | fable | high | done | f5e567b |
 | 13 | S13 — user-declared local limits in Settings (AC12 local half) | 11 | sonnet | medium | done | b39724b |
 | 16 | S16 — the kit gets the start-up check back; the size gate re-baselined to a measured number (Q5.1 answered: raise only) | 12,14 | fable | high | done | b1ed673 |
-| 17 | S17 — an app with no tables is rehearsed too: an empty snapshot opens a fresh throwaway database instead of failing the import (AC1–AC4 for table-less apps) | 16 | fable | high | in-progress | |
+| 17 | S17 — an app with no tables is rehearsed too: an empty snapshot opens a fresh throwaway database instead of failing the import (AC1–AC4 for table-less apps) | 16 | fable | high | done | 99cfdd0 |
 | 7 | S7 — Playwright proof with an e2e-only scripted brain (AC11, AC23) + ADR-0082 (incl. the workspace harness, the budget table, the ADR-0012 amendment), architecture, code map, security delta, lessons, next-steps :136–139 | 6,9,10,11,12,13,14,15,16,17 | opus | high | open | |
 | 8 | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1,2,3,4,5,6,7,9,10,11,12,13,14,15,16,17 | opus | high | open | |
 
@@ -2394,3 +2394,60 @@ The helper `exampleOf` moved to the file's top (three describes use it). `worksp
 - **Its note for slice 7**: one clause of the constant's comment credits the whole growth past the old ceiling to this task; about 11 KB of it is `main`'s key-models task and slice 15 took about 9 KB off — reword at the ADR's note.
 - **Next**: slice 17 in sequence here (fable/high; verifier opus/high) — a table-less app is rehearsed too; then 7, 8.
 
+### 2026-12-22 — slice 17 (fable/high)
+- **Changed**: product code is `apps/playground/src/run/rehearse.ts` alone. A snapshot of ZERO bytes (`''` — the driver's export of a database no page was written to) is no longer imported: its throwaway is opened with one read and left empty. Any other snapshot is imported as before; one that cannot be opened is closed and stays `unverified / not-run`. First, behaviour unchanged (`1ab21e2`), the deps seam narrowed — `openSnapshot(namespace, bytes)` became `newThrowaway()` — so the copy is the module's own code in every test. Tests: `rehearse.test.tsx` +18 (45); new `tablelessUpdateChat.test.tsx` (2: builder, sink, the REAL `rehearseUpdate` on default deps, `RehearsalHost`; only the model and the engine's locator stood in); `kitRehearsal.test.tsx` +3 (10), its comment corrected.
+- **Red**: `89474c6` (tests, no fix) — rehearse 10 fail; tablelessUpdateChat 2 of 2 (the throwing change installed, no frame); kitRehearsal 3 fail.
+- **Kit page**: 2,885,483 B (+108); ceiling untouched.
+- **Tests**: `pnpm --filter playground exec vitest run src/__tests__/rehearse.test.tsx src/__tests__/tablelessUpdateChat.test.tsx` · tree 99cfdd0 · exit 0
+- **Tests**: `pnpm --filter host exec vitest run src/__tests__/kitRehearsal.test.tsx` · tree 99cfdd0 · exit 0
+- **Tests**: `pnpm --filter playground exec tsc -p tsconfig.test.json` · tree 99cfdd0 · exit 0
+- **Tests**: `pnpm --filter playground build && pnpm --filter playground test` · tree 99cfdd0 · exit 0
+- **Tests**: `pnpm --filter host build && pnpm --filter host test` · tree 99cfdd0 · exit 0
+- **Tests**: `node scripts/check-host-kit.mjs` · tree 99cfdd0 · exit 0
+- **Tests**: `pnpm run check-sandbox-guard` · tree 99cfdd0 · exit 0
+- **Tests**: `pnpm --filter desktop test` · tree 99cfdd0 · exit 0
+- **Deviations**: the seam rename rewrites the six-line `deps()` helper of `rehearse.test.tsx` (no row, no assertion). The empty throwaway is opened with one read first, so an engine that cannot start is still `not-run`.
+
+**The cause, as established** (outside the entry's word limit)
+- **Where zero bytes come from.** SQLite creates no page until the first write that LANDS: a database that was only opened, or only read, has a file of length 0. The driver's `runExport` (`packages/db/src/driver.ts:533`) answers `ok` with sql.js's `db.export()` — the file's bytes, here none — as base64 `''`. `runImport` (`:556`) then refuses anything without the 16-byte `SQLite format 3\0` header, `''` included: `DB_BAD_IMPORT: not a SQLite database (missing "SQLite format 3" header)`. Both are right for what they are (an export of nothing; an import that will not open a non-database); the defect was `rehearse.ts` reading "nothing to copy" as "could not copy". Nothing under `packages/` changed.
+- **Measured, shape by shape** (a throwaway node probe against the built `@snugprotocol/db`, memory backend, not committed; each exported, then imported into a second driver):
+
+  | The app's database | Export | Import of it (before this slice) |
+  |---|---|---|
+  | never opened (no file) | 0 B | refused — missing header |
+  | opened, only read (`SELECT 1`; `PRAGMA user_version` read) | 0 B | refused |
+  | only read, flushed, the driver closed and reopened on the same backend | 0 B | refused |
+  | only a statement that failed (`SELECT * FROM nope`) | 0 B | refused |
+  | `BEGIN; CREATE TABLE; ROLLBACK` | 0 B | refused |
+  | `CREATE TABLE` | 8,192 B | ok, 1 object |
+  | `CREATE TABLE; DROP TABLE` | 8,192 B | ok, 0 objects |
+  | the same, then `VACUUM` (also after a reopen) | 4,096 B | ok, 0 objects |
+  | `PRAGMA user_version = 3` | 4,096 B | ok, 0 objects |
+  | `VACUUM` on a database never written | 4,096 B | ok, 0 objects |
+  | a `kvGet` only | 12,288 B | ok — the driver creates `snug_kv` on the first kv call, read or write |
+
+- **So "zero bytes" is the ONLY empty shape that failed.** It is "no write has ever landed", which covers never-opened, read-only, failed-statement and rolled-back apps, before and after the nothing is persisted. Every other empty database (a table created and dropped, a pragma written, a vacuum) has at least its header page and was already rehearsed as a copy like any other; rows now pin that too. An app that uses only `kv` holds a table from its first call, so it was never in the hole.
+- **What the fix treats as empty**: exactly the export's `''`. A snapshot that has bytes and cannot be read — no header, one byte, a header over garbage, the app's own database cut off (`not an openable SQLite database: database disk image is malformed`) — is still `unverified / not-run`, its throwaway closed, no frame (four rows). An export the driver refuses, an open transaction, an app the file does not hold, no host on the page: unchanged.
+
+**Mutations** (each applied to `rehearse.ts` by hand on the committed tree, `rehearse.test.tsx` run, reverted; none committed)
+- **The fix removed** (always import): 9 of the new rehearse rows fail, both `tablelessUpdateChat` rows, all 3 new kit rows. The rows that stay green under it are the guards below.
+- **A failed import falls back to an empty database** (papering over): the four unreadable-snapshot rows and the engine-fails row fail (and the row after that one, a knock-on — see the caution).
+- **Never import** (every throwaway left empty): the with-tables row, the three header-page rows, the four unreadable rows and slice 5's own "the app’s own rows are read" row fail (and the two rows after that one, knock-ons).
+- **The empty throwaway is not opened before use**: the engine-fails row fails (and the row after it, a knock-on).
+- **A throwaway that could not be opened is not closed**: the four unreadable rows and the engine-fails row fail.
+- **No close after the frame is gone**: both disposal rows fail.
+- **An empty app rehearsed on its REAL driver**: the isolation row fails at once.
+- A caution when reading a red run of this file: a row that times out leaves its rehearsal in the module's one queue for up to 10 s (`TIMING.timeoutMs`), and its `nextFrame` poll can claim the next row's frame — so the row AFTER a timed-out row may fail with it. In the red run at `89474c6` one of the ten (the first header-page row, "a table created and dropped") is such a knock-on: its app has a file, so the fix does not touch its path, and it passed in the fix-removed mutation run.
+
+**What each new row waits for**
+- `rehearse.test.tsx`: the file's short test graces (15 ms after announce, 30 ms after load), so a row costs about 0.1 s. Two rows drive database calls from INSIDE the frame and need the frame kept up: they use a 1,200 ms announce grace, waited out for real once per announcing frame (1.2 s and 2.4 s), under their own 30 s bound; each in-frame answer is awaited for up to 1 s. `nextFrame` waits up to 5 s for a mount — the file's existing bound.
+- `tablelessUpdateChat.test.tsx` and the kit rows: the page's REAL timings — about 0.4 s for a version that starts, 2.4 s for one that does not (the 2 s load grace, then the current version). The held rows take about 3 s (playground, tooled: one check, then a repair round that edits nothing) and 5 s (kit, tool-free: two checks). Each settle loop is bounded at 60 s and each test at 120 s; both only matter on a very loaded machine.
+
+**For slice 7**
+- **Browser proof (AC11 b)** — use a table-less app for the throwing candidate (no `CREATE TABLE`, no kv call before the change): it now holds. The frame's own database calls in that rehearsal reach an empty throwaway; assert the app's file still has no table afterwards if the scripted candidate creates one.
+- **ADR-0082 / architecture, the rehearsal's data**: "a throwaway copy of the app's data" should read "a throwaway copy of the app's data — or, for an app that has stored nothing, a fresh empty database". Say why in one line: SQLite writes no page before the first write, so such a database exports as zero bytes, which is not an importable file; only that exact answer is treated as empty, and unreadable bytes still mean "could not run" (commit unverified).
+- **Security delta**: no new surface. The empty throwaway is the same memory driver on its own backend, closed after the frame is gone; the rehearsal still makes ONE call on the app's real driver (the export, after `inTransaction`) and writes nothing to it — now pinned for the empty case (a table the candidate creates is in neither the current version's throwaway nor the file; the file's export is still zero bytes). The frame, its `sandbox="allow-scripts"`, `RUNNER_CSP`, `judgeRehearsal` and `artifactSink.ts` are untouched; nothing under `packages/` changed. Residual unchanged from slice 5 (`inTransaction` and the export are two calls).
+- **Code map** (`docs/code-map/` — playground and host): `RehearseDeps.openSnapshot` is now `newThrowaway()`; add `tablelessUpdateChat.test.tsx` (the one chat-level file that does NOT mock the check) and the kit's table-less block.
+- **Lessons candidate**: a test double for the check hid nothing here — the fixture did. Every rehearsal row created a table in `beforeEach` and every chat-level file scripted the verdict, so the most common kind of app (no data) was never the app under test. The rule worth writing down: a gate's tests need the EMPTY case of whatever the gate copies, and at least one end-to-end row with the gate real.
+- **Not done here, noticed**: `apps/playground/src/__tests__/rehearse.test.tsx`'s rows share the module's one rehearsal queue, so one timed-out row can fail the next (above); resetting the queue between rows needs a test seam in `rehearse.ts` and was left alone.
+- **Counts**: playground 369 files / 9,024 passed, 3 skipped (was 368 / 9,004); host 30 files / 813 (was 810); desktop 26 / 328; sandbox guard 4.
