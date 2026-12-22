@@ -619,3 +619,36 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
 - Done: slice 15's verification is FAIL (two must-fixes — two documents in one framed reply are concatenated; the blocks-plus-document rule is enforced only for a doctype at the start of a line — and four notes that are Plan-level: the fallback to the unframed reader under a token, an echoed opener splitting a document, an end line after every block, and a super-linear path in slice 2's unframed reader). The conductor's rerun of the slice was green on all seven commands. Cuts are now all visible with a token; what remained is how a DOCUMENT is found and what is read when the token is missing.
 - Rulings 1–7 are in Decisions ("The frame, completed"). They amend the Plan's S15 bullet: a document is a framed unit with its own marker pair; one kind of unit per reply; one end line, last; unexpected marker lines refuse; nothing unframed is read under a token; the token-less path reverts to `main`'s extractor and slice 2's unframed reader is deleted; the static suffix defers to the frame.
 - State: row 15 stays in progress; fix 1 (fable/xhigh) starts on `-s15`. Row 6 still waits on 15.
+
+### 2026-12-21 — merge of main (fable/high)
+- **Merged**: origin/main 3e23836 (TASK-20261221-claude-key-models, ADR-0083) into the branch as 46ff4b1
+- **Conflicts**: two files, each resolved as the union of both sides' kit swaps — nothing dropped.
+  - `apps/host/vite.config.ts`: only the header's count conflicted (nineteen here, eighteen on main → twenty). The table and the header's prose merged cleanly and keep both: `run/rehearse` + `run/RehearsalHost` after the scheduled agent, `state/anthropicModels` last. The table has 20 entries.
+  - `apps/host/src/__tests__/kitDeadLanes.test.ts`: the count pin (`toBe(19)` here, `toBe(18)` on main → `toBe(20)`; its title reads "twenty (eighteen before the update check, seventeen before the Claude key list, …)"; `NUMBER_WORDS` gains 20), and the two new sections, both kept whole — main's §9 first (the stub and the config cite it by number), the update check's after it, now numbered 10 in its comment and its `describe` title. 79 tests here, 80 on main → 89.
+- **Silent overlaps checked**:
+  - `apps/playground/src/agent/builder.ts` — sound; the only file both sides changed without a conflict. The send now reads the level (`effortForSend`, main), then the key, last before the adapter is built (main), then opens the turn draft, hands it to the tools and commits it after the turn (this branch). The draft is opened after main's bounded wait for the model list, so it reads the base as it stands then; main's `chatgptEffortFor` import is gone and `DraftHold` is kept.
+  - `apps/playground/src/agent/adapter.ts` — main's only; the builder's `createTurnAdapter(config, 'chat')` call is unchanged.
+  - `apps/playground/src/agent/useBuilderChat.ts` — this branch's only; main's kit pin on its demo arm (`kitDeadLanes` §9) still matches the edited file.
+  - `apps/playground/src/agent/transport.ts` — main's only; nothing on this branch reads what moved.
+  - `apps/playground/src/run/appRuntime.ts` — main's only (the hidden frame and a delegated run send as unattended); the rehearsal frame takes only the `FrameCapabilityProps` type from it and its transport never sends, so no turn and no level leave it.
+  - `apps/playground/src/run/llmInspector.ts` — main's only; no consumer changed here.
+  - `packages/knowledge/src/generated/content.ts` — this branch's only; regenerated, no diff.
+  - `docs/next-steps.md`, `docs/lessons/*.md`, `docs/code-map/*.md`, `docs/decisions/README.md`, `docs/tasks/done/INDEX.md`, `docs/architecture.md` — main's only (this branch has edited no doc but this file), byte-identical to origin/main: nothing duplicated or lost, no code-map count touched.
+  - Carried to slice 7: `docs/architecture.md` says eighteen swapped modules at :257 and :993 and the merged kit has twenty (the update check's two are missing; the page has 2,242 B of its budget left); the `next-steps` lines the Plan cites as :136–139 are now :145–148; ADR number 0082 is still free (main took 0083).
+- **Tests**: `pnpm install --frozen-lockfile` · tree 46ff4b1 · exit 0 (the lockfile did not change)
+- **Tests**: `pnpm exec turbo run build --filter='playground^...'` · tree 46ff4b1 · exit 0
+- **Tests**: `pnpm --filter @snugprotocol/knowledge run gen:content` · tree 46ff4b1 · exit 0 (no diff)
+- **Tests**: `pnpm --filter @snugprotocol/adapters test` · tree 46ff4b1 · exit 0 (820 passed)
+- **Tests**: `pnpm --filter @snugprotocol/knowledge test` · tree 46ff4b1 · exit 0 (490 passed)
+- **Tests**: `pnpm --filter playground exec tsc -p tsconfig.test.json` · tree 46ff4b1 · exit 0
+- **Tests**: `pnpm --filter playground build` · tree 46ff4b1 · exit 0
+- **Tests**: `pnpm --filter playground test` · tree 46ff4b1 · exit 1 on the first run — two rows of `hostSettings.test.tsx` timed out at 5 s (a file neither side touched; it renders `SettingsView`, which main grew). The second run, same tree: exit 0 (344 files, 7,999 passed, 3 skipped).
+- **Tests**: `pnpm --filter playground exec vitest run --no-file-parallelism src/__tests__/hostSettings.test.tsx` · tree 46ff4b1 · exit 0 (16 passed; its first row takes 4.1 s cold, alone)
+- **Tests**: `pnpm --filter host test` · tree 46ff4b1 · exit 0 (799 passed; `kitDeadLanes` 89)
+- **Tests**: `pnpm --filter desktop test` · tree 46ff4b1 · exit 0 (328 passed)
+- **Tests**: `pnpm run check-sandbox-guard` · tree 46ff4b1 · exit 0 (4 passed)
+- **Tests**: `pnpm run check-context-budget` · tree 46ff4b1 · exit 0 (35 targets)
+- **Tests**: `pnpm --filter host build && pnpm run check-host-kit` · tree 46ff4b1 · exit 1 — "page is 2771978 bytes, over the 2750000-byte ceiling", its only failure (193 tests: 191 pass, 1 fail, 1 skipped on a case-folding volume). The failure stops the script's chain, so its last two steps were run by hand on the line below.
+- **Tests**: `node scripts/check-host-kit.mjs; node scripts/check-starters-pin.mjs` · tree 46ff4b1 · exit 1, then exit 0 — the first reports the size and nothing else
+- **Kit size**: 2,771,978 of 2,750,000 (21,978 over; 2,760,890 was the conductor's measure before the merge, at the same code, so main's task adds 11,088 B with its account list swapped out — Q5.1, still open; the ceiling is not raised)
+- **Fixes**: none
