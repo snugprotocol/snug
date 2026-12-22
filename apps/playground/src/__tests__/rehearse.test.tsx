@@ -607,6 +607,8 @@ describe('slice 17 — an app with nothing stored is rehearsed against a fresh, 
    * answered inside it: long enough for a loaded machine, paid once per frame that announces.
    */
   const ROOMY = { ...TIMING, announceGraceMs: 1_200 };
+  /** A row that waits out one or two of those graces for real (1.2 s, 2.4 s): its own bound, far above either. */
+  const WITH_GRACES = 30_000;
 
   let bare: string;
 
@@ -735,7 +737,7 @@ describe('slice 17 — an app with nothing stored is rehearsed against a fresh, 
 
     expect(await pending).toEqual({ verdict: 'boots', warnings: [] });
     expect(snapshots).toHaveLength(1);
-  });
+  }, WITH_GRACES);
 
   describe('a snapshot that is NOT empty and cannot be read is still "the check could not run" — a real failure is not papered over', () => {
     const real = async (): Promise<Uint8Array> => Uint8Array.from(atob(await exported(db.driver, appId)), (char) => char.charCodeAt(0));
@@ -818,7 +820,7 @@ describe('slice 17 — an app with nothing stored is rehearsed against a fresh, 
     expect(snapshots).toHaveLength(2);
     expect(await isClosed(snapshots[0]!, bare)).toBe(true);
     expect(await isClosed(snapshots[1]!, bare)).toBe(true);
-  });
+  }, WITH_GRACES);
 
   it('…and the throwaways of an app WITH tables are closed the same way (the disposal the empty one shares)', async () => {
     await renderHost();
