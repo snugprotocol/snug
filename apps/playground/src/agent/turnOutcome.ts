@@ -38,9 +38,10 @@ export type UnchangedReason = (typeof UNCHANGED_REASONS)[number];
 /**
  * How the turn's LAST model call ended — the adapter's stop reason, widened by what only the
  * builder knows. `end` is the one natural stop: the only one after which a tool-free reply's
- * change is installed.
+ * change is installed. `allowance` is the HOST's stop (AC17, AC22): the act had used what one user
+ * act may spend — segments, round trips or prompt tokens — and the model was not asked again.
  */
-export type BuildStopReason = 'end' | 'max_tokens' | 'context_window' | 'aborted' | 'error' | 'not-run';
+export type BuildStopReason = 'end' | 'max_tokens' | 'context_window' | 'aborted' | 'error' | 'not-run' | 'allowance';
 
 /** What one user act did to the app. */
 export type BuildOutcome =
@@ -53,11 +54,13 @@ export type BuildOutcome =
       /** How many writes and edits the act applied on the way to it. */
       edits: number;
       /**
-       * The turn ended before it was finished — the provider failed, or the output limit cut it —
-       * and what it had made was kept. In subscription mode `failed` is also the hub's LAST write
-       * not reaching the file while an earlier one did: the version saved is not the final one.
+       * The turn ended before it was finished — the provider failed, or the output limit cut it, or
+       * the act ran out of its allowance (`allowance`, AC22: the notice offers to continue) — and
+       * what it had made was kept. In subscription mode `failed` is also the hub's LAST write not
+       * reaching the file while an earlier one did (or the stream dropping after a write landed):
+       * the version saved is not the final one.
        */
-      stoppedEarly?: 'failed' | 'cut-off';
+      stoppedEarly?: 'failed' | 'cut-off' | 'allowance';
     }
   | {
       status: 'unchanged';
@@ -108,15 +111,35 @@ export interface ActTried {
    * answered nothing — its error line is its statement — so its caller leaves this unset.
    */
   changeRequested?: boolean;
+  /**
+   * A turn that could change the app ENDED BEFORE THE MODEL HAD FINISHED: its last reply was cut
+   * by a limit, or the host ended the act at its allowance (slice 14, binding item 1). Whatever
+   * the reply was sending is lost and its words may claim anything — a reply cut part-way through
+   * an unframed page reads as a plain answer — so the turn says the app was not changed unless a
+   * version landed. A notice under a cut plain answer is a true notice.
+   */
+  endedEarly?: boolean;
 }
 
 /** THE one place an attempt is decided (ruling 1 after slice 6's first verification). */
 export function attemptedChange(tried: ActTried): boolean {
-  return tried.fileCalls > 0 || tried.schemaChanged === true || tried.changeRequested === true;
+  return tried.fileCalls > 0 || tried.schemaChanged === true || tried.changeRequested === true || tried.endedEarly === true;
 }
 
 /** The activity label while a draft's start-up check runs — the chat log shows it (about 2.5 s for a failing candidate, 18 s at worst). */
 export const CHECKING_UPDATE_ACTIVITY = 'checking that the new version starts…';
+
+/**
+ * What the turn harness tells the user it is doing (AC21) — the labels of a turn that works on a
+ * large app through its map, and of a turn the host has moved to a fresh context. The chat log
+ * shows these as they are (`SHOWN_ACTIVITIES`); every other activity label stays a signal only.
+ */
+export const READING_APP_ACTIVITY = 'reading the app…';
+export const SEARCHING_APP_ACTIVITY = 'searching the app…';
+export const FRESH_CONTEXT_ACTIVITY = 'continuing with a fresh context…';
+
+/** The activity labels the chat log shows as copy while a turn runs. */
+export const SHOWN_ACTIVITIES: readonly string[] = [CHECKING_UPDATE_ACTIVITY, READING_APP_ACTIVITY, SEARCHING_APP_ACTIVITY, FRESH_CONTEXT_ACTIVITY];
 
 // ------------------------------------------------------------------ the sentences
 

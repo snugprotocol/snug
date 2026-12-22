@@ -20,6 +20,7 @@ import { appViewFor, contextBudgetFor, fitHistory, messagesChars, workspaceRoomC
 import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } from './edits.js';
 import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
+import type { ActAllowance } from './turnHarness.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
 import { CHECKING_UPDATE_ACTIVITY, attemptedChange, unchangedOutcome, type ActTried, type BuildOutcome, type BuildStopReason, type UnchangedReason } from './turnOutcome.js';
@@ -73,6 +74,19 @@ export interface BuilderTurn {
    * version — a turn nobody classified cannot tell a question from a change request.
    */
   changeRequested?: boolean;
+  /**
+   * The allowance of the USER ACT this turn belongs to (AC17): one pool of segments, round trips
+   * and prompt tokens that every model call of the act draws from. A surface that sends two turns
+   * for one user act — a lane's turn, then the hand-over to the builder — passes the SAME allowance
+   * to both. Absent → this turn is an act of its own.
+   */
+  allowance?: ActAllowance;
+  /**
+   * Read the block's parts again from the database (AC17: "a per-turn block rebuilt from the
+   * database") — asked at a segment boundary, so a fresh context sees the schema and docs as this
+   * act has left them. Absent → the parts the turn was given are used throughout.
+   */
+  refreshApp?: () => Promise<AppContextSource | undefined>;
 }
 
 /**

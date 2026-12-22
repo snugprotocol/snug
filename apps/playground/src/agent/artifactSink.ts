@@ -103,6 +103,13 @@ export type DraftCommitResult =
 export interface AppDraft {
   readonly appId: string;
   readonly displayName: string;
+  /**
+   * The version of the file this draft was opened on — what `html()` answered before any edit.
+   * The turn's first call shows the DRAFT, so its heading names this version, never the one a
+   * surface gathered a moment earlier (TASK-20261221-proven-updates slice 14). Optional: a draft
+   * that is not this module's (a test's recorder) may not state it.
+   */
+  readonly baseVersion?: number;
   /** The draft's text now — what an edit or a read in this turn sees. */
   html(): string;
   /**
@@ -404,6 +411,7 @@ export function createAppTargetSink(options: CreateAppTargetSinkOptions = {}): A
       return {
         appId,
         displayName: app.displayName,
+        baseVersion: app.currentVersion,
         html: () => current,
         apply(next, step) {
           if (closed) throw new Error('this turn’s draft is closed');
