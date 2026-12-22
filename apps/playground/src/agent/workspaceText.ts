@@ -175,35 +175,46 @@ export function withoutReadRequests(reply: string): string {
   return block.text.filter((_line, at) => at !== block.open && at !== block.close && !requests.has(at)).join('\n');
 }
 
-// One doctype, the opening of any tag, a closing `</html>` — each found by a pattern that reads
-// forward once (the reply is model output of any size: nothing here can be made to backtrack).
+// A doctype, what follows the `>` that ends it, a closing `</html>` — each found by a pattern that
+// reads forward once (the reply is model output of any size: nothing here can be made to backtrack
+// over it, and no stretch of it is read twice).
 const DOCTYPE = /<!doctype\s+html/gi;
 const HTML_CLOSE = /<\/html\s*>/gi;
-const TAG_OPEN = /<[a-z]/gi;
+/** Straight after a doctype: white space, then the opening of a tag or of a comment. */
+const MARKUP_NEXT = /\s*<(?:[a-z]|!--)/iy;
 
 /**
- * Whether `text` holds a PAGE, and not only the words that name one: a doctype, then — before the
- * last `</html>` that follows it — the opening of some tag. "The file opens with <!DOCTYPE html>
- * and closes with </html>" names the two ends of a page and holds nothing of one.
+ * Whether `text` holds a PAGE, and not only the words that name one: a doctype with MARKUP
+ * STRAIGHT AFTER IT — white space aside, the opening of a tag or of a comment — and a `</html>`
+ * further on. "The file opens with <!DOCTYPE html> and closes with </html>", and "…a <head>, a
+ * <body> and </html>", name the parts of a page: after their doctype come the writer's own words.
+ * A page a model sends puts its first tag there.
  *
  * Asked of what stands BESIDE a read block (slice 12 fix 2, ruling 2): a model that asks to read
- * and says a word about the file has not sent a change. It errs toward a page — any tag between
- * the first doctype and the last `</html>` makes one, so words that also name a tag are counted,
- * and no page a model did send can be missed. A reply WITHOUT a read block is not asked this: it
- * is counted as it always was (`extractAppChange`'s `unframed`).
+ * and says a word about the file has not sent a change. Every doctype of the text is looked at, so
+ * a mention before or after a real page does not hide it. A reply WITHOUT a read block is not
+ * asked this: it is counted as it always was (`extractAppChange`'s `unframed`).
  */
 export function holdsPage(text: string): boolean {
+  // Where the text's last `</html>` opens: a page stands before it.
+  let closes = -1;
+  HTML_CLOSE.lastIndex = 0;
+  for (let close = HTML_CLOSE.exec(text); close !== null; close = HTML_CLOSE.exec(text)) closes = close.index;
+  if (closes === -1) return false;
+  // Each doctype before it, in turn: the `>` that ends the doctype, then what follows. (`ends` is
+  // kept from one doctype to the next: with no `>` between two of them they end at the same one.)
+  let ends = -1;
   DOCTYPE.lastIndex = 0;
-  const doctype = DOCTYPE.exec(text);
-  if (doctype === null) return false;
-  const from = doctype.index + doctype[0].length;
-  let last = -1;
-  HTML_CLOSE.lastIndex = from;
-  for (let close = HTML_CLOSE.exec(text); close !== null; close = HTML_CLOSE.exec(text)) last = close.index;
-  if (last === -1) return false;
-  TAG_OPEN.lastIndex = from;
-  const tag = TAG_OPEN.exec(text);
-  return tag !== null && tag.index < last;
+  for (let doctype = DOCTYPE.exec(text); doctype !== null && doctype.index < closes; doctype = DOCTYPE.exec(text)) {
+    const named = doctype.index + doctype[0].length;
+    if (ends >= named) continue; // ended where the one before it was — and no markup followed that
+    ends = text.indexOf('>', named); // (there is one: the close's own, at the latest)
+    if (ends > closes) return false; // no doctype from here on is ended before the close
+    // (Markup found here stands before the close: only white space was passed to reach it, and the close's own `</` is none.)
+    MARKUP_NEXT.lastIndex = ends + 1;
+    if (MARKUP_NEXT.test(text)) return true;
+  }
+  return false;
 }
 
 /** Two lines of a read block ask for the same thing. (A refused line asks for nothing: it is never the same request as another.) */

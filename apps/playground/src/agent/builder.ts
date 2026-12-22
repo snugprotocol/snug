@@ -388,17 +388,20 @@ const STILL_ASKING = 'the model was still asking to see parts of the app when th
  */
 const PARROTED_EXAMPLE =
   'The read block in your earlier reply was the instructions’ own example, so it was not answered and used no round. If a round is left, ask in your own block, by a name the app’s map shows or by line numbers; otherwise send the change now.';
-/** …and what joins those words to the frame's own, where the same reply sent a change the frame could not read. */
-const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
+/**
+ * …and what joins those words to the frame's own, where the same reply was also read as sending a
+ * change. It claims nothing of its own: what follows it says what was found, in the frame's words.
+ */
+const ALSO_FOUND = 'Also found in the same reply:';
 
 /**
  * A READ BLOCK'S OWN REQUESTS ARE NEVER A CHANGE (slice 12 fix 2, ruling 2). Whether a reply sent
  * code OUTSIDE the turn's frame — lines that are nearly lines of the frame, or a page — asked of
  * `beside`: a map call's reply with what its read block asks set aside (`withoutReadRequests`).
- * `search <!DOCTYPE html>` and `search </html>` are requests; and words that only NAME a doctype
- * and a closing tag are not a page (`holdsPage`). Everything else outside the block is counted as
- * it was: a marker line without the token, a bare page — and a change written inside the fence,
- * which is no request.
+ * `search <!DOCTYPE html>` and `search </html>` are requests; and words that only NAME the parts
+ * of a page are not one (`holdsPage`). Everything else outside the block is counted as it was: a
+ * marker line without the token, a bare page — and a change written inside the fence, which is no
+ * request.
  */
 function sentOutsideFrame(beside: string, token: FrameToken, form: ReplyFrameForm): boolean {
   const read = readFramedReply(beside, token, form);
@@ -660,8 +663,10 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
        * a tool-free brain has made, as they are shown in the next call's block, and the rounds
        * answered. A change that reaches the draft empties the windows — their line numbers are
        * the old file's — and what was read is then cut again, from the draft, by the ledger.
+       * `askedPast`: the latest reply was still asking when the host could answer no more of it.
+       * `parroted`: a reply of the act sent the prompt's own example for a read block.
        */
-      const reading: { windows: string[]; roundsUsed: number; askedPast: boolean } = { windows: [], roundsUsed: 0, askedPast: false };
+      const reading: { windows: string[]; roundsUsed: number; askedPast: boolean; parroted: boolean } = { windows: [], roundsUsed: 0, askedPast: false, parroted: false };
 
       /** The reply texts of the act's calls, in order — one message for the user (AC17). */
       const texts: string[] = [];
@@ -922,8 +927,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
             // could not read, that too, as it was always told. With that call spent, or answered
             // the same way, the turn ends as every turn still asking does: mid-work, and saying so.
             reading.askedPast = true;
+            reading.parroted = true;
             const beside = sentChange && change.kind === 'miss' ? toldOf(change) : undefined;
-            const words = (fresh: FrameToken): string => (beside === undefined ? PARROTED_EXAMPLE : `${PARROTED_EXAMPLE} ${CHANGE_BESIDE_EXAMPLE} ${beside(fresh)}`);
+            const words = (fresh: FrameToken): string => (beside === undefined ? PARROTED_EXAMPLE : `${PARROTED_EXAMPLE} ${ALSO_FOUND} ${beside(fresh)}`);
             return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words, form } };
           }
           // (`roundsLeftFor` is what this call's block stated: a round is answered only if it said one was left.)
@@ -931,7 +937,18 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           reading.askedPast = true;
           return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words: () => NO_ROUNDS_LEFT, form } };
         }
-        if (!sentChange) return undefined; // a plain answer: no change was sent
+        if (!sentChange) {
+          // A REPLY THAT SAYS NOTHING IS NO ANSWER (fix 2, ruling 1: "…or the turn then ends without
+          // a change"). An act that sent the example for a read block, was told so, and then — on a
+          // natural stop — replies with no words at all has answered nothing: read as a plain answer
+          // it would leave the chat with the copied block for its answer, and no notice. It is
+          // still asking, and ends so. (A reply a limit cut to nothing is named by its stop.)
+          if (reading.parroted && natural && reply.trim() === '') {
+            reading.askedPast = true;
+            return { reason: 'incomplete-reply', detail: STILL_ASKING };
+          }
+          return undefined; // a plain answer: no change was sent
+        }
         if (change.kind === 'miss') {
           if (change.reason === 'unchanged') return { reason: 'no-change' };
           // What the text shows of a cut is also what a model does on its own: the stop reason decides the name.
