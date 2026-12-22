@@ -114,7 +114,7 @@ const exampleOf = (request: AdapterRequest): string => {
  * was, how to ask, or to send the change. They are code, not a prompt of the store — pinned here.
  */
 const EXAMPLE_REMINDER =
-  'The read block in your earlier reply was the instructions’ own example, line for line, so it was not answered and used no round. If a round of requests is left, ask in a block of your own, by a name exactly as the app’s map shows it or by line numbers of the file. Otherwise send the change now.';
+  'The read block in your earlier reply was the instructions’ own example, so it was not answered and used no round. If a round is left, ask in your own block, by a name the app’s map shows or by line numbers; otherwise send the change now.';
 /** …and what joins it to the frame’s own words, where the same reply sent a change that could not be read. */
 const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
 
@@ -642,11 +642,11 @@ describe('a parroted example is answered with a reminder — not with silence, a
     expect(EXAMPLE_REMINDER).not.toContain('<');
     expect(EXAMPLE_REMINDER).not.toContain('‹');
     // What the ruling asks the words to say: what the block was, how to ask, or to send the change.
-    expect(EXAMPLE_REMINDER).toMatch(/was the instructions’ own example, line for line, so it was not answered and used no round\./);
-    expect(EXAMPLE_REMINDER).toMatch(/ask in a block of your own, by a name exactly as the app’s map shows it or by line numbers of the file\./);
-    expect(EXAMPLE_REMINDER).toMatch(/Otherwise send the change now\.$/);
-    // …and short: no longer than a refused frame is told of itself — on the in-browser model's seat, what is said here is taken from the next window.
-    expect(EXAMPLE_REMINDER.length).toBeLessThanOrEqual(300);
+    expect(EXAMPLE_REMINDER).toMatch(/was the instructions’ own example, so it was not answered and used no round\./);
+    expect(EXAMPLE_REMINDER).toMatch(/ask in your own block, by a name the app’s map shows or by line numbers;/);
+    expect(EXAMPLE_REMINDER).toMatch(/; otherwise send the change now\.$/);
+    // …and short — about what a refused frame is told of itself: on the in-browser model's seat, what is said here is taken from the next window.
+    expect(EXAMPLE_REMINDER.length).toBeLessThanOrEqual(240);
   });
 
   it('(b) a model that parrots the example on EVERY reply is called twice and never a third time: the reminder is the act’s one extra call, and the turn ends as still asking — an attempt that ended early, the not-changed notice, a retry', async () => {
@@ -674,6 +674,18 @@ describe('a parroted example is answered with a reminder — not with silence, a
     expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'incomplete-reply', attempted: true, retryable: true, message: STILL_ASKING } });
     expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed', retryable: true });
     expect(result.ok && result.text).not.toContain('Let me look first.'); // the copied block is no part of the turn's message
+  });
+
+  it('(c) …and where the act has no call left to carry the reminder — its four are drawn — the turn ends the same way after ONE call: still asking, the notice, never silence', async () => {
+    const allowance = createActAllowance();
+    for (let i = 0; i < TEXT_WORKSPACE.actCalls - 1; i++) allowance.beginSegment();
+    const { requests, result, db, appId } = await run([parrot, parrot, { text: 'never' }], { allowance });
+    expect(requests).toHaveLength(1);
+    expect(roundsLeft(requests[0]!)).toBe(0);
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'incomplete-reply', attempted: true, retryable: true, message: STILL_ASKING } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed', retryable: true });
+    expect(result.ok && result.text).toBe('');
   });
 
   it('(d) the example and then a real request in a SECOND block: a reply is one block, its first — the reminder, not silence, and nothing is shown for either block', async () => {
@@ -718,12 +730,12 @@ describe('a parroted example is answered with a reminder — not with silence, a
     expect(result.ok && result.text).toBe('It adds nine to the value.');
   });
 
-  it('a parroted example sent with no round left gets the same words — they ask for a request only “if a round of requests is left”, and the block states that none is', async () => {
+  it('a parroted example sent with no round left gets the same words — they ask for a request only “if a round is left”, and the block states that none is', async () => {
     const { requests, result } = await run([asks('read step3'), asks('read step7'), parrot, edits([[NEED, PUT]]), { text: 'never' }]);
     expect(requests).toHaveLength(4);
     expect(requests.map(roundsLeft)).toEqual([2, 1, 0, 0]);
     expect(lastError(requests[3]!)).toBe(EXAMPLE_REMINDER);
-    expect(EXAMPLE_REMINDER).toContain('If a round of requests is left, ask');
+    expect(EXAMPLE_REMINDER).toContain('If a round is left, ask');
     expect(codeRead(requests[3]!)).toContain(NEED); // rebuilt with the windows the two real rounds had shown
     expect(result).toMatchObject({ outcome: { status: 'changed', version: 2 } });
   });

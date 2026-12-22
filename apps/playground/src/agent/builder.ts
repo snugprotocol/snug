@@ -379,14 +379,15 @@ const STILL_ASKING = 'the model was still asking to see parts of the app when th
  * was, how to ask, or to send the change. Host words, in code like the sentence for a request made
  * with no round left, and carried the same way (the follow-up's own block): they hold no tag a
  * prompt's block would defang, and nothing of the app. They are worded to be true wherever they
- * are sent: with a round left or none (they ask for a request only "if a round of requests is
- * left", and the block states the number); again on the call rebuilt after a round ("your earlier
- * reply"); and of a block that asked, in earnest, for exactly what the example asks — it is told
- * why it was not answered, and can ask in another way. And they are SHORT: on the in-browser
- * model's seat every character said here is taken from the window a request made next is shown.
+ * are sent: with a round left or none (they ask for a request only "if a round is left", and the
+ * block states the number); again on the call rebuilt after a round ("your earlier reply"); and of
+ * a block that asked, in earnest, for exactly what the example asks — it is told why it was not
+ * answered, and can ask in another way. And they are SHORT: on the in-browser model's seat every
+ * character said here is taken from the window a request made next is shown in (at twice this
+ * length that request was answered "there is no room left").
  */
 const PARROTED_EXAMPLE =
-  'The read block in your earlier reply was the instructions’ own example, line for line, so it was not answered and used no round. If a round of requests is left, ask in a block of your own, by a name exactly as the app’s map shows it or by line numbers of the file. Otherwise send the change now.';
+  'The read block in your earlier reply was the instructions’ own example, so it was not answered and used no round. If a round is left, ask in your own block, by a name the app’s map shows or by line numbers; otherwise send the change now.';
 /** …and what joins those words to the frame's own, where the same reply sent a change the frame could not read. */
 const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
 
