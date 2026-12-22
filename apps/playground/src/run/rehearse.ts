@@ -276,6 +276,12 @@ async function observe(
   if (signal?.aborted === true || !deps.hostPresent()) return undefined;
   const driver = await openSnapshot(deps, appId, snapshot);
   if (driver === undefined) return undefined;
+  // The open awaited, and a stop that landed meanwhile fires no listener added after it: asked
+  // again here, before any frame is mounted, so a stopped turn does not wait a rehearsal out.
+  if (signal?.aborted === true) {
+    await driver.close().catch(() => undefined);
+    return undefined;
+  }
 
   const nonce = deps.mintNonce();
   const reports: BootReport[] = [];

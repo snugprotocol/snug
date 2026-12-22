@@ -514,6 +514,45 @@ describe('AC2 — a rehearsal has no side effects', () => {
     expect((await pending).verdict).toBe('unverified');
     expect(rehearsalMountStore.get()).toBeUndefined();
   });
+
+  it('a stop that lands while the throwaway copy is being opened ends it there: no frame is ever mounted and the copy is closed', async () => {
+    await renderHost();
+    const controller = new AbortController();
+    let mounts = 0;
+    const unsubscribe = rehearsalMountStore.subscribe(() => {
+      if (rehearsalMountStore.get() !== undefined) mounts += 1;
+    });
+    let closed = 0;
+    const started = performance.now();
+    const pending = rehearseUpdate(
+      { appId, candidateHtml: CANDIDATE, baselineHtml: CURRENT, signal: controller.signal },
+      deps({
+        newThrowaway: () => {
+          const driver = createDbDriver({ backend: createMemoryBackend(), locateWasm });
+          snapshots.push(driver);
+          const handle = driver.handle.bind(driver);
+          const close = driver.close.bind(driver);
+          // The stop lands DURING the open: after the rehearsal's first look at the signal.
+          driver.handle = async (namespace, frame) => {
+            const answer = await handle(namespace, frame);
+            controller.abort();
+            return answer;
+          };
+          driver.close = async () => {
+            closed += 1;
+            await close();
+          };
+          return driver;
+        },
+      }),
+    );
+    expect((await pending).verdict).toBe('unverified');
+    unsubscribe();
+    expect(mounts).toBe(0);
+    expect(closed).toBe(1);
+    // Not the 10 s limit, nor the wait for a frame to go: nothing was mounted to wait for.
+    expect(performance.now() - started).toBeLessThan(TIMING.unmountWaitMs);
+  });
 });
 
 describe('reporter text is untrusted', () => {
