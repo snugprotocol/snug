@@ -74,7 +74,7 @@ import { getUserDb } from '../state/userdb.js';
 import { initialLlmInspectorState, llmInspectorReduce, type LlmInspectorState } from '../run/llmInspector.js';
 import { rehearseUpdate } from '../run/rehearse.js';
 import { patchSession, peekThreadSession, stopThread, useThreadSession, type ThreadSession } from './threadSessions.js';
-import { LAST_REPLY_NOTE_HEADING, buildAppTurnContext } from './appContext.js';
+import { HUB_HEARD_META_KEY, LAST_REPLY_NOTE_HEADING, buildAppTurnContext } from './appContext.js';
 import { buildIntentTurnContext } from './intentContext.js';
 import { classifierApplies, routeChatMessage, type ChatRoute, type RoutedLane } from './chatRouter.js';
 import { HOST_CONTEXT_CAPS } from './promptBudget.js';
@@ -109,6 +109,7 @@ import {
   type BuildResult,
   type BuildStep,
 } from './builder.js';
+import { createActAllowance } from './turnHarness.js';
 import { CHECKING_UPDATE_ACTIVITY, attemptedChange, metaToUpdateNotice, noticeForOutcome, unchangedOutcome, type ActTried, type BuildOutcome, type UpdateNotice } from './turnOutcome.js';
 
 export interface ChatMessage {
@@ -273,6 +274,14 @@ export interface BuilderChat {
    */
   retryUpdate: (messageId: number) => void;
   /**
+   * The stopped-early notice's continue action (AC22): the act behind that agent message ran out of
+   * what one request may spend, with its edits kept. Continuing is a NEW user act in the same
+   * thread, in the host's own fixed words (`CONTINUE_UPDATE_MESSAGE`) — the history already holds
+   * the request and the host's note that the app was updated and the turn not finished. Does
+   * nothing under a message whose notice is not continuable.
+   */
+  continueUpdate: (messageId: number) => void;
+  /**
    * Apply a staged data-write proposal (ADR-0019 D8). THE ONLY path from the chat to the
    * user's data, and it re-validates before executing — the model cannot reach it.
    */
@@ -348,8 +357,20 @@ export interface UseBuilderChatOptions {
   onProviderNetError?: (appId: string, code: string) => void;
 }
 
+/**
+ * What the stopped-early notice's CONTINUE sends (AC22): the host's own words, fixed — a new user
+ * message like any other, shown in the person's bubble and stored on its row.
+ */
+export const CONTINUE_UPDATE_MESSAGE = 'Continue the change you were making.';
+
 /** Persisted message meta shape (owned here; the DB stores it as opaque JSON). */
 interface PersistedMeta {
+  /**
+   * A USER row only (slice 14, carried item 3): this turn's stream reached the hub — which was
+   * told the note on the last reply, in the turn's wire context — and no reply of it was stored.
+   * Read by `buildAppTurnContext`, which stops repeating that note (`lastReplyNote`).
+   */
+  [HUB_HEARD_META_KEY]?: true;
   artifact?: { appId: string; version?: number; displayName: string };
   wireText?: string;
   /** The VALIDATED render directive — the only directive shape that persists (M1). */
@@ -997,6 +1018,10 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       const turn: { userDbId?: number; artifact?: ArtifactEvent; installedV1: boolean; brainKind?: AdapterKind; fetched?: ChatFetchFact[] } = {
         installedV1: false,
       };
+      // ONE ALLOWANCE PER USER ACT (AC17): every model call this send makes — a lane's turn and the
+      // builder turn it hands over to alike — draws from this one pool of segments, round trips and
+      // prompt tokens. A retry or a continue is a new send, and so a new act with its own.
+      const allowance = createActAllowance();
       // AC10: nothing is known about this turn's brain until the builder stamps it. The stamp is
       // this turn's own object, seated as its session's — the guard reads it through the session.
       const demoStamp: DemoTurnStamp = { demo: false, refused: false };
@@ -1206,10 +1231,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             // resolved — sends the code whole or the app's map, from that model's limits.
             ...(serverTurn ? { subscription: true } : {}),
           });
-        const turnContext =
+        /** This turn's own gather — asked again when the builder rebuilds its block from the database. */
+        const gatherContext = (): ReturnType<typeof buildAppTurnContext> =>
           route === undefined
-            ? await builderContext()
-            : await buildIntentTurnContext(db, contextTarget, route.intent, threadId, door !== undefined ? { shared: door.shared, now: door.now } : undefined);
+            ? builderContext()
+            : buildIntentTurnContext(db, contextTarget, route.intent, threadId, door !== undefined ? { shared: door.shared, now: door.now } : undefined);
+        const turnContext = await gatherContext();
         const { contextBlock: laneBlock, history } = turnContext;
         // PR-5 (D-PR5-20): what the fetch came to joins the turn's context ONCE, as a host line after the lane's block.
         const laneContext = fetchContextLine === undefined ? laneBlock : laneBlock === undefined ? fetchContextLine : `${laneBlock}\n\n${fetchContextLine}`;
@@ -1364,8 +1391,11 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
          * sent is the change: `lastLanded` says whether that one made it.
          */
         const hub = { called: 0, sent: 0, landed: 0, lastLanded: false };
+        /** The hub's stream carried something to this page: the turn reached the hub (carried item 3). */
+        let hubSpoke = false;
         const handlers: BuildHandlers = {
           onDelta: (delta) => {
+            if (serverTurn) hubSpoke = true;
             setActivity(undefined);
             session.streamAccum += delta;
             patchMessage(agentId, (m) => ({ displayText: m.displayText + delta }));
@@ -1373,6 +1403,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           onKnowledge: () => setKnowledgeEpoch(),
           onArtifact: (artifact) => {
             if (serverTurn) {
+              hubSpoke = true;
               // F4 client-authoritative: the hub's artifact store is a transient
               // cache — pull the HTML and write it into the user DB ourselves.
               setActivity('saving the app into your snug file…');
@@ -1414,6 +1445,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           },
           onStep: (step: BuildStep) => {
             // Subscription mode: the hub's steps are all this page sees of its model's calls.
+            if (serverTurn) hubSpoke = true;
             if (serverTurn && step.phase === 'start' && isFileTool(step.tool)) hub.called += 1;
             setSteps((current) => applyStep(current, step));
           },
@@ -1439,9 +1471,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             history,
             ...(laneTools !== undefined ? { tools: laneTools } : {}),
             // AC5: the parts a repair round rebuilds the block from — only where the block is the builder's own.
-            ...(turnContext.app !== undefined && fetchContextLine === undefined ? { app: turnContext.app } : {}),
+            // AC17: and the way to read them AGAIN from the database, for a segment that starts fresh.
+            ...(turnContext.app !== undefined && fetchContextLine === undefined ? { app: turnContext.app, refreshApp: async () => (await gatherContext()).app } : {}),
             // AC5: the classifier called this a change request — what earns the one follow-up.
             ...(route?.lane === 'feature' ? { changeRequested: true } : {}),
+            // AC17: the act's one pool.
+            allowance,
           },
           handlers,
           controller.signal,
@@ -1463,7 +1498,15 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             const laneText = result.text !== '' ? result.text : session.streamAccum;
             if (laneText !== '') handlers.onDelta?.('\n\n');
             const built = await agent.send(
-              { message: wire, ...(full.contextBlock !== undefined ? { contextBlock: full.contextBlock } : {}), history, ...(full.app !== undefined ? { app: full.app } : {}), changeRequested: true },
+              {
+                message: wire,
+                ...(full.contextBlock !== undefined ? { contextBlock: full.contextBlock } : {}),
+                history,
+                ...(full.app !== undefined ? { app: full.app, refreshApp: async () => (await builderContext()).app } : {}),
+                changeRequested: true,
+                // The SAME allowance the lane's turn drew from: the hand-over is one more segment of this act.
+                allowance,
+              },
               handlers,
               controller.signal,
             );
@@ -1486,6 +1529,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           const tried: ActTried = { fileCalls: Math.max(hub.called, hub.sent) };
           /** The hub's last write — the change itself — did not make it into the file's side. */
           const lastLost = hub.sent > 0 && !hub.lastLanded;
+          /**
+           * …or the hub's turn did not END: its stream dropped, or it failed, after a write had
+           * landed (carried item 2). What landed is kept and proven like any other change, and the
+           * turn says it stopped early — as a direct turn the provider failed mid-way does.
+           */
+          const early = lastLost || !result.ok ? { stoppedEarly: 'failed' as const } : {};
           const notSaved = (existing: boolean): BuildOutcome =>
             unchangedOutcome({
               reason: 'failed',
@@ -1505,14 +1554,14 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
               committed.status === 'unchanged' && lastLost
                 ? notSaved(true)
                 : // A version saved from an EARLIER write, the last one lost: the change is kept and the turn says it stopped early.
-                  outcomeOfCommit(committed, { edits: hub.landed, tried, ...(lastLost ? { stoppedEarly: 'failed' as const } : {}) });
+                  outcomeOfCommit(committed, { edits: hub.landed, tried, ...early });
           } else {
             // A turn that CREATES the app wrote each artifact as it arrived (no draft): the version
             // is its last write's — or what the hub sent was not saved — or it sent nothing at all.
             const written = turn.artifact;
             outcome =
               hub.landed > 0 && written?.version !== undefined
-                ? { status: 'changed', appId: written.artifactId, displayName: written.displayName, version: written.version, edits: hub.landed, ...(lastLost ? { stoppedEarly: 'failed' as const } : {}) }
+                ? { status: 'changed', appId: written.artifactId, displayName: written.displayName, version: written.version, edits: hub.landed, ...early }
                 : hub.sent > 0
                   ? notSaved(false)
                   : unchangedOutcome({ reason: 'no-change', attempted: attemptedChange(tried), existing: false });
@@ -1522,6 +1571,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // change kept from a turn that stopped early says that. A demo turn's refusal is its reply.
         const notice = refusedUnsent || demoStamp.refused ? undefined : noticeForOutcome(outcome);
         if (notice !== undefined) patchMessage(agentId, { notice });
+        /** Whether this turn's reply went into the file — a stored reply is what a later note is about. */
+        let replyStored = false;
 
         if (result.ok) {
           /**
@@ -1727,6 +1778,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
               ...(turn.installedV1 ? { pinned: true } : {}),
               ...(meta !== undefined ? { meta } : {}),
             });
+            replyStored = true;
             // R-M5: hand the card the row it now lives on, so approve/decline can persist
             // their outcome instead of leaving a reload to re-offer an applied change.
             if (stagedProposal.current !== undefined) {
@@ -1770,6 +1822,22 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             error: { code: result.code, message: result.message, retryable: result.retryable },
           });
         }
+        /**
+         * THE HUB HAS BEEN TOLD (carried item 3). This turn's wire context carried the note on the
+         * thread's last stored reply, its stream reached the hub — the hub answered, or its stream
+         * said something, or dropped once open — and no reply of this turn is in the file. The hub's
+         * own last reply is now one this file never stored, and the note is not about it: the
+         * person's row is marked, and `buildAppTurnContext` stops repeating the note. A turn that
+         * never reached the hub (the network failed; the hub refused the request outright) marks
+         * nothing: the next turn still carries it. Errs toward saying it again, never toward silence.
+         */
+        const hubHeard = serverTurn && (result.ok || hubSpoke || result.code === 'STREAM_DROPPED');
+        if (hubNote !== undefined && hubHeard && !replyStored && turn.userDbId !== undefined) {
+          db.updateChatMessageMeta(turn.userDbId, {
+            ...(turn.fetched !== undefined ? { fetched: turn.fetched } : {}),
+            [HUB_HEARD_META_KEY]: true,
+          } satisfies PersistedMeta);
+        }
       })()
         .catch(() => {
           patchMessage(agentId, {
@@ -1798,6 +1866,16 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         send(asked.displayText, asked.wireText, sentOptions.get(session)?.get(asked.id));
         return;
       }
+    },
+    [session, send],
+  );
+
+  const continueUpdate = useCallback(
+    (messageId: number): void => {
+      // Only where the notice offers it: a continue under any other message is no act at all.
+      const under = session.store.get().messages.find((message) => message.id === messageId);
+      if (under?.role !== 'agent' || under.notice?.continuable !== true) return;
+      send(CONTINUE_UPDATE_MESSAGE);
     },
     [session, send],
   );
@@ -2083,6 +2161,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
     send,
     stop,
     retryUpdate,
+    continueUpdate,
     approveDataWrite,
     declineDataWrite,
     approveAccessWrite,

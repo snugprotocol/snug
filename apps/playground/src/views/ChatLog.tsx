@@ -27,7 +27,7 @@ import { UsageLimitMessage } from '../ui/UsageLimitMessage.js';
 import { AuthChoiceCard } from './AuthChoiceCard.js';
 import { ReportErrorLink } from '../feedback/ReportErrorLink.js';
 import { StatusLine, type StatusPhase } from './StatusLine.js';
-import { UpdateChecking, UpdateNotice } from './UpdateNotice.js';
+import { TurnActivity, UpdateChecking, UpdateNotice } from './UpdateNotice.js';
 
 export interface ChatLogProps {
   messages: ChatMessage[];
@@ -41,8 +41,10 @@ export interface ChatLogProps {
    */
   steps?: BuildStepView[];
   /**
-   * Tool activity label — retained for callers; not rendered as copy, with ONE exception: while a
-   * new version's start-up check runs, the log says it is checking (TASK-20261221-proven-updates AC5).
+   * Tool activity label — retained for callers; not rendered as copy, with these exceptions
+   * (TASK-20261221-proven-updates): while a new version's start-up check runs, the log says it is
+   * checking (AC5); and the turn harness's own labels — reading the app, searching it, continuing
+   * with a fresh context — are shown as they are (AC21; `SHOWN_ACTIVITIES`).
    */
   activity?: string | undefined;
   /**
@@ -118,6 +120,11 @@ export interface ChatLogProps {
    * behind that agent message was asked. Absent ⇒ the notice offers no act.
    */
   onRetryUpdate?: (messageId: number) => void;
+  /**
+   * The stopped-early notice's continue (TASK-20261221-proven-updates AC22): carry on with the
+   * change the turn behind that agent message left unfinished. Absent ⇒ the notice offers no act.
+   */
+  onContinueUpdate?: (messageId: number) => void;
 }
 
 /**
@@ -164,6 +171,7 @@ export function ChatLog({
   onApproveAccessWrite,
   onDeclineAccessWrite,
   onRetryUpdate,
+  onContinueUpdate,
 }: ChatLogProps): ReactElement {
   // Under a platform-pinned HOST brain the chat has no classifier and no `schedule` lane
   // (TASK-20261009 P2): the deterministic offer is the route, and its line says so.
@@ -192,7 +200,12 @@ export function ChatLog({
             ) : null}
             {/* AC5: a turn that tried to change the app and did not — or did, but stopped early, or changed only its database — says so, in plain text; a retry where asking again can help. */}
             {message.role === 'agent' && message.notice !== undefined ? (
-              <UpdateNotice notice={message.notice} busy={busy} onRetry={onRetryUpdate !== undefined ? () => onRetryUpdate(message.id) : undefined} />
+              <UpdateNotice
+                notice={message.notice}
+                busy={busy}
+                onRetry={onRetryUpdate !== undefined ? () => onRetryUpdate(message.id) : undefined}
+                onContinue={onContinueUpdate !== undefined ? () => onContinueUpdate(message.id) : undefined}
+              />
             ) : null}
             {message.directiveNote !== undefined ? <div className="hint">{message.directiveNote}</div> : null}
             {/* TASK-20261010-host-broker PR-5 (D-PR5-20; G5-17): what *fetch new data first* came to — the host's words, from the facts, on the person's own message. */}
@@ -395,6 +408,7 @@ export function ChatLog({
       */}
       <ProviderConfirmCard />
       <UpdateChecking activity={activity} busy={busy} />
+      <TurnActivity activity={activity} busy={busy} />
       <StatusLine phase={phase} active={busy} />
     </div>
   );

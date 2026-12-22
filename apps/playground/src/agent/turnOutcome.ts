@@ -87,6 +87,12 @@ export type BuildOutcome =
        * "not changed" frame, and no retry is offered (`schema-only` in the chat).
        */
       schemaOnly?: true;
+      /**
+       * The turn was CREATING the app: none existed before it, and none was saved. Carried to the
+       * notice and the stored row so the next turn's history says what happened to a first build
+       * ("no app was saved"), never that an app which does not exist "was NOT changed".
+       */
+      noApp?: true;
     };
 
 // ------------------------------------------------------------------ what counts as an attempt
@@ -189,6 +195,7 @@ export function unchangedOutcome(input: UnchangedInput): Extract<BuildOutcome, {
     // The database changed; the code was not touched. Asking again would only run the same change twice.
     return { status: 'unchanged', reason: input.reason, attempted: input.attempted, message: SCHEMA_ONLY_SENTENCE, retryable: false, schemaChanged: true, schemaOnly: true };
   }
+  const noApp = !input.existing;
   const words =
     input.hold !== undefined
       ? input.hold.message.replace(NOT_INSTALLED, '')
@@ -203,6 +210,7 @@ export function unchangedOutcome(input: UnchangedInput): Extract<BuildOutcome, {
     retryable: input.retryable ?? input.hold?.kind !== 'app-deleted',
     ...(input.hold !== undefined ? { hold: input.hold } : {}),
     ...(input.schemaChanged === true ? { schemaChanged: true as const } : {}),
+    ...(noApp ? { noApp: true as const } : {}),
   };
 }
 
@@ -221,6 +229,14 @@ export interface UpdateNotice {
   message: string;
   retryable: boolean;
   schemaChanged?: true;
+  /**
+   * `stopped-early` only (AC22): the act ran out of what one request may spend with its edits
+   * kept, and the work can be CONTINUED — a new request in the same thread, not the same words
+   * again (`retryable` is false beside it).
+   */
+  continuable?: true;
+  /** `not-changed` only: the turn was creating the app and none was saved (`BuildOutcome.noApp`). */
+  noApp?: true;
 }
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -230,6 +246,15 @@ export function noticeForOutcome(outcome: BuildOutcome | undefined): UpdateNotic
   if (outcome === undefined) return undefined;
   if (outcome.status === 'changed') {
     if (outcome.stoppedEarly === undefined) return undefined;
+    if (outcome.stoppedEarly === 'allowance') {
+      // AC22: what the act made is kept and proven; the rest is one "continue" away.
+      return {
+        kind: 'stopped-early',
+        message: `your app was updated to version ${outcome.version}, but the turn reached the limit of one request and stopped early after ${plural(outcome.edits, 'edit')} — continue to carry on`,
+        retryable: false,
+        continuable: true,
+      };
+    }
     const how = outcome.stoppedEarly === 'cut-off' ? 'the reply was cut off by the output limit' : 'the turn stopped early';
     return {
       kind: 'stopped-early',
@@ -245,6 +270,7 @@ export function noticeForOutcome(outcome: BuildOutcome | undefined): UpdateNotic
     message: outcome.message,
     retryable: outcome.retryable,
     ...(outcome.schemaChanged === true ? { schemaChanged: true as const } : {}),
+    ...(outcome.noApp === true ? { noApp: true as const } : {}),
   };
 }
 
@@ -256,11 +282,11 @@ export function metaToUpdateNotice(meta: unknown): UpdateNotice | undefined {
   if (typeof meta !== 'object' || meta === null) return undefined;
   const stored = (meta as { update?: unknown }).update;
   if (typeof stored !== 'object' || stored === null) return undefined;
-  const { kind, reason, message, retryable, schemaChanged } = stored as Record<string, unknown>;
+  const { kind, reason, message, retryable, schemaChanged, continuable, noApp } = stored as Record<string, unknown>;
   if (typeof message !== 'string') return undefined;
   const text = oneLine(message, NOTICE_MAX_CHARS);
   if (text === '') return undefined;
-  if (kind === 'stopped-early') return { kind, message: text, retryable: retryable === true };
+  if (kind === 'stopped-early') return { kind, message: text, retryable: retryable === true, ...(continuable === true ? { continuable: true as const } : {}) };
   // Nothing failed, so there is nothing to ask again for — whatever the row says.
   if (kind === 'schema-only') return { kind, message: text, retryable: false };
   if (kind !== 'not-changed') return undefined;
@@ -271,6 +297,7 @@ export function metaToUpdateNotice(meta: unknown): UpdateNotice | undefined {
     message: text,
     retryable: retryable === true,
     ...(schemaChanged === true ? { schemaChanged: true as const } : {}),
+    ...(noApp === true ? { noApp: true as const } : {}),
   };
 }
 
@@ -287,13 +314,30 @@ const HISTORY_WORDS: Record<UnchangedReason, string> = {
   stopped: 'the turn was stopped.',
 };
 
+/** The same, for a turn that was CREATING the app: there was no app to leave unchanged. */
+const FIRST_BUILD_HISTORY_WORDS: Record<UnchangedReason, string> = {
+  'no-change': 'the reply produced no app.',
+  'incomplete-reply': 'the reply was not a complete app, so nothing was installed.',
+  'cut-off': 'the reply was cut off by the output limit, so nothing was installed.',
+  held: 'the app did not pass the host’s checks, so it was not installed.',
+  refused: 'the request was not sent.',
+  failed: 'the turn failed before the app was saved.',
+  stopped: 'the turn was stopped.',
+};
+
 /**
  * What the next turn's history says after a stored reply whose change did not land — the reply
  * itself may claim it did. Built from the reason alone: the stored free text never reaches a model.
+ * A first build that saved nothing is told as that (`noApp`): no app exists to be "NOT changed".
  */
 export function historyNoteFor(notice: UpdateNotice): string {
   if (notice.kind === 'stopped-early') return '[Host note: the app WAS updated by this reply, but the turn stopped before it was finished.]';
   if (notice.kind === 'schema-only') return '[Host note: this reply changed the app’s database schema and did not change the app’s code — the code in the context is the code that runs.]';
+  if (notice.noApp === true) {
+    const built = FIRST_BUILD_HISTORY_WORDS[notice.reason ?? 'no-change'];
+    const applied = notice.schemaChanged === true ? ' But the database schema designed for it was applied: it is registered, and there is no app code yet.' : '';
+    return `[Host note: no app was saved by this reply — ${built}${applied}]`;
+  }
   const words = HISTORY_WORDS[notice.reason ?? 'no-change'];
   const schema = notice.schemaChanged === true ? ' But the database schema was changed, the code was not: the code in the context is the code that runs.' : '';
   return `[Host note: the app was NOT changed by this reply — ${words}${schema}]`;

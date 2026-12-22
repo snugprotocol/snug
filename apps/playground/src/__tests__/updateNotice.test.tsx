@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { CHECKING_UPDATE_ACTIVITY } from '../agent/turnOutcome.js';
+import { CHECKING_UPDATE_ACTIVITY, FRESH_CONTEXT_ACTIVITY, READING_APP_ACTIVITY, SEARCHING_APP_ACTIVITY } from '../agent/turnOutcome.js';
 import type { ChatMessage } from '../agent/useBuilderChat.js';
 import { ChatLog, type ChatLogProps } from '../views/ChatLog.js';
 
@@ -109,5 +109,74 @@ describe('while the start-up check runs', () => {
     expect(render({ messages: [user], busy: true, activity: 'writing the app file…' }).querySelector('[data-testid="update-checking"]')).toBeNull();
     act(() => root?.unmount());
     expect(render({ messages: [user], busy: false, activity: CHECKING_UPDATE_ACTIVITY }).querySelector('[data-testid="update-checking"]')).toBeNull();
+  });
+});
+
+// Slice 14 (AC22): a change kept from an act that ran out of its allowance offers to CONTINUE —
+// a new request, not the same words again.
+describe('the stopped-early notice’s continue action', () => {
+  const continuable: ChatMessage['notice'] = {
+    kind: 'stopped-early',
+    message: 'your app was updated to version 3, but the turn reached the limit of one request and stopped early after 12 edits — continue to carry on',
+    retryable: false,
+    continuable: true,
+  };
+
+  it('offers "continue" — and no "try again" — and names the message it sits under', () => {
+    const onContinueUpdate = vi.fn();
+    const onRetryUpdate = vi.fn();
+    const dom = render({ messages: [user, agent(continuable)], onContinueUpdate, onRetryUpdate });
+    const notice = dom.querySelector('[data-testid="update-notice"]')!;
+    expect(notice.getAttribute('data-kind')).toBe('stopped-early');
+    expect(notice.textContent).toContain('stopped early after 12 edits');
+    const buttons = [...notice.querySelectorAll('button')];
+    expect(buttons.map((button) => button.textContent)).toEqual(['continue']);
+    act(() => buttons[0]!.click());
+    expect(onContinueUpdate).toHaveBeenCalledWith(2);
+    expect(onRetryUpdate).not.toHaveBeenCalled();
+  });
+
+  it('no continue where the surface wired none, on a notice that is not continuable, or — disabled — while a turn is running', () => {
+    expect(render({ messages: [user, agent(continuable)] }).querySelector('[data-testid="update-notice"] button')).toBeNull();
+    act(() => root?.unmount());
+    const plain = render({
+      messages: [user, agent({ kind: 'stopped-early', message: 'your app was updated to version 3, but the turn stopped early after 2 edits — ask again to continue', retryable: true })],
+      onContinueUpdate: vi.fn(),
+      onRetryUpdate: vi.fn(),
+    });
+    expect([...plain.querySelectorAll('[data-testid="update-notice"] button')].map((button) => button.textContent)).toEqual(['try again']);
+    act(() => root?.unmount());
+    const busy = render({ messages: [user, agent(continuable)], onContinueUpdate: vi.fn(), busy: true });
+    expect((busy.querySelector('[data-testid="update-notice"] button') as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+// Slice 14 (AC21): the labels of a turn that works through a large app's map, or that the host
+// moved to a fresh context, are shown as they are — plain text, only while the turn runs.
+describe('what the turn harness is doing is said in the log', () => {
+  it.each([READING_APP_ACTIVITY, SEARCHING_APP_ACTIVITY, FRESH_CONTEXT_ACTIVITY])('"%s" is shown while the turn is busy, as plain text', (label) => {
+    const dom = render({ messages: [user], busy: true, activity: label });
+    const line = dom.querySelector('[data-testid="turn-activity"]');
+    expect(line?.textContent).toBe(label);
+    expect(line?.getAttribute('role')).toBe('status');
+    expect(dom.querySelector('[data-testid="update-checking"]')).toBeNull();
+  });
+
+  it('the labels are the three the Spec names', () => {
+    expect([READING_APP_ACTIVITY, SEARCHING_APP_ACTIVITY, FRESH_CONTEXT_ACTIVITY]).toEqual(['reading the app…', 'searching the app…', 'continuing with a fresh context…']);
+  });
+
+  it('not once the turn has ended, and never for a label that is only a signal', () => {
+    expect(render({ messages: [user], busy: false, activity: READING_APP_ACTIVITY }).querySelector('[data-testid="turn-activity"]')).toBeNull();
+    act(() => root?.unmount());
+    expect(render({ messages: [user], busy: true, activity: 'writing the app file…' }).querySelector('[data-testid="turn-activity"]')).toBeNull();
+    act(() => root?.unmount());
+    expect(render({ messages: [user], busy: true }).querySelector('[data-testid="turn-activity"]')).toBeNull();
+  });
+
+  it('the start-up check keeps its own line, once', () => {
+    const dom = render({ messages: [user], busy: true, activity: CHECKING_UPDATE_ACTIVITY });
+    expect(dom.querySelector('[data-testid="update-checking"]')?.textContent).toContain(CHECKING_UPDATE_ACTIVITY);
+    expect(dom.querySelector('[data-testid="turn-activity"]')).toBeNull();
   });
 });

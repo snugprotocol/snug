@@ -1025,6 +1025,7 @@ export default function RunView(): ReactElement {
             onResolveSchedule={chat.resolveSchedule}
             onResolveAccess={chat.resolveAccess}
             onRetryUpdate={chat.retryUpdate}
+            onContinueUpdate={chat.continueUpdate}
             onApproveAccessWrite={chat.approveAccessWrite}
             onDeclineAccessWrite={chat.declineAccessWrite}
           />
@@ -1594,6 +1595,8 @@ interface RailChatProps {
   onResolveAccess?: ResolveAccessCard;
   /** The not-changed notice's retry (TASK-20261221-proven-updates AC5) — the hook's `retryUpdate`. */
   onRetryUpdate?: (messageId: number) => void;
+  /** The stopped-early notice's continue (TASK-20261221-proven-updates AC22) — the hook's `continueUpdate`. */
+  onContinueUpdate?: (messageId: number) => void;
   /** The chat's cross-app card's acts (TASK-20261010-host-broker PR-5, D-PR5-14) — threaded through to `ChatLog`. */
   onApproveAccessWrite?: ChatLogProps['onApproveAccessWrite'];
   onDeclineAccessWrite?: ChatLogProps['onDeclineAccessWrite'];
@@ -1623,6 +1626,7 @@ export function RailChat({
   onResolveSchedule,
   onResolveAccess,
   onRetryUpdate,
+  onContinueUpdate,
   onApproveAccessWrite,
   onDeclineAccessWrite,
 }: RailChatProps): ReactElement {
@@ -1678,6 +1682,7 @@ export function RailChat({
           {...(onResolveSchedule !== undefined ? { onResolveSchedule } : {})}
           {...(onResolveAccess !== undefined ? { onResolveAccess } : {})}
           {...(onRetryUpdate !== undefined ? { onRetryUpdate } : {})}
+          {...(onContinueUpdate !== undefined ? { onContinueUpdate } : {})}
           {...(onApproveAccessWrite !== undefined ? { onApproveAccessWrite } : {})}
           {...(onDeclineAccessWrite !== undefined ? { onDeclineAccessWrite } : {})}
           phase="edit"

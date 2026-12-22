@@ -94,8 +94,10 @@ export interface AppTurnContext {
    * subscription mode the hub keeps its own, which never saw the note, so the caller puts this in
    * the turn's wire context (`LAST_REPLY_NOTE_HEADING`) until a newer reply is stored. A later turn
    * that stored only the person's message (it failed, perhaps before it reached the hub) does not
-   * end it: the hub has still not been told. A direct-mode turn needs nothing from it — the same
-   * note is already in `history`, after the reply it is about.
+   * end it: the hub has still not been told. One whose STREAM REACHED THE HUB does
+   * (`HUB_HEARD_META_KEY` on its row): the hub was told then, and its own last reply is by now one
+   * this file never stored, which the note is not about. A direct-mode turn needs nothing from
+   * it — the same note is already in `history`, after the reply it is about.
    */
   lastReplyNote?: string;
   /**
@@ -105,6 +107,14 @@ export interface AppTurnContext {
    */
   refusal?: AppHtmlTooLarge;
 }
+
+/**
+ * The host's marker on a stored USER row (its meta): that turn's stream reached the hub — with the
+ * note on the last reply in its wire context — and no reply of it was stored. Only `true` counts.
+ */
+export const HUB_HEARD_META_KEY = 'hubHeard';
+
+const hubHeard = (meta: unknown): boolean => typeof meta === 'object' && meta !== null && (meta as Record<string, unknown>)[HUB_HEARD_META_KEY] === true;
 
 /** The line above `lastReplyNote` where it rides outside the history: it says which reply the note is about. */
 export const LAST_REPLY_NOTE_HEADING = '### About your last reply in this conversation';
@@ -207,12 +217,15 @@ export async function buildAppTurnContext(
     used += content.length;
     history.unshift({ role: message.role === 'user' ? 'user' : 'assistant', content });
   }
-  // The newest stored REPLY, if it carries a notice: its note, for a transport that sends no history.
+  // The newest stored REPLY, if it carries a notice: its note, for a transport that sends no history
+  // — unless a turn AFTER that reply already reached the hub, which was told then.
   let newestReply: (typeof persisted)[number] | undefined;
+  let heardSince = false;
   for (let i = persisted.length - 1; i >= 0 && newestReply === undefined; i--) {
     if (persisted[i]!.role === 'assistant') newestReply = persisted[i];
+    else if (hubHeard(persisted[i]!.meta)) heardSince = true;
   }
-  const newestNotice = newestReply !== undefined ? metaToUpdateNotice(newestReply.meta) : undefined;
+  const newestNotice = newestReply !== undefined && !heardSince ? metaToUpdateNotice(newestReply.meta) : undefined;
   const told: Pick<AppTurnContext, 'lastReplyNote'> = newestNotice !== undefined ? { lastReplyNote: historyNoteFor(newestNotice) } : {};
 
   if (appId === undefined) return { history, ...told };

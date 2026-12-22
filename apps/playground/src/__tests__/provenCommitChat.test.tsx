@@ -362,7 +362,9 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
     await turn(chat, 'thr-hub-first', 'build me a ledger');
 
     expect(db.listApps()).toEqual([]);
-    const notice = { kind: 'not-changed', reason: 'failed', message: 'no app was saved — the app was built on the hub but could not be saved into your snug file', retryable: true };
+    // Slice 14 (carried item 4): the stored notice says no app existed (`noApp`), so what the next
+    // call is told is what happened to a FIRST BUILD — this row pinned "the app was NOT changed" before.
+    const notice = { kind: 'not-changed', reason: 'failed', message: 'no app was saved — the app was built on the hub but could not be saved into your snug file', retryable: true, noApp: true };
     expect(lastAgent(chat).displayText).toBe('I built your ledger.');
     expect(lastAgent(chat).notice).toEqual(notice);
     const stored = assistantRows('thr-hub-first');
@@ -375,7 +377,7 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
     stubHub([], {}, 'Sorry — let me try again.');
     await turn(reloaded, 'thr-hub-first', 'where is it?');
     expect(h.invoked[1]).toBe(
-      '### About your last reply in this conversation\n[Host note: the app was NOT changed by this reply — the turn failed before a new version was saved.]\n\n---\n\nwhere is it?',
+      '### About your last reply in this conversation\n[Host note: no app was saved by this reply — the turn failed before the app was saved.]\n\n---\n\nwhere is it?',
     );
   });
 
@@ -451,7 +453,7 @@ describe('subscription mode: an artifact the hub SENT is an attempt, whether or 
     await turn(chat, 'thr-hub-call-failed-first', 'build me a ledger');
 
     expect(db.listApps()).toEqual([]);
-    const notice = { kind: 'not-changed', reason: 'no-change', message: 'no app was saved — no change was produced', retryable: true };
+    const notice = { kind: 'not-changed', reason: 'no-change', message: 'no app was saved — no change was produced', retryable: true, noApp: true }; // slice 14, carried item 4
     expect(lastAgent(chat).notice).toEqual(notice);
     expect(metaToUpdateNotice(assistantRows('thr-hub-call-failed-first')[0]!.meta)).toEqual(notice);
   });
@@ -595,5 +597,204 @@ describe('direct mode: the builder’s typed hold reaches the message', () => {
     expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
     // A turn whose result is not ok stores no reply at all (deviation 6 of the slice).
     expect(assistantRows('thr-direct-failed-both')).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Slice 14 — the two hub items the conductor carried to it (Decisions, "Slices 11 and 14").
+
+/**
+ * A hub whose stream DROPS: `/invoke` is accepted and streams an artifact event per id in `sent`,
+ * then ends with no `done` — the reply never arrives. `/artifacts/:id` serves as in `stubHub`.
+ */
+function stubDroppingHub(sent: readonly string[], served: Readonly<Record<string, string>>): void {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === '/invoke') {
+      h.invoked.push(String((JSON.parse(String(init?.body ?? '{}')) as { message?: unknown }).message));
+      return sse([`event: delta\ndata: {"text":"Working on it"}\n\n`, ...sent.map((id) => `event: artifact\ndata: {"artifactId":"${id}","displayName":"Ledger"}\n\n`)]);
+    }
+    const id = url.startsWith('/artifacts/') ? url.slice('/artifacts/'.length) : '';
+    const html = served[id];
+    return html !== undefined ? new Response(html, { status: 200 }) : new Response('not found', { status: 404 });
+  });
+}
+
+/** A hub that cannot be reached at all: `/invoke` rejects before any response. */
+function stubUnreachableHub(): void {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input) === '/invoke') {
+      h.invoked.push(String((JSON.parse(String(init?.body ?? '{}')) as { message?: unknown }).message));
+      throw new TypeError('Failed to fetch');
+    }
+    return new Response('not found', { status: 404 });
+  });
+}
+
+/** A turn that fails stores no reply: wait for the thread to go idle instead of for a row. */
+async function failedTurn(chat: () => BuilderChat, text: string): Promise<void> {
+  const before = chat().messages.length;
+  act(() => chat().send(text));
+  await settleUntil(() => chat().messages.length >= before + 2 && !chat().busy && lastAgent(chat).streaming !== true, `failed turn "${text}" settled`);
+}
+
+describe('subscription mode: a hub draft that committed before the stream dropped says it stopped early (slice 14, carried item 2)', () => {
+  beforeEach(() => {
+    modeStore.set('subscription');
+  });
+
+  const STOPPED_EARLY = { kind: 'stopped-early', message: 'your app was updated to version 2, but the turn stopped early after 1 edit — ask again to continue', retryable: true };
+
+  it('an app that exists: the write that landed is ONE proven version, and the turn carries the stopped-early notice beside its error line', async () => {
+    stubDroppingHub(['art-a'], { 'art-a': HUB_A });
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-drop', app.appId);
+
+    await failedTurn(chat, 'show the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([2, 1]);
+    expect(db.getAppHtml(app.appId)).toBe(HUB_A);
+    expect(h.verifyCalls).toHaveLength(1);
+    const message = lastAgent(chat);
+    expect(message.error).toMatchObject({ code: 'STREAM_DROPPED' });
+    expect(message.artifact).toMatchObject({ version: 2 });
+    expect(message.notice).toEqual(STOPPED_EARLY);
+    // A turn whose result is not ok stores no reply (as in direct mode): the notice is the live turn's.
+    expect(assistantRows('thr-hub-drop')).toEqual([]);
+  });
+
+  it('a FIRST build that wrote its app before the drop says the same of version 1', async () => {
+    stubDroppingHub(['art-a'], { 'art-a': HUB_A });
+    const chat = renderChat('thr-hub-drop-first');
+
+    await failedTurn(chat, 'build me a ledger');
+
+    const apps = db.listApps();
+    expect(apps).toHaveLength(1);
+    expect(db.getAppHtml(apps[0]!.appId)).toBe(HUB_A);
+    expect(lastAgent(chat).error).toMatchObject({ code: 'STREAM_DROPPED' });
+    expect(lastAgent(chat).notice).toEqual({ ...STOPPED_EARLY, message: STOPPED_EARLY.message.replace('version 2', 'version 1') });
+  });
+
+  it('a stream that dropped before anything landed is not a change and earns no stopped-early notice', async () => {
+    stubDroppingHub([], {});
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-drop-none', app.appId);
+
+    await failedTurn(chat, 'show the total');
+
+    expect(db.listAppVersions(app.appId).map((v) => v.version)).toEqual([1]);
+    expect(lastAgent(chat).error).toMatchObject({ code: 'STREAM_DROPPED' });
+    expect(lastAgent(chat).notice).toBeUndefined();
+  });
+
+  it('a turn that ENDED with its last write landed is as before: changed, and no notice', async () => {
+    stubHub();
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat('thr-hub-whole', app.appId);
+    await turn(chat, 'thr-hub-whole', 'show the total');
+    expect(lastAgent(chat).notice).toBeUndefined();
+  });
+});
+
+describe('subscription mode: the note on the last reply ends once a later turn’s stream reached the hub (slice 14, carried item 3)', () => {
+  beforeEach(() => {
+    modeStore.set('subscription');
+  });
+
+  const ABOUT = '### About your last reply in this conversation';
+
+  /** A thread whose one stored reply claims a change that was never saved. */
+  async function threadWithANote(threadId: string): Promise<{ chat: () => BuilderChat; appId: string }> {
+    stubHub(['art-gone'], {});
+    const app = db.installApp({ displayName: 'Ledger', html: V1 });
+    const chat = renderChat(threadId, app.appId);
+    await turn(chat, threadId, 'show the total');
+    expect(lastAgent(chat).notice).toMatchObject({ kind: 'not-changed', reason: 'failed' });
+    return { chat, appId: app.appId };
+  }
+
+  it('a turn that reached the hub and whose reply was not kept HAS told the hub: the turn after it does not carry the note again', async () => {
+    const { chat } = await threadWithANote('thr-hub-heard');
+
+    // Turn 2 reaches the hub — which is told, in this turn's wire context — and its stream drops.
+    vi.restoreAllMocks();
+    stubDroppingHub([], {});
+    await failedTurn(chat, 'what does it show?');
+    expect(h.invoked[1]).toContain(ABOUT);
+    expect(assistantRows('thr-hub-heard')).toHaveLength(1); // no reply of turn 2 was stored
+
+    // Turn 3: the hub's real last reply is one this file never stored — the note is about the one before it.
+    vi.restoreAllMocks();
+    stubHub([], {}, 'It shows 0.');
+    await turn(chat, 'thr-hub-heard', 'and now?');
+    expect(h.invoked[2]).not.toContain(ABOUT);
+    expect(h.invoked[2]).not.toContain('[Host note:');
+    expect(h.invoked[2]!.endsWith('\n\n---\n\nand now?')).toBe(true);
+  });
+
+  it('…and that holds through a reload: the marker is in the file, on the person’s own row', async () => {
+    const { chat, appId } = await threadWithANote('thr-hub-heard-reload');
+    vi.restoreAllMocks();
+    stubDroppingHub([], {});
+    await failedTurn(chat, 'what does it show?');
+
+    const reloaded = await reload('thr-hub-heard-reload', appId);
+    // The person's message reads back as it was written.
+    expect(reloaded().messages.filter((m) => m.role === 'user').map((m) => m.displayText)).toEqual(['show the total', 'what does it show?']);
+    vi.restoreAllMocks();
+    stubHub([], {}, 'It shows 0.');
+    await turn(reloaded, 'thr-hub-heard-reload', 'and now?');
+    expect(h.invoked[2]).not.toContain(ABOUT);
+  });
+
+  it('a turn the hub ANSWERED with no words — nothing to store — has told it too', async () => {
+    const { chat } = await threadWithANote('thr-hub-heard-empty');
+
+    vi.restoreAllMocks();
+    stubHub([], {}, '');
+    await failedTurn(chat, 'what does it show?');
+    expect(h.invoked[1]).toContain(ABOUT);
+    expect(lastAgent(chat).error).toBeUndefined();
+    expect(assistantRows('thr-hub-heard-empty')).toHaveLength(1);
+
+    vi.restoreAllMocks();
+    stubHub([], {}, 'It shows 0.');
+    await turn(chat, 'thr-hub-heard-empty', 'and now?');
+    expect(h.invoked[2]).not.toContain(ABOUT);
+  });
+
+  it('a turn that never reached the hub does NOT end the note: the next turn still carries it', async () => {
+    const { chat } = await threadWithANote('thr-hub-unheard');
+
+    vi.restoreAllMocks();
+    stubUnreachableHub();
+    await failedTurn(chat, 'what does it show?');
+    expect(lastAgent(chat).error).toMatchObject({ code: 'NETWORK_ERROR' });
+
+    vi.restoreAllMocks();
+    stubHub([], {}, 'It shows 0.');
+    await turn(chat, 'thr-hub-unheard', 'and now?');
+    expect(h.invoked[2]).toContain(`${ABOUT}\n[Host note: the app was NOT changed by this reply — the turn failed before a new version was saved.]`);
+  });
+
+  it('a hub that refused the request outright (it answered, and ran nothing) has not been told either', async () => {
+    const { chat } = await threadWithANote('thr-hub-refused');
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === '/invoke') {
+        h.invoked.push(String((JSON.parse(String(init?.body ?? '{}')) as { message?: unknown }).message));
+        return new Response(JSON.stringify({ code: 'RATE_LIMITED', message: 'slow down', retryable: true }), { status: 429 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    await failedTurn(chat, 'what does it show?');
+    expect(lastAgent(chat).error).toMatchObject({ code: 'RATE_LIMITED' });
+
+    vi.restoreAllMocks();
+    stubHub([], {}, 'It shows 0.');
+    await turn(chat, 'thr-hub-refused', 'and now?');
+    expect(h.invoked[2]).toContain(ABOUT);
   });
 });
