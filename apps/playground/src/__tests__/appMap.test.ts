@@ -469,6 +469,8 @@ describe('performance — linear, tens of milliseconds for 1 MB (AC16)', () => {
     ['json that fails late, nested', `<script>x=${'[1,'.repeat(300_000)}f()`],
     ['one base64 run', base64Run(1_000_000)],
     ['regex-looking slashes', `<script>${'=/[/'.repeat(250_000)}`],
+    ['white space after `function`', `<script>export default function${' '.repeat(1_000_000)}(){}</script>`],
+    ['line breaks after `function*`', `<script>function*${'\n'.repeat(1_000_000)}(){}</script>`],
   ])('hostile to the scanner — 1 MB of %s — still returns promptly', (_label, html) => {
     const start = performance.now();
     const map = buildAppMap(html);

@@ -292,8 +292,12 @@ interface RawEntry {
   end: number;
 }
 
-/** A declaration at the start of a statement: 1 `function`, 2 `class`, 3 the name. */
-const DECLARATION = /(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(function)(?![\w$])\s*\*?\s*|(class)\s+|(?:const|let|var)\s+)([A-Za-z_$][\w$]*)/y;
+/**
+ * A declaration at the start of a statement: 1 `function`, 2 `class`, 3 the name. The white space
+ * around a generator's `*` is ONE run unless the `*` is there (`\s*(?:\*\s*)?`): two adjacent
+ * `\s*` around an optional `*` try every split of a long run, which is quadratic.
+ */
+const DECLARATION = /(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(function)(?![\w$])\s*(?:\*\s*)?|(class)\s+|(?:const|let|var)\s+)([A-Za-z_$][\w$]*)/y;
 /** On a declaration's first line: its value is a function. */
 const FUNCTION_VALUED = /=>|\bfunction\b|\b(?:memo|forwardRef|useCallback)\s*\(/;
 const PASCAL_CASE = /^[A-Z][A-Za-z0-9]*[a-z]/;
