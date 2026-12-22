@@ -324,12 +324,28 @@ describe('fallbacks — a file with nothing to name still gets ranges (AC16)', (
 });
 
 describe('the map is size-capped whatever the file holds (AC16)', () => {
-  it('thousands of top-level declarations: the entries of a section are bounded', () => {
-    const body = Array.from({ length: 5_000 }, (_, i) => `function fn${i}() { return ${i}; }`).join('\n');
+  it('up to the cap every declaration is named', () => {
+    const body = Array.from({ length: APP_MAP_LIMITS.maxEntries }, (_, i) => `function fn${i}() { return ${i}; }`).join('\n');
+    const entries = buildAppMap(`<script>\n${body}\n</script>`).sections[0]?.entries ?? [];
+    expect(entries.length).toBe(APP_MAP_LIMITS.maxEntries);
+    expect(entries.at(-1)?.name).toBe(`fn${APP_MAP_LIMITS.maxEntries - 1}`);
+  });
+
+  it('the cap is the MAP’s: a second script that would pass it is cut into parts, the first keeps its names', () => {
+    const script = (prefix: string, count: number): string => `<script>\n${Array.from({ length: count }, (_, i) => `function ${prefix}${i}() { return ${i}; }`).join('\n')}\n</script>`;
+    const map = buildAppMap(`${script('a', APP_MAP_LIMITS.maxEntries - 10)}\n${script('b', 500)}`);
+    expect(map.sections[0]?.entries.length).toBe(APP_MAP_LIMITS.maxEntries - 10);
+    expect(map.sections[1]?.entries.every((entry) => entry.kind === 'part')).toBe(true);
+    expect(map.sections[1]?.entries.length).toBeGreaterThan(1);
+  });
+
+  it('past the cap the declarations of a section become parts, and the parts are bounded too', () => {
+    const body = Array.from({ length: APP_MAP_LIMITS.maxEntries + 1 }, (_, i) => `function fn${i}() {\n  return ${i};\n}${'\n'.repeat(12)}`).join('\n');
     const map = buildAppMap(`<script>\n${body}\n</script>`);
     const entries = map.sections[0]?.entries ?? [];
-    expect(entries.length).toBeLessThanOrEqual(APP_MAP_LIMITS.maxEntriesPerSection);
-    expect(entries.length).toBeGreaterThan(1);
+    expect(entries.every((entry) => entry.kind === 'part')).toBe(true);
+    expect(entries.length).toBeLessThanOrEqual(APP_MAP_LIMITS.maxPartsPerSection);
+    expect(entries.length).toBeGreaterThan(APP_MAP_LIMITS.maxPartsPerSection / 2);
     // Coarsened, not cut: the parts still cover the whole section.
     expect(entries[0]?.startLine).toBe(map.sections[0]?.startLine);
     expect(entries.at(-1)?.endLine).toBe(map.sections[0]?.endLine);
@@ -405,6 +421,19 @@ describe('renderAppMap — a budget is met by coarsening, never by cutting (AC16
   it('a coarsened map still says how much it left out', () => {
     const coarse = renderAppMap(map, 600);
     expect(coarse).toMatch(/\d+ declarations/);
+  });
+
+  it('a budget is used, not merely met: the rendering fills most of what it is given', () => {
+    for (const budget of [8_000, 4_000, 2_000, 1_000]) {
+      expect(renderAppMap(map, budget).length, `budget ${budget}`).toBeGreaterThan(budget / 2);
+    }
+  });
+
+  it('a group of entries names what it covers: all of a few, the first and last of many', () => {
+    const grouped = renderAppMap(map, 4_000);
+    expect(grouped).toMatch(/^ {2}L\d+–L\d+ · \d+ declarations: Panel\d+ … Panel\d+$/m);
+    const pairs = renderAppMap(buildAppMap(largeApp(8_000)), 900);
+    expect(pairs).toMatch(/^ {2}L\d+–L\d+ · [234] declarations: Panel\d+(, Panel\d+)+$/m);
   });
 });
 

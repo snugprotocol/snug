@@ -21,7 +21,7 @@
 //   name a range that is not there. Every range is lines of the file — or, inside ONE line too
 //   long to be useful as a unit, characters of that line — and every one is readable.
 //
-//   BOUNDED. Sections, entries per section and data spans are capped (`APP_MAP_LIMITS`); past
+//   BOUNDED. Sections, named declarations, parts per section and data spans are capped (`APP_MAP_LIMITS`); past
 //   a cap the map coarsens — fixed parts, one "rest of the file" section — it never grows with
 //   the file. `renderAppMap` then fits a character budget the same way: fewer, wider lines,
 //   never a line cut in half.
@@ -43,8 +43,10 @@ export const APP_MAP_LIMITS = {
   jsonMinChars: 2_000,
   /** Sections past this merge into one "rest of the file". */
   maxSections: 64,
-  /** Past this a section's declarations become fixed parts. */
-  maxEntriesPerSection: 2_000,
+  /** Named declarations in one map; a section that would pass it is cut into fixed parts instead. */
+  maxEntries: 5_000,
+  /** Fixed parts in one section: past it the parts grow, their number does not. */
+  maxPartsPerSection: 500,
   /** Data spans past this are read as ordinary text. */
   maxOpaque: 2_000,
   nameChars: 60,
@@ -313,7 +315,7 @@ const CONTINUES_WITH = codesOf('.,?:=+-*%&|^<>([)]}`');
  * apostrophe in JSX text costs at most the rest of that line. A statement ends at a `;`, at the
  * `}` that closes a function or class declaration, or at a line break that nothing continues.
  */
-function scanDeclarations(html: string, from: number, to: number): RawEntry[] {
+function scanDeclarations(html: string, from: number, to: number, limit: number): RawEntry[] {
   const out: RawEntry[] = [];
   let depth = 0;
   /** The depth each open `${` was entered at. */
@@ -350,7 +352,7 @@ function scanDeclarations(html: string, from: number, to: number): RawEntry[] {
   };
 
   let i = from;
-  while (i < to && out.length <= APP_MAP_LIMITS.maxEntriesPerSection) {
+  while (i < to && out.length <= limit) {
     const code = html.charCodeAt(i);
     if (code === 10) {
       if (statementOpen && atTop() && i >= peeked && !CONTINUES_AFTER.has(lastCode)) {
@@ -595,14 +597,14 @@ function toRange(html: string, index: LineIndex, start: number, end: number, alw
 
 /** Fixed parts that tile `[start, end)`: by lines, or by characters when it is one line. */
 function partsOf(html: string, index: LineIndex, sectionName: string, start: number, end: number, forced: boolean): AppMapEntry[] {
-  const { chunkLines, chunkChars, maxEntriesPerSection } = APP_MAP_LIMITS;
+  const { chunkLines, chunkChars, maxPartsPerSection } = APP_MAP_LIMITS;
   const startLine = lineAt(index, start);
   const endLine = lineAt(index, Math.max(start, end - 1));
   const parts: AppMapEntry[] = [];
   const name = (): string => `${sectionName}.part-${parts.length + 1}`;
   if (startLine === endLine) {
     if (end - start <= chunkChars) return [];
-    const size = Math.max(chunkChars, Math.ceil((end - start) / maxEntriesPerSection));
+    const size = Math.max(chunkChars, Math.ceil((end - start) / maxPartsPerSection));
     for (let from = start; from < end; ) {
       const to = from + size >= end ? end : Math.max(from + 1, snapBack(html, from + size));
       parts.push({ name: name(), kind: 'part', ...toRange(html, index, from, to, true) });
@@ -612,7 +614,7 @@ function partsOf(html: string, index: LineIndex, sectionName: string, start: num
   }
   const lines = endLine - startLine + 1;
   if (lines <= chunkLines && !forced) return [];
-  const size = Math.max(chunkLines, Math.ceil(lines / maxEntriesPerSection));
+  const size = Math.max(chunkLines, Math.ceil(lines / maxPartsPerSection));
   for (let first = startLine; first <= endLine; first += size) {
     const last = Math.min(endLine, first + size - 1);
     const from = Math.max(start, index.starts[first - 1] as number);
@@ -643,13 +645,19 @@ export function buildAppMap(html: string): AppMap {
   const sectionNames = raw.map((section) => unique(`${section.kind}-${(counts[section.kind] += 1)}`));
   const opaque = scanOpaque(html, index).map((data, at): AppMapOpaque => ({ name: unique(`data-${at + 1}`), kind: data.kind, label: data.label, ...toRange(html, index, data.start, data.end, true) }));
 
+  /** How many more declarations this map may name. */
+  let room: number = APP_MAP_LIMITS.maxEntries;
   const sections = raw.map((section, at): AppMapSection => {
     const name = sectionNames[at] as string;
     let entries: AppMapEntry[] = [];
     if (section.code !== undefined) {
-      const found = scanDeclarations(html, section.code.from, section.code.to);
-      if (found.length > APP_MAP_LIMITS.maxEntriesPerSection) entries = partsOf(html, index, name, section.start, section.end, true);
-      else entries = found.map((entry) => ({ name: unique(entry.name), kind: entry.kind, ...toRange(html, index, entry.start, Math.max(entry.start + 1, entry.end)) }));
+      // The scan stops one past the room that is left: enough to know the section does not fit.
+      const found = scanDeclarations(html, section.code.from, section.code.to, room);
+      if (found.length > room) entries = partsOf(html, index, name, section.start, section.end, true);
+      else {
+        room -= found.length;
+        entries = found.map((entry) => ({ name: unique(entry.name), kind: entry.kind, ...toRange(html, index, entry.start, Math.max(entry.start + 1, entry.end)) }));
+      }
     }
     if (entries.length === 0) entries = partsOf(html, index, name, section.start, section.end, false);
     return { name, kind: section.kind, label: section.label, ...toRange(html, index, section.start, section.end), entries };
@@ -724,8 +732,11 @@ function renderLevel(map: AppMap, group: number): string {
   return lines.join('\n');
 }
 
-/** How many entries share a line at each level of coarsening, finest first; 0 is sections alone. */
-const GROUPS = [1, 4, 16, 64, 256, 0] as const;
+/**
+ * How many entries share a line at each level of coarsening, finest first; 0 is sections alone.
+ * The steps are small so a budget is used, not merely met: the first level that fits is taken.
+ */
+const GROUPS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 256, 512, 1024, 0] as const;
 
 /**
  * The map as text, within `maxChars`. A budget is met by COARSENING — entries share a line,

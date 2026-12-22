@@ -299,11 +299,13 @@ describe('every range the map names is readable (AC16)', () => {
     const { read } = tools(html, 800);
     let checked = 0;
     for (const budget of [1_000_000, 6_000, 2_000, 700, 200]) {
-      for (const token of renderAppMap(map, budget).matchAll(/L(\d+)(?:–L(\d+))?(?: c(\d+)–c(\d+))?/g)) {
+      // Every line but the legend, whose two ranges are examples of the notation.
+      const shownRanges = renderAppMap(map, budget).split('\n').filter((line) => !line.startsWith('Ranges: ')).join('\n');
+      for (const token of shownRanges.matchAll(/L(\d+)(?:–L(\d+))?(?: c(\d+)–c(\d+))?/g)) {
         const input: Input = { startLine: Number(token[1]) };
         if (token[2] !== undefined) input.endLine = Number(token[2]);
         if (token[3] !== undefined) Object.assign(input, { startChar: Number(token[3]), endChar: Number(token[4]) });
-        if (checked % 7 === 0) expect(await read(input), token[0]).toMatch(/^\[app code · /);
+        if (checked % 5 === 0) expect(await read(input), token[0]).toMatch(/^\[app code · /);
         checked += 1;
       }
     }
