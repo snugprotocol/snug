@@ -450,55 +450,55 @@ describe('a reply that follows the frame exactly is never refused', () => {
     means: AppChange;
     forms?: readonly ReplyFrameForm[];
   }
-  const edits = (current: string, html: string, count: number): AppChange => ({ kind: 'edits', html, title: titleOf(html), count });
+  const edits = (html: string, count: number): AppChange => ({ kind: 'edits', html, title: titleOf(html), count });
   const page = (html: string): AppChange => ({ kind: 'document', html, title: titleOf(html) });
   const BLOCK_FORMS = ['blocks', 'either'] as const;
   const PAGE_FORMS = ['document', 'either'] as const;
   const twelve = 'abcdefghijkl'.split('');
 
   const VALID: Valid[] = [
-    { name: 'one block', lines: [...blockOf('a'), END(1)], current: ABC, means: edits(ABC, 'const a = 2;\nconst b = 1;\nconst c = 1;', 1), forms: BLOCK_FORMS },
-    { name: 'three blocks, back to back', lines: [...blockOf('a'), ...blockOf('b'), ...blockOf('c'), END(3)], current: ABC, means: edits(ABC, code(['a', 'b', 'c'], () => 2), 3), forms: BLOCK_FORMS },
+    { name: 'one block', lines: [...blockOf('a'), END(1)], current: ABC, means: edits('const a = 2;\nconst b = 1;\nconst c = 1;', 1), forms: BLOCK_FORMS },
+    { name: 'three blocks, back to back', lines: [...blockOf('a'), ...blockOf('b'), ...blockOf('c'), END(3)], current: ABC, means: edits(code(['a', 'b', 'c'], () => 2), 3), forms: BLOCK_FORMS },
     {
       name: 'prose before, between and after the units',
       lines: ['Two changes.', '', ...blockOf('a'), '', 'and the last one:', '', ...blockOf('c'), '', 'That is all.', END(2), '', 'Shall I go on?'],
       current: ABC,
-      means: edits(ABC, 'const a = 2;\nconst b = 1;\nconst c = 2;', 2),
+      means: edits('const a = 2;\nconst b = 1;\nconst c = 2;', 2),
       forms: BLOCK_FORMS,
     },
     {
       name: 'twelve blocks: the number has two digits',
       lines: [...twelve.flatMap(blockOf), END(12)],
       current: code(twelve, () => 1),
-      means: edits('', code(twelve, () => 2), 12),
+      means: edits(code(twelve, () => 2), 12),
       forms: BLOCK_FORMS,
     },
     {
       name: 'content lines that hold `=======`, in both parts',
       lines: [M.search, 'Changes', '=======', M.divider, 'What changed', '=======', '=======', M.replace, END(1)],
       current: SHOWS_GRAMMAR,
-      means: edits(SHOWS_GRAMMAR, SHOWS_GRAMMAR.replace('Changes\n=======', 'What changed\n=======\n======='), 1),
+      means: edits(SHOWS_GRAMMAR.replace('Changes\n=======', 'What changed\n=======\n======='), 1),
       forms: BLOCK_FORMS,
     },
     {
       name: 'marker words without the token: an app that shows the old grammar, edited by copying its lines',
       lines: [M.search, EDIT_BLOCK_MARKERS.search, 'before', EDIT_BLOCK_MARKERS.divider, 'after', EDIT_BLOCK_MARKERS.replace, 'END', M.divider, EDIT_BLOCK_MARKERS.search, 'old', EDIT_BLOCK_MARKERS.divider, 'new', EDIT_BLOCK_MARKERS.replace, 'END', M.replace, END(1)],
       current: SHOWS_GRAMMAR,
-      means: edits(SHOWS_GRAMMAR, SHOWS_GRAMMAR.replace('before', 'old').replace('after', 'new'), 1),
+      means: edits(SHOWS_GRAMMAR.replace('before', 'old').replace('after', 'new'), 1),
       forms: BLOCK_FORMS,
     },
     {
       name: 'marker words without the token in the prose around a block',
       lines: [EDIT_BLOCK_MARKERS.search, 'is how a block opens.', '=======', 'END', ...blockOf('b'), `${EDIT_BLOCK_MARKERS.replace} closes it.`, END(1)],
       current: ABC,
-      means: edits(ABC, 'const a = 1;\nconst b = 2;\nconst c = 1;', 1),
+      means: edits('const a = 1;\nconst b = 2;\nconst c = 1;', 1),
       forms: BLOCK_FORMS,
     },
     {
       name: 'the token in the middle of a line — and at a line’s end — in content and in prose',
       lines: [`About ${T}: one edit.`, `The token is ${T}`, M.search, 'const b = 1;', M.divider, `const b = 2; // ${T} was here`, `// see ${T}`, M.replace, `That was ${END(1)}, almost.`, END(1)],
       current: ABC,
-      means: edits(ABC, `const a = 1;\nconst b = 2; // ${T} was here\n// see ${T}\nconst c = 1;`, 1),
+      means: edits(`const a = 1;\nconst b = 2; // ${T} was here\n// see ${T}\nconst c = 1;`, 1),
       forms: BLOCK_FORMS,
     },
     {
@@ -514,21 +514,21 @@ describe('a reply that follows the frame exactly is never refused', () => {
         END(1),
       ],
       current: ABC,
-      means: edits(ABC, 'const a = 1;\nconst b = 1;\nconst c = 2;', 1),
+      means: edits('const a = 1;\nconst b = 1;\nconst c = 2;', 1),
       forms: BLOCK_FORMS,
     },
     {
       name: 'the grammar quoted inside a block: another turn’s frame, END line and all, as the lines to write',
       lines: [M.search, 'const a = 1;', M.divider, stale.search, 'x', stale.divider, 'y', stale.replace, stale.documentOpen, stale.documentClose, staleEnd, M.replace, END(1)],
       current: ABC,
-      means: edits(ABC, [stale.search, 'x', stale.divider, 'y', stale.replace, stale.documentOpen, stale.documentClose, staleEnd, 'const b = 1;', 'const c = 1;'].join('\n'), 1),
+      means: edits([stale.search, 'x', stale.divider, 'y', stale.replace, stale.documentOpen, stale.documentClose, staleEnd, 'const b = 1;', 'const c = 1;'].join('\n'), 1),
       forms: BLOCK_FORMS,
     },
     {
       name: 'the forgiven spellings: edge white space, tabs before the token and the number, runs of 5 and 9',
       lines: [`  <<<<< SEARCH\t${T}  `, 'const a = 1;', `=========   ${T}`, 'const a = 2;', `\t>>>>>>>>>REPLACE ${T}`, `  END\t${T}   1\t`],
       current: ABC,
-      means: edits(ABC, 'const a = 2;\nconst b = 1;\nconst c = 1;', 1),
+      means: edits('const a = 2;\nconst b = 1;\nconst c = 1;', 1),
       forms: BLOCK_FORMS,
     },
     { name: 'a whole document', lines: [...unit(REVISION), END(1)], current: PAGE, means: page(REVISION), forms: PAGE_FORMS },
@@ -550,9 +550,7 @@ describe('a reply that follows the frame exactly is never refused', () => {
         for (const newline of ['\n', '\r\n']) {
           const reply = valid.lines.join(newline);
           const means = valid.means.kind === 'document' && newline === '\r\n' ? { ...valid.means, html: valid.means.html.replace(/\n/g, '\r\n') } : valid.means;
-          const got = extractAppChange(reply, valid.current, T, form);
-          if (means.kind === 'edits') expect(got, `${form} ${JSON.stringify(newline)}`).toMatchObject({ kind: 'edits', html: means.html, count: means.count });
-          else expect(got, `${form} ${JSON.stringify(newline)}`).toEqual(means);
+          expect(extractAppChange(reply, valid.current, T, form), `${form} ${JSON.stringify(newline)}`).toEqual(means);
           expect(read(reply, form).kind, form).toBe(means.kind);
           // …with a line break after the END line or without, and whatever white space trails it.
           for (const tail of ['', newline, `  ${newline}`]) expect(extractAppChange(`${reply}${tail}`, valid.current, T, form).kind, JSON.stringify(tail)).toBe(means.kind);
