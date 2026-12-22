@@ -553,6 +553,12 @@ function ByokProvidersRows(): ReactElement {
             stored in your snug file on this device, sent straight to {PROVIDER_LABELS[p]} from your browser — never
             to the hub, and stripped from hub sync and default exports.
           </span>
+          {p === 'anthropic' ? (
+            // AC9 (ADR-0083): where a Max, Ultra or Team subscriber's key comes from — Anthropic's words.
+            <span className="hint" data-testid="anthropic-plan-credits">
+              {CLAUDE_KEY_COPY.planCredits}
+            </span>
+          ) : null}
           {keys[p] ? (
             /* THE BYOK BAND (ADR-0055 §3, AC6): the custody hint above says where the KEY
                goes; this says what the PROVIDER receives, under whose terms, on whose bill.

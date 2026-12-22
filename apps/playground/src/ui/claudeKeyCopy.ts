@@ -41,6 +41,15 @@ export const CLAUDE_KEY_COPY = {
   retry: 'try again',
   /** The level that sends nothing: the model's own default applies, and the API names none. */
   levelDefault: 'model default',
+  /**
+   * Under the Anthropic key field (AC9; ADR-0083 quotes the sentences this rests on). Worded from
+   * Anthropic's own help article — "Monthly API credits for Max, Ultra, and Team plans",
+   * support.claude.com/en/articles/17154008 — as re-read on 2026-12-21, in its terms, and promising
+   * nothing it does not: no amount, no eligibility, no word about a plan's own limits. Before
+   * rewording, re-read the article; if it no longer says this, the line goes.
+   */
+  planCredits:
+    'Max, Ultra and Team plans include monthly credits for the Claude Platform. once you link a Claude Console organization to your plan, a key from that organization draws from them.',
 } as const;
 
 /**

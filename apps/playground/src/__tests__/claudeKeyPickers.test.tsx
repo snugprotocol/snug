@@ -272,6 +272,19 @@ describe('Settings: saving a key shows the account’s models at once (AC1, AC8)
     expect(labels(settingsModel())).toEqual(['provider default (Claude Sonnet 5)', ...ACCOUNT_NAMES]);
   });
 
+  it('the plan-credits line sits under the Anthropic key field — key saved or not — and under no other provider’s (AC9)', async () => {
+    await mount(<SettingsView />);
+    expect(textOf('anthropic-plan-credits')).toBe(CLAUDE_KEY_COPY.planCredits);
+    expect(byId('provider-row-anthropic')?.contains(byId('anthropic-plan-credits'))).toBe(true);
+    expect(byId('provider-row-openai')?.textContent ?? '').not.toContain('monthly credits');
+    await unmount();
+
+    db.deleteSecret('byok:anthropic');
+    byokKeyPresenceStore.set({ anthropic: false, openai: false });
+    await mount(<SettingsView />);
+    expect(textOf('anthropic-plan-credits')).toBe(CLAUDE_KEY_COPY.planCredits);
+  });
+
   it('OpenAI’s row keeps the reviewed catalogue', async () => {
     db.setSecret('byok:openai', 'sk-openai-fake-0123456789');
     byokKeyPresenceStore.set({ anthropic: true, openai: true });

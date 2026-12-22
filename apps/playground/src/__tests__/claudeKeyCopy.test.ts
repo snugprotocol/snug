@@ -27,7 +27,23 @@ describe('the Claude key option’s UI words, one home', () => {
       loading: 'asking Anthropic for your models…',
       retry: 'try again',
       levelDefault: 'model default',
+      planCredits:
+        'Max, Ultra and Team plans include monthly credits for the Claude Platform. once you link a Claude Console organization to your plan, a key from that organization draws from them.',
     });
+  });
+
+  it('the plan-credits line (AC9) is said once, under the Anthropic key field — from the one home, retyped nowhere', () => {
+    // Worded from Anthropic's help article 17154008 as re-read on 2026-12-21 (ADR-0083 quotes the
+    // sentences it rests on). A reword must go back to the article first, then here.
+    const surfaces = ['ui/AccountModelOptions.tsx', 'views/SettingsView.tsx', 'views/BrainChip.tsx', 'run/ModelSelect.tsx', 'run/BuilderModelSelect.tsx'];
+    for (const file of surfaces) {
+      const source = readFileSync(path.join(SRC, file), 'utf8');
+      expect(/monthly (API )?credits/i.test(source), `${file} retypes the plan-credits line`).toBe(false);
+    }
+    const settings = readFileSync(path.join(SRC, 'views/SettingsView.tsx'), 'utf8');
+    expect(settings.split('CLAUDE_KEY_COPY.planCredits')).toHaveLength(2);
+    // It promises what the article says and no more: no amount, no model, no word about plan limits.
+    expect(CLAUDE_KEY_COPY.planCredits).not.toMatch(/\$|\d|free|unlimited|subscription|limit/i);
   });
 
   it('the list’s label follows the view: nothing while no fetch failed, "earlier" for a kept list, "not from your account" for the catalogue', () => {
