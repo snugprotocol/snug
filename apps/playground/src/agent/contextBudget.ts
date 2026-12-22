@@ -58,7 +58,7 @@ export const BUDGET_TABLE = {
   mapPct: row(4, 'The map rides in every request of the segment; four per cent keeps it a table of contents, not a second copy of the file.'),
   mapMaxChars: row(40_000, 'A 300 KB app with about a thousand declarations renders in full at 36,500 characters (measured in slice 10); more room than that buys nothing.'),
   handoffPct: row(60, 'The next call starts fresh once the conversation fills three fifths of the window; the rest is what one more round trip may need — a tool result at its cap, the reply, and the error of the estimate.'),
-  handoffMaxTokens: row(160_000, 'A very large window is not a reason to carry a very long transcript: every round trip re-sends it. Slice 14 measures this line on a 300 KB app before fixing it.'),
+  handoffMaxTokens: row(160_000, 'A very large window is not a reason to carry a very long transcript: every round trip re-sends it. Measured in slice 14 on a 300 KB app worked through its map: a 12-change act’s largest request is about 20,000 tokens, and a 64-round-trip act stays under this line on every window but a 32K one, where the line (14,745) hands off two or three times.'),
   // ── an unknown window ───────────────────────────────────────────────────────────────────────
   unknownWindowTokens: row(128_000, 'The smallest window in the adapters’ limits table: an unlisted model on a keyed provider is assumed no smaller, and if it is, the provider says so by name (AC18). Used for the handoff line only.'),
   unknownWholeFileChars: row(140_000, 'The html cap every direct turn had before this task. With no stated window nothing justifies moving it either way; over it the turn works through the map instead of being refused.'),

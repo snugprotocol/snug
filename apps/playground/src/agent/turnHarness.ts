@@ -27,7 +27,23 @@
 // text, tool INPUTS and the draft. No tool OUTPUT, no provider error body and nothing read from a
 // connection is ever copied: a limit is told as its kind and at most a number.
 
-/** What ONE user act may spend (AC17) — each pinned by a test in `turnHarnessPins.test.ts`. */
+/**
+ * What ONE user act may spend (AC17) — each pinned by a test (`turnHarnessBuilder.test.ts`).
+ *
+ * MEASURED before they were fixed (`turnHarnessLargeApp.test.ts`: a 300 KB app, a scripted model
+ * that searches, reads and edits — three round trips a change; nothing reported usage, so sizes
+ * are estimates at three characters a token):
+ *   - 12 changes are 37 requests. On a window of 128K or more that is ONE segment, its largest
+ *     request about 20,000 tokens and the act about 580,000 prompt tokens in all; on a 32K window
+ *     (handoff line 14,745) it is 3 segments, 41 requests and about 500,000 tokens.
+ *   - 40 changes are more than one act makes: the ROUND-TRIP pin binds first on every budget —
+ *     21 changes land on a large window (19 on a 32K one, in 4 segments), the turn commits them
+ *     and offers to continue (AC22). The act then stands at about 1,230,000 prompt tokens.
+ * So six segments are never the binding pin for an act of honest work (four at most were drawn);
+ * sixty-four round trips are about twenty changes; and the token ceiling is three times the
+ * largest act measured — it binds only an act that carries a very large transcript on every
+ * round (a 1M window filled to its 160,000-token handoff line passes it after some 25 requests).
+ */
 export const ACT_PINS = {
   /** Fresh conversations: the first call and every handoff, overflow retry, repair round, follow-up and hand-over. */
   segments: 6,
@@ -136,6 +152,12 @@ export const HARNESS_LIMITS = {
    */
   failingLinesBefore: 14,
   failingLinesAfter: 6,
+  /**
+   * Where halving starts when a provider refuses a reply size it does not name and the turn's
+   * limits state no output cap: the smallest cap any adapter kind asks for by default (the local
+   * brain's).
+   */
+  fallbackOutputTokens: 8_192,
 } as const;
 
 /** `current` lowered after a provider refusal: to the provider's number when it names a smaller one, else halved. Never below 1. */

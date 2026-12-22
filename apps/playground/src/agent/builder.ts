@@ -473,7 +473,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const lowerBudget = (limit: LimitHit, filledTokens: number): void => {
         if (limit.kind === 'output') {
           // The reply size asked for: every further request of the act asks for less.
-          maxOutputTokens = loweredTokens(maxOutputTokens ?? budget.outputTokens ?? BUDGET_TABLE.localUndeclaredWindowTokens.value / 4, limit.max);
+          maxOutputTokens = loweredTokens(maxOutputTokens ?? budget.outputTokens ?? HARNESS_LIMITS.fallbackOutputTokens, limit.max);
           if (limitsNow !== undefined) limitsNow = { ...limitsNow, limits: { ...limitsNow.limits, outputTokens: maxOutputTokens } };
         } else if (limitsNow !== undefined) {
           // The window: the provider's number; else half of what was stated or assumed — and never
@@ -1027,8 +1027,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         }
         if (committed.status !== 'held') break;
         const hold = committed.hold;
-        // Inside the act's ONE pool: a repair round is a segment like any other.
-        const left = (toolFree ? extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls : repairs < ACT_ALLOWANCE.repairRounds) && allowance.canBegin();
+        // (Inside the act's ONE pool: a repair round is a segment like any other, and `callModel` makes no call the pool has no segment for.)
+        const left = toolFree ? extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls : repairs < ACT_ALLOWANCE.repairRounds;
         const said = last as Extract<Called, { sent: true }> | undefined;
         if (!REPAIRABLE_HOLD_KINDS.includes(hold.kind) || !left || app === undefined || failure !== undefined || said?.stop !== 'end') break;
         if (toolFree) extraCalls += 1;

@@ -203,6 +203,20 @@ describe('inside a segment every request extends the one before it (AC17)', () =
     expect(requests[2]!.system).toBe(requests[0]!.system);
     expect(JSON.stringify(requests[2]!.tools)).toBe(JSON.stringify(requests[0]!.tools));
   });
+
+  it('…and the NEXT segment is budgeted with the measured ratio: at five characters a token this file fits the whole-file share', async () => {
+    // 60,000 characters against a share of 36,864 at three characters a token — and 61,440 at five.
+    const counted: MockScriptEntry = (request) => ({ ...read('step1'), usage: { promptTokens: Math.ceil(requestChars(request) / 5), outputTokens: 5 } });
+    const { requests } = await run([counted, { ...bump(1), truncated: {} }, says('ok')], { limits: KNOWN });
+    expect(requests).toHaveLength(3);
+    expect(toolNames(requests[0]!)).not.toContain(ARTIFACT_WRITE_TOOL_NAME);
+    expect(isHandoff(requests[2]!)).toBe(true);
+    expect(toolNames(requests[2]!)).toContain(ARTIFACT_WRITE_TOOL_NAME);
+    expect(requests[2]!.system).toContain(PAD_MARK);
+    expect(requests[2]!.system).not.toContain('<app_map>');
+    // The code is in the block now: the window read earlier is not sent a second time in the note.
+    expect(lastText(requests[2]!)).not.toContain('<code_read>');
+  });
 });
 
 // ───────────────────────────────────────────────────────────────────────── AC17 — the handoff
