@@ -43,6 +43,7 @@ Part of the [lessons index](../lessons.md).
 - **Verify a public-facing name (package, command, message) against GitHub, npm and the web in the session it is proposed.** (2026-07-31)
 - **Check a document derived from a spec by diffing sets and modality, not token presence; grep the source for each MUST/never/always.** (2026-08-07)
 - **Make a vocabulary scan that decides what ships parse the language (TypeScript compiler API), not regex it.** Regex reads import specifiers as copy and misses JSX text. (2026-10-10)
+- **A slice never takes a feature out to get under a gate's number; a size gate the work outgrows is an owner question, with each option measured.** Swapping the start-up check out of the host kit kept `check-host-kit` green and would have shipped the kit without the check (ADR-0082). (2026-12-22)
 
 ### Project memory and records
 

@@ -186,7 +186,8 @@ differs from the playground is the OUTPUT and what the platform carries:
   playground / Snug Desktop minus the brain, model/provider and account controls, builder
   included (A5). Under a capped host brain the builder BUDGETS OR REFUSES a turn on the
   seat's own ruler (`agent/promptBudget.ts`: history dropped oldest-first, the app's html
-  never cut, a named refusal with zero calls) and skips the router classifier (one viewer-
+  never cut — whole, then the text workspace of ADR-0082, then a named refusal with zero
+  calls) and skips the router classifier (one viewer-
   billed call per app-attached message). **A tool-free brain carries the authoring
   knowledge IN the prompt (ADR-0066):** `knowledgeDeliveryFor(brain)`
   (`agent/knowledgeDelivery.ts`) is the one derivation both slots of a build turn consume —
@@ -252,14 +253,13 @@ differs from the playground is the OUTPUT and what the platform carries:
   by `inline-single-file` with its refusals (a surviving `</script`, an UNCLOSED `<!--`,
   `</style`, Vite's unresolved `__VITE_PRELOAD__` marker — which is why the hook is
   `order:'post'`, after Vite's own generateBundle — any other emitted file, any leftover
-  `./assets/` reference), and the build stamp `<version> <sha>[-dirty]`. Two modules are
-  swapped by RESOLVED path (`swap-resolved`, a dead swap fails the build): the starter
-  source and the sql.js locator (eighteen since — the chat's data lane, the scheduled agent,
-  the cross-app card, the Claude key's account list and the ChatGPT plan's seven
-  modules, all listed under *Dependency graph* below). WebLLM is aliased to a stub. The prompt files no code reads
+  `./assets/` reference), and the build stamp `<version> <sha>[-dirty]`. Eighteen modules are
+  swapped by RESOLVED path (`swap-resolved`, a dead swap fails the build), listed under
+  *Dependency graph* below; the update check (`run/rehearse`, `run/RehearsalHost`) is
+  reached by kit turns and is NOT swapped (ADR-0082). WebLLM is aliased to a stub. The prompt files no code reads
   (`skills/` and the store README) are filtered out of the knowledge content module by
-  `drop-prompt-files` (a dead rule fails the build; TASK-20261010-host-broker PR-3, −253 KB). Measured 2,219,519 B
-  (2026-09-05); 3,255,702 B without the starter swap; sha-identical across clean builds.
+  `drop-prompt-files` (a dead rule fails the build; TASK-20261010-host-broker PR-3, −253 KB). Measured 2,885,483 B
+  (2026-12-22; 2,219,519 B on 2026-09-05); sha-identical across clean builds.
 - **Starters on demand** (AC14, A3): `src/starterSource.ts` implements the playground's
   `StarterSource` over the index the build bakes in (`starters-pkg/index.json`, emitted by
   `scripts/build-starters-pkg.mjs` from `examples/`) — the catalogue, release meta,
@@ -299,7 +299,7 @@ differs from the playground is the OUTPUT and what the platform carries:
   words beside the chips on host platforms. Under the runner the `oauth` offer follows
   `/status`'s `oauthRedirect`, false when the process fell back from its fixed port.
 - **Gates**: `scripts/check-host-kit.mjs` (a top-level DOM tokenizer that never scans
-  script/style bodies; AC1's rules, the 16 MiB cap and a 2,750,000-byte ceiling, the stamp,
+  script/style bodies; AC1's rules, the 16 MiB cap and a 3,400,000-byte ceiling (re-baselined by the owner, ADR-0082 §12), the stamp,
   exactly one file in `dist/`, two clean builds sha-compared) in root `test`, gate-local's
   workspace leg and ci.yml — its tokenizer now lives in `scripts/lib/page-blocks.mjs`, and
   the root chain also runs `page-blocks.test.mjs` and `snug-embed.test.mjs`;
@@ -972,11 +972,15 @@ Every Snug app's data is physically its own (ADR-0010: `app_<token>__*` tables m
 
 ## Build thread sessions — a turn belongs to its thread, not the view (TASK-20260903, ADR-0062)
 
-Until 2026-09-03 every piece of a builder turn — messages, busy flag, step timeline, the in-flight `AbortController`, the round-trip inspector — lived in React component state inside `useBuilderChat`, and an unmount effect aborted the request ("never leave a request running headless"). React Router unmounts the view on every route change, so leaving `/build` for "your apps" killed a 30-minute build (the user bubble persisted, the assistant row never was); the same cleanup under StrictMode's simulated unmount broke the hub→build `?idea=` handoff in dev. The build page also knew exactly one thread id and could not reach any earlier conversation.
+Before 2026-09-03 a turn lived in `useBuilderChat`'s component state and a route change's unmount aborted it.
 
 **Now:** `apps/playground/src/agent/threadSessions.ts` is a module-level registry of per-thread sessions (one `createStore` each, the same hand-rolled store the theme/mode/rail use). `useBuilderChat(threadId, …)` keeps its public API but resolves the thread's session and writes to it **by reference** from the `send()` closure, so the turn keeps streaming after every view is gone and a re-mounted view finds the live turn (hydration from the DB runs once per session, never over a streaming one). **The only abort is the user's explicit stop** (`stopThread`) or a user-DB swap seam (`resetThreadSessions` — called at import/pull, backup restore, recover-fresh, app delete and thread delete; the module doc lists them, per lesson 2026-08-20). The run view's think panel merges the session's builder round trips with its own per-mount app-frame transport trips (`mergeLlmInspectorStates`, after reduction), so a chat turn that kept running while the user was elsewhere is still fully inspectable on return. The inspector state lives on the session too: still **in memory only** (AC14 re-asserted at the byte level across a navigation round trip), still redacted, still bounded per session, and idle sessions are evicted LRU beyond `MAX_IDLE_SESSIONS` (a busy one never is). Several threads may be in flight at once — the busy guard is per thread; the hub server's per-thread 409 lock is unchanged and unaffected.
 
 **Surface:** `state/buildThread.ts` is the per-tab active build thread (same `snug:thread` sessionStorage key, so an existing tab keeps its thread). The hub's create bar **mints a fresh thread** before handing the idea over — before this, an idea typed on "your apps" continued whatever thread the tab held and silently became an *edit* of the app it was pinned to. `views/ThreadSidebar.tsx` lists every thread in the user file (build and run-view threads alike; label = title → pinned app's name), badges the ones in flight, and offers switch / `+ new` / rename (`upsertThread` title) / delete (`db.deleteThread`: the thread row and its messages, pinned rows included, **never the app** — `resolveMainThread` then falls back per its own rules). Below 760px the list is a collapsed `<details>` above the chat. The header's **build** link opens a NEW conversation unless the current one still has a turn in flight (`openBuildMenu`): a finished build is history, one click away in the sidebar. The inspector renders **newest round trip first** on both surfaces — the latest progress is always in view, and nothing auto-scrolls.
+
+## A change asked for in chat is a transaction (TASK-20261221-proven-updates, ADR-0082)
+
+A turn on an existing app edits a DRAFT (`agent/artifactSink.ts` `beginDraft`); at its end `commit()` runs the static checks, the start-up check and ONE `saveAppVersion`, serialised per app. The check (`run/rehearse.ts`) boots the candidate in the page's one hidden `SnugAppFrame` (`run/RehearsalHost.tsx`, mounted beside `ScheduledRunHost`; same sandbox and CSP, a runner-injected boot reporter, nothing answered, no live-host registration) on a throwaway copy of the app's data, and holds it only for a start-up failure the current version does not also show. `BuildResult.outcome` says `changed` or `unchanged` with a reason; a held draft gets repair rounds; the chat shows a stored not-changed notice with retry. `RunView` follows `state/appVersionChanged.ts`'s per-app revision: the user's own chat swaps in place when idle, other sources keep ADR-0045's offer. Each call sends the app whole or works through a map with `app_read`/`app_search` (`agent/contextBudget.ts` from `modelLimits`; tool-free brains in text, `agent/workspaceText.ts`), and `agent/turnHarness.ts` runs the turn as segments with a host-written handoff note under one per-act allowance. Modules: [code-map/playground-agent.md](code-map/playground-agent.md).
 
 ## Dependency graph (who depends on whom → whose tests also run)
 
