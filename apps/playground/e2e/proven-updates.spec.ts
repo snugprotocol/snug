@@ -22,14 +22,16 @@
 //   Atlas  about 180,000 characters of code, its heading written by one function in the middle.
 //
 // A row that cannot pass because the PRODUCT is wrong is kept, marked `test.fail()` with the
-// defect named, and written up in the task's journal — never patched around here.
+// defect named, and written up in the task's journal — never patched around here. (Slice 7 kept
+// three such rows, all on small context windows; slice 19 fixed the product and they are ordinary
+// rows now — the SMALL WINDOWS group at the end of this file.)
 
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { type Page } from '@playwright/test';
 
-import { contextBudgetFor } from '../src/agent/contextBudget';
+import { BUDGET_TABLE, contextBudgetFor, refusalCharsPerToken } from '../src/agent/contextBudget';
 import { CHECKING_UPDATE_ACTIVITY, FRESH_CONTEXT_ACTIVITY, READING_APP_ACTIVITY, SEARCHING_APP_ACTIVITY } from '../src/agent/turnOutcome';
 import { AWAITS_INTEGRATION, playgroundDir } from './helpers';
 import {
@@ -125,9 +127,34 @@ function readThenEdit(to: string, opts: { peek?: boolean; afterSearch?: () => Pr
 /** The result of the model's FIRST read in a conversation that began with `peek`. */
 const peekResult = (requests: BrainRequest[]): string => lastToolResult(requests.find((request) => request.messages.some((message) => message.role === 'tool'))!);
 
-/** The local model's limits as the budget reads them: a declared (or provider-named) window, or none. */
-const localBudget = (window?: number, output = 8_192): ReturnType<typeof contextBudgetFor> =>
-  contextBudgetFor({ kind: 'local', model: 'scripted-local', limits: { ...(window !== undefined ? { inputTokens: window } : {}), outputTokens: output, source: window !== undefined ? 'known' : 'default' } });
+/**
+ * The local model's limits as the budget reads them: a declared (or provider-named) window, or
+ * none — and, after a refusal, at the characters-per-token that refusal showed.
+ */
+const localBudget = (window?: number, output = 8_192, charsPerToken?: number): ReturnType<typeof contextBudgetFor> =>
+  contextBudgetFor(
+    { kind: 'local', model: 'scripted-local', limits: { ...(window !== undefined ? { inputTokens: window } : {}), outputTokens: output, source: window !== undefined ? 'known' : 'default' } },
+    charsPerToken !== undefined ? { charsPerToken } : {},
+  );
+
+/** A second big read, further down: with `PEEK` it grows a conversation by two results at their cap. */
+const PAGE = { startLine: 400, endLine: 4400 };
+const bigRead = (input: { startLine: number; endLine: number }): ReplyStep => ({ text: 'Reading a part of the file.', toolCalls: [{ name: 'app_read', input }] });
+
+/**
+ * A refusal as llama.cpp's server words it, with NUMBERS A REAL SERVER COULD GIVE: its window is
+ * `nCtx`, and its count of the request it refuses is taken from that request — the host's own
+ * measure of it at `charsPerToken` characters a token (two or more: what tokenizers do).
+ */
+const overflowOf =
+  (nCtx: number, charsPerToken: number): Step =>
+  (request) =>
+    llamaOverflow(nCtx, Math.ceil(request.measured / charsPerToken));
+/** What a server said it counted in the request it refused. */
+const countedBy = (refused: BrainRequest, charsPerToken: number): number => Math.ceil(refused.measured / charsPerToken);
+
+/** The provider's own words for an overflow — none of which may reach the model, the chat or a stored row (C1). */
+const PROVIDER_OVERFLOW_WORDS = /exceeds the available context size|exceed_context_size_error|n_prompt_tokens|n_ctx/;
 
 /** The `<app_map>` block of a workspace request's system text. */
 const mapOf = (request: BrainRequest): string => /<app_map>\n([\s\S]*?)\n<\/app_map>/.exec(request.system)?.[1] ?? '';
@@ -455,17 +482,21 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     expect(LARGE_APP_TARGET).toContain('renderBanner');
   });
 
-  test('AC23: a context overflow on the FIRST request recovers in the same turn — the next request is the handoff note under a smaller budget, and the change lands', async ({ page, brain, watch }) => {
+  test('AC23: a context overflow recovers in the same turn — the conversation has grown past what the server can take, the server names its window, the next request is the handoff note under the LOWERED budget, and the change lands', async ({ page, brain, watch }) => {
     test.setTimeout(90_000);
     const html = atlasApp();
-    await chooseLocalBrain(page, brain); // undeclared: Snug assumes 32,768 tokens; this server says its window is smaller
-    const SMALLER_WINDOW = 30_000;
+    // A person declared 65,536 / 4,096 in Settings; the server was started with a smaller window than that.
+    const DECLARED = { window: 65_536, output: 4_096 };
+    const SERVER_WINDOW = 24_000;
+    const SERVER_CHARS_PER_TOKEN = 2.1;
+    await chooseLocalBrain(page, brain, DECLARED);
     await installApp(page, 'Atlas', html);
     await expect(appFrame(page).locator('#title')).toHaveText('Atlas one');
 
     const fresh = createGate();
     const [search, ...rest] = readThenEdit('Atlas two');
-    brain.script(llamaOverflow(SMALLER_WINDOW, 31_000), { ...(search as ReplyStep), before: fresh.wait }, ...rest);
+    // Two reads at the declared window's cap; the request that carries both no longer fits the server.
+    brain.script(bigRead(PEEK), bigRead(PAGE), overflowOf(SERVER_WINDOW, SERVER_CHARS_PER_TOKEN), { ...(search as ReplyStep), before: fresh.wait }, ...rest);
     await say(page, 'make the banner read Atlas two');
     // The host says what it is doing while the fresh conversation's first answer is awaited.
     await heldAt(fresh, 'to carry on in a fresh context');
@@ -477,30 +508,59 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     // ONE message from the person, one answer, no notice and no error line: the overflow was the host's to handle.
     await expect(notice(page)).toHaveCount(0);
     await expect(rail(page).locator('.chat-log')).toContainText('The banner now reads Atlas two.');
-    await expect(rail(page).locator('.chat-log')).not.toContainText('exceeds the available context size');
-    expect(await watch.labels()).toEqual([FRESH_CONTEXT_ACTIVITY, SEARCHING_APP_ACTIVITY, READING_APP_ACTIVITY, CHECKING_UPDATE_ACTIVITY]);
+    await expect(rail(page).locator('.chat-log')).not.toContainText(PROVIDER_OVERFLOW_WORDS);
+    // (The two big reads show ONE label: the status line says "reading the app…" through both.)
+    expect(await watch.labels()).toEqual([READING_APP_ACTIVITY, FRESH_CONTEXT_ACTIVITY, SEARCHING_APP_ACTIVITY, READING_APP_ACTIVITY, CHECKING_UPDATE_ACTIVITY]);
     expect(await versions(page)).toEqual(['v2 current', 'v1 factory']);
 
-    const [refused, handoff] = brain.builder;
+    const [first, , refused, handoff] = brain.builder;
     expect(refused!.answered).toBe('error');
-    expect(refused!.messages.map((message) => message.role)).toEqual(['user']);
+    expect(refused!.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool']);
+    // NUMBERS A REAL SERVER COULD GIVE: it counted more than its window, at two characters a token or more.
+    expect(countedBy(refused!, SERVER_CHARS_PER_TOKEN)).toBeGreaterThan(SERVER_WINDOW);
+    expect(refused!.measured / countedBy(refused!, SERVER_CHARS_PER_TOKEN)).toBeGreaterThanOrEqual(BUDGET_TABLE.charsPerTokenMin.value);
     // The next request is a FRESH conversation: one message, the host's note — why, and what was asked.
     expect(handoff!.messages).toHaveLength(1);
     expect(handoff!.messages[0]!.role).toBe('user');
     const note = handoff!.messages[0]!.content ?? '';
     expect(note).toContain('Continuing a change in a fresh context');
-    expect(note).toContain(`too large for the model’s context (the limit it named: ${SMALLER_WINDOW.toLocaleString('en-US')} tokens)`);
+    expect(note).toContain(`too large for the model’s context (the limit it named: ${SERVER_WINDOW.toLocaleString('en-US')} tokens)`);
     expect(note).toContain('make the banner read Atlas two');
     // Nothing of the provider's own error text reaches the model.
-    expect(note).not.toContain('exceed_context_size_error');
+    expect(sentText(handoff!)).not.toMatch(PROVIDER_OVERFLOW_WORDS);
     expect(note).toMatch(/so the\s+host lowered its budget/);
-    // Still the workspace, still no whole-file write — and every later request extends the fresh conversation.
-    for (const request of brain.builder.slice(1)) {
+
+    // WHAT ONLY A LOWERED BUDGET PRODUCES. The refusal shows the window (the server's number) and
+    // the estimate (this many characters did not fit that many tokens); the fresh request is
+    // rebuilt under both. The read the model had made is cut again to the LOWERED one-result cap —
+    // under the budget the act began with it would ride at three times that — the map is within
+    // the lowered share and coarser than the first request's, and the request FITS the server's
+    // window less the reply's reserve at the refusal's own ratio.
+    const shown = refusalCharsPerToken(refused!.measured, SERVER_WINDOW, 3);
+    expect(shown).toBeLessThan(3);
+    expect(shown).toBeGreaterThan(2);
+    const declared = localBudget(DECLARED.window, DECLARED.output);
+    const lowered = localBudget(SERVER_WINDOW, DECLARED.output, shown);
+    expect(lowered.toolResultChars).toBeLessThan(declared.toolResultChars / 3);
+    const carried = /<code_read>\n([\s\S]*?)\n<\/code_read>/.exec(note)?.[1] ?? '';
+    expect(carried).toMatch(/^\[app code · lines /);
+    expect(lastToolResult(refused!).length).toBeGreaterThan(declared.toolResultChars * 0.9);
+    expect(carried.length).toBeLessThanOrEqual(lowered.toolResultChars);
+    expect(carried.length).toBeGreaterThan(lowered.toolResultChars / 2);
+    expect(mapOf(handoff!)).toContain('App file:');
+    expect(mapOf(handoff!).length).toBeLessThanOrEqual(lowered.mapChars);
+    expect(mapOf(handoff!).length).toBeLessThan(mapOf(first!).length);
+    expect(handoff!.measured).toBeLessThanOrEqual(Math.floor(lowered.inputTokens! * shown));
+    // NO REQUEST AFTER AN OVERFLOW IS AS LARGE AS THE ONE REFUSED — on the host's ruler and on the wire.
+    for (const request of brain.builder.slice(3)) {
+      expect(request.measured).toBeLessThan(refused!.measured);
+      expect(request.chars).toBeLessThan(refused!.chars);
+      // Still the workspace, still no whole-file write — and every later request extends the fresh conversation.
       expect(request.toolNames).toEqual(expect.arrayContaining(WORKSPACE_TOOLS));
       expect(request.toolNames).not.toContain('artifact_write');
       expect(request.messages[0]!.content).toBe(note);
     }
-    expect(brain.builder).toHaveLength(5);
+    expect(brain.builder).toHaveLength(7);
   });
 
   test('AC18: a reply the output cap cut after a complete tool call is never sent back — the call that ran is kept, the next request is a fresh note, and the change lands', async ({ page, brain }) => {
@@ -715,68 +775,19 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     expect(brain.thinks).toHaveLength(2);
   });
 
-  test('FINDING — after an overflow on the FIRST request, what the host sends next should be smaller than the request that was refused', async ({ page, brain }) => {
-    // THE DEFECT (TASK-20261221-proven-updates, slice 7 — journaled). A provider that refuses the
-    // act's FIRST request has refused the builder's instructions, the tool list, the app's map and
-    // one message. The host lowers its budget and hands off — and the fresh conversation carries
-    // the same instructions, the same tools, the same map, and a NOTE in place of the message:
-    // measured here, 31,594 characters after 30,237 were refused. Nothing was shed, so a server
-    // that counts would refuse it again (the scripted one above answers because it is a script).
-    // "Recovers in the same turn" is true of an overflow that comes after a conversation has
-    // grown; for a first request the retry cannot fit where the original did not.
-    // Remove this `test.fail` when the retry after a first-request overflow is smaller than what
-    // was refused — or is not made, and the turn says by name that the model's window is too small.
-    test.fail(true, 'the request sent after a first-request overflow is larger than the request the provider refused');
-    await chooseLocalBrain(page, brain);
-    await installApp(page, 'Atlas', atlasApp());
-    brain.script(llamaOverflow(30_000, 31_000), ...readThenEdit('Atlas two'));
-    await say(page, 'make the banner read Atlas two');
-    await expect(appFrame(page).locator('#title')).toHaveText('Atlas two', { timeout: 45_000 });
-    await turnOver(page);
-    const [refused, next] = brain.builder;
-    test.info().annotations.push({ type: 'measured', description: `refused: ${refused!.chars} characters; sent next: ${next!.chars} characters` });
-    expect(next!.chars).toBeLessThan(refused!.chars);
-  });
+  // -------------------------------------------------------------------------------------------
+  // SMALL WINDOWS (slice 19). Slice 7 drove this file and found the harness defeating itself on
+  // the windows local models commonly have; the three rows it kept as expected failures are the
+  // first three below, passing, and three more pin what the fix measured.
 
-  test('FINDING — after a provider names a smaller window, a read should be cut to the LOWERED budget’s share, not to the share of the window the act started with', async ({ page, brain }) => {
-    // THE DEFECT (TASK-20261221-proven-updates, slice 7 — journaled). The act's workspace tool list
-    // is built once (`builder.ts`, `workspaceTools()`), and `app_read` / `app_search` capture the
-    // one-result cap of the budget AS IT WAS THEN. When a provider then refuses a request and names
-    // its real window, the budget is lowered and the conversation restarts under it — but every
-    // read of the act is still cut to the OLD cap (here 5,898 characters, where the lowered budget's
-    // share is 5,232). The lowered budget does not reach the tools.
-    // Remove this `test.fail` when a read's cap follows the budget in force when the read is made.
-    test.fail(true, 'app_read / app_search keep the result cap of the budget the act started with after an overflow lowers it');
-    const SMALLER_WINDOW = 30_000;
-    await chooseLocalBrain(page, brain);
-    await installApp(page, 'Atlas', atlasApp());
-    brain.script(llamaOverflow(SMALLER_WINDOW, 31_000), ...readThenEdit('Atlas two', { peek: true }));
-    await say(page, 'make the banner read Atlas two');
-    await expect(appFrame(page).locator('#title')).toHaveText('Atlas two', { timeout: 45_000 });
-    await turnOver(page);
-
-    const assumed = localBudget().toolResultChars;
-    const lowered = localBudget(SMALLER_WINDOW).toolResultChars;
-    expect(lowered).toBeLessThan(assumed);
-    const peeked = peekResult(brain.builder.slice(1));
-    expect(peeked).toMatch(/continues at line \d+/);
-    test.info().annotations.push({ type: 'measured', description: `a 4,000-line read after the overflow returned ${peeked.length} characters; the lowered budget's share is ${lowered}, the assumed budget's ${assumed}` });
-    expect(peeked.length).toBeLessThanOrEqual(lowered);
-  });
-
-  test('FINDING — a window of 24,000 tokens (declared in Settings; no caution is shown for it): a search → read → edit change on a large app should land, as it does on a larger window', async ({ page, brain }) => {
-    // THE DEFECT (TASK-20261221-proven-updates, slice 7 — journaled with the steps and what the
-    // browser showed). On this window the builder's own request — its instructions and tool list,
-    // about 28,000 characters before any conversation — already estimates OVER the handoff line
-    // (60 % of the window less the reply's reserve: 9,484 tokens; the request estimates about
-    // 10,000 at three characters a token, and a local server reports no usage to correct that).
-    // So EVERY conversation is handed to a fresh one after its first round trip, before the model
-    // sees the result of the one tool it called: a search result is never read by anyone (the note
-    // re-cuts reads, not searches), and the act spends its six conversations one call at a time.
-    // The request fits the window with room to spare; the turn still ends "not changed".
-    // Remove this `test.fail` when the handoff line can no longer sit below a fresh conversation's
-    // own first request.
-    test.fail(true, 'the handoff line is below the builder’s own first request on windows under about 24,400 tokens (8,192 reserved for the reply): one round trip per conversation, tool results lost');
+  test('AC17, a small window — declared 24,000 / 8,192 (no caution is shown for it): a search → read → edit change on a large app lands, in ONE conversation, as it does on a larger window', async ({ page, brain }) => {
+    // THE DEFECT THIS ROW FOUND (slice 7): on this window the builder's own first request — its
+    // instructions and tool list, about 28,000 characters before any conversation — estimates
+    // within a round trip of the handoff line (60 % of the window less the reply's reserve: 9,484
+    // tokens). Every conversation was handed to a fresh one after its first round trip, before the
+    // model saw the result of the one tool it had called, and the turn ended "not changed" on a
+    // request that fitted the window with a third of it to spare. The line is now measured from
+    // what a conversation ADDS to its own first request.
     test.setTimeout(90_000);
     const html = atlasApp();
     await chooseLocalBrain(page, brain, { window: 24_000, output: 8_192 });
@@ -788,11 +799,159 @@ test.describe('proven updates — a change asked for in an app’s chat lands in
     // What a model does when it is not answered: this one says so (and the turn's own follow-up gets the same).
     brain.fallback = (request) => ({ text: `I was not shown the result of my last step (${request.messages.length} message(s) in this conversation).` });
     await say(page, 'make the banner read Atlas two');
+    await expect(appFrame(page).locator('#title')).toHaveText('Atlas two', { timeout: 45_000 });
     await turnOver(page, 60_000);
-    // Every round trip after the first should EXTEND its conversation — the model reads what its tool returned.
-    expect(brain.builder[1]!.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'tool']);
-    await expect(appFrame(page).locator('#title')).toHaveText('Atlas two');
     await expect(notice(page)).toHaveCount(0);
+    expect(await versions(page)).toEqual(['v2 current', 'v1 factory']);
+    // The condition of the finding still holds — the second request is over the line — and it is SENT:
+    // every round trip after the first EXTENDS its conversation, so the model reads what its tool returned.
+    const line = localBudget(24_000, 8_192).handoffTokens!;
+    expect(Math.ceil(brain.builder[1]!.measured / 3)).toBeGreaterThan(line);
+    expect(brain.builder).toHaveLength(4);
+    expect(brain.builder.map((request) => request.messages.map((message) => message.role))).toEqual([
+      ['user'],
+      ['user', 'assistant', 'tool'],
+      ['user', 'assistant', 'tool', 'assistant', 'tool'],
+      ['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant', 'tool'],
+    ]);
+    expect(lastToolResult(brain.builder[1]!)).toContain('function renderBanner');
+    await expect(rail(page).locator('.chat-log')).not.toContainText('I was not shown the result');
+  });
+
+  test('AC18, the read cap follows the budget — after a provider names a smaller window, a read is cut to the LOWERED budget’s share, not to the share of the window the act started with', async ({ page, brain }) => {
+    // THE DEFECT THIS ROW FOUND (slice 7). The act's workspace tool list is built once, and
+    // `app_read` / `app_search` captured the one-result cap of the budget AS IT WAS THEN. When a
+    // provider refused a request and named its real window, the budget was lowered and the
+    // conversation restarted under it — but every read of the act was still cut to the OLD cap.
+    // The cap is now asked of the budget at every call. (The overflow here comes after the
+    // conversation has grown: a FIRST request the server refuses ends by name — the row after
+    // this one — so there is no read after it to measure.)
+    test.setTimeout(90_000);
+    const DECLARED = { window: 65_536, output: 4_096 };
+    const SERVER_WINDOW = 24_000;
+    await chooseLocalBrain(page, brain, DECLARED);
+    await installApp(page, 'Atlas', atlasApp());
+    brain.script(bigRead(PEEK), bigRead(PAGE), overflowOf(SERVER_WINDOW, 2.1), ...readThenEdit('Atlas two', { peek: true }));
+    await say(page, 'make the banner read Atlas two');
+    await expect(appFrame(page).locator('#title')).toHaveText('Atlas two', { timeout: 45_000 });
+    await turnOver(page);
+
+    const refused = brain.builder[2]!;
+    expect(refused.answered).toBe('error');
+    const assumed = localBudget(DECLARED.window, DECLARED.output).toolResultChars;
+    const lowered = localBudget(SERVER_WINDOW, DECLARED.output, refusalCharsPerToken(refused.measured, SERVER_WINDOW, 3)).toolResultChars;
+    expect(lowered).toBeLessThan(assumed / 3);
+    // Before the refusal: the same 4,000-line read, cut to the share of the window the act began with.
+    const before = peekResult(brain.builder);
+    expect(before.length).toBeLessThanOrEqual(assumed);
+    expect(before.length).toBeGreaterThan(assumed * 0.9);
+    // After it: cut to the lowered budget's share — and it still says where to go on.
+    const peeked = peekResult(brain.builder.slice(3));
+    expect(peeked).toMatch(/continues at line \d+/);
+    test.info().annotations.push({ type: 'measured', description: `a 4,000-line read returned ${before.length} characters before the overflow and ${peeked.length} after it; the lowered budget's share is ${lowered}, the declared budget's ${assumed}` });
+    expect(peeked.length).toBeLessThanOrEqual(lowered);
+    expect(peeked.length).toBeGreaterThan(lowered * 0.8);
+    expect(await versions(page)).toEqual(['v2 current', 'v1 factory']);
+  });
+
+  test('AC18, a FIRST request the server refuses for its size — nothing larger, and nothing at all, is sent after it: the turn ends in the host’s words, naming the window the server gave and what the builder needs', async ({ page, brain }) => {
+    // THE DEFECT THIS ROW FOUND (slice 7), as its verification corrected it. A provider that
+    // refuses the act's FIRST request has refused the builder's instructions, the tool list, the
+    // app's map and one message; the host then sent a request LARGER than the one refused (the
+    // same instructions, tools and map, and a note in place of the message). That was staged with
+    // numbers no server gives (under one character a token). With numbers a server does give —
+    // here llama.cpp started with a window of 8,192, counting 2.9 characters a token — no retry
+    // can fit, and the person was shown the provider's raw JSON. Now: the refusal is evidence
+    // about the estimate, a retry is sent only if it fits what the refusal shows, and a turn that
+    // cannot fit says so by name.
+    await chooseLocalBrain(page, brain); // undeclared: Snug assumes 32,768 tokens; this server was started with 8,192
+    const SERVER_WINDOW = 8_192;
+    await installApp(page, 'Atlas', atlasApp());
+    brain.script(overflowOf(SERVER_WINDOW, 2.9));
+    await say(page, 'make the banner read Atlas two');
+    await turnOver(page);
+
+    // ONE request reached the model's server, and it was the one refused.
+    expect(brain.builder).toHaveLength(1);
+    const [refused] = brain.builder;
+    expect(refused!.answered).toBe('error');
+    expect(countedBy(refused!, 2.9)).toBeGreaterThan(SERVER_WINDOW);
+    // The chat says, in the host's words: the window the server named, what the builder needs, and what to do.
+    const log = rail(page).locator('.chat-log');
+    await expect(log).toContainText('the model’s server refused the request as too large for its context window, which it gave as 8,192 tokens');
+    await expect(log).toContainText(`its own instructions and tools take about ${BUDGET_TABLE.builderOwnTokens.value.toLocaleString('en-US')} tokens before the app’s outline, the conversation and the reply`);
+    await expect(log).toContainText('Nothing was changed.');
+    await expect(log).toContainText(`Load the model with a context window that leaves about ${BUDGET_TABLE.workingRoomTokens.value.toLocaleString('en-US')} tokens beside its reply, and declare that window in Settings`);
+    // C1: the provider's body is in none of it.
+    await expect(log).not.toContainText(PROVIDER_OVERFLOW_WORDS);
+    await expect(log).not.toContainText('HTTP 400');
+    // The app on screen and in the file is untouched.
+    await expect(appFrame(page).locator('#title')).toHaveText('Atlas one');
+    expect(await versions(page)).toEqual(['v1 current factory']);
+  });
+
+  test('AC17, the smallest common window that works — declared 16,384 / 4,096 (no caution): the large app is changed by a read at its cap, then search → read → edit, in ONE conversation', async ({ page, brain }) => {
+    // MEASURED in slice 19: this window leaves 12,288 tokens for a request, and the builder's own
+    // first request takes about 9,400 of them — over the handoff line (7,372) before any
+    // conversation exists. Before the fix it was one round trip a conversation and no change.
+    test.setTimeout(90_000);
+    await chooseLocalBrain(page, brain, { window: 16_384, output: 4_096 });
+    await expect(page.getByTestId('local-limits-caution')).toHaveCount(0);
+    await installApp(page, 'Atlas', atlasApp());
+    brain.script(...readThenEdit('Atlas two', { peek: true }));
+    await say(page, 'make the banner read Atlas two');
+    await expect(appFrame(page).locator('#title')).toHaveText('Atlas two', { timeout: 45_000 });
+    await turnOver(page);
+    await expect(notice(page)).toHaveCount(0);
+    expect(await versions(page)).toEqual(['v2 current', 'v1 factory']);
+    const budget = localBudget(16_384, 4_096);
+    // The first request is over the line, every request fits the window, and each extends the one before it.
+    expect(Math.ceil(brain.builder[0]!.measured / 3)).toBeGreaterThan(budget.handoffTokens!);
+    expect(brain.builder).toHaveLength(5);
+    for (const [i, request] of brain.builder.entries()) {
+      expect(Math.ceil(request.measured / 3)).toBeLessThanOrEqual(budget.inputTokens!);
+      expect(request.messages).toHaveLength(1 + 2 * i);
+      expect(request.body.max_completion_tokens).toBe(4_096);
+    }
+    // The big read was cut to THIS window's one-read share (2,949 characters), with where to go on.
+    const peeked = peekResult(brain.builder);
+    expect(peeked).toMatch(/continues at line \d+/);
+    expect(peeked.length).toBeLessThanOrEqual(budget.toolResultChars);
+  });
+
+  test('AC12, Settings tells the truth about a window that cannot work — declared 16,384 / 8,192: the caution names the room, why, and the smallest window that works; and the turn is refused by name before any model call', async ({ page, brain }) => {
+    test.setTimeout(90_000);
+    await chooseLocalBrain(page, brain, { window: 16_384, output: 8_192 });
+    const room = BUDGET_TABLE.workingRoomTokens.value.toLocaleString('en-US');
+    const own = BUDGET_TABLE.builderOwnTokens.value.toLocaleString('en-US');
+    const caution = page.getByTestId('local-limits-caution');
+    await expect(caution).toBeVisible();
+    await expect(caution).toContainText('Snug has too little room to change an existing app');
+    await expect(caution).toContainText(`that leaves under about ${room} tokens`);
+    await expect(caution).toContainText(`its own instructions and tools take about ${own} of them`);
+    await expect(caution).toContainText('with this max output the smallest window that gives it room is 19,192 tokens');
+    // The hint beside the fields says the same numbers plainly, whatever is typed.
+    const hint = page.locator('#local-context-window-hint');
+    await expect(hint).toContainText(`what is left should be at least about ${room} tokens`);
+    await expect(hint).toContainText('the smallest window Snug can change an existing app in is 19,192 tokens with a max output of 8,192, or 15,096 with a max output of 4,096');
+
+    // It is a caution, not a wall: the pair is in use — and the builder refuses the turn it cannot fit, by name.
+    await installApp(page, 'Atlas', atlasApp());
+    await say(page, 'make the banner read Atlas two');
+    await turnOver(page);
+    const log = rail(page).locator('.chat-log');
+    await expect(log).toContainText('the context window declared for the local model in Settings (8,192 tokens for a request, once the reply’s share is set aside) has no room for this app’s outline and one part of its code beside the builder’s own instructions');
+    await expect(log).toContainText('nothing was asked of the model and the app is unchanged');
+    expect(brain.builder).toHaveLength(0);
+    await expect(appFrame(page).locator('#title')).toHaveText('Atlas one');
+
+    // The smallest window the caution named for this max output is exactly where it stops.
+    await page.getByRole('link', { name: 'settings' }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await declareLimits(page, { window: 19_192, output: 8_192 });
+    await expect(page.getByTestId('local-limits-caution')).toHaveCount(0);
+    await declareLimits(page, { window: 19_191, output: 8_192 });
+    await expect(page.getByTestId('local-limits-caution')).toBeVisible();
   });
 
   test('AC10: the demo brain never overwrites an app — asked to change one, it changes nothing and the chat says to connect a brain', async ({ page, brain }) => {

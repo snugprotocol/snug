@@ -84,8 +84,15 @@ export interface BrainRequest {
   toolNames: string[];
   /** The whole parsed body. */
   body: Record<string, unknown>;
-  /** The request body's length in characters. */
+  /** The request body's length in characters — the wire's JSON, escapes and wrappers included. */
   chars: number;
+  /**
+   * What the HOST's own ruler makes of this request (`requestChars` in `agent/turnHarness.ts`): the
+   * system text, every message's text with its tool calls' names and arguments, and the tool
+   * definitions as the host holds them (name, description, schema). The budget is computed from
+   * THIS number — at three characters a token until a provider counts — never from the wire's.
+   */
+  measured: number;
   /** The `authorization` header is exactly the local adapter's placeholder (`Bearer local`); the value itself is never kept (C1). */
   placeholderAuth: boolean;
   /** How it was answered. */
@@ -225,8 +232,16 @@ export class ScriptedBrain {
     const body = JSON.parse(raw) as Record<string, unknown>;
     const wire = Array.isArray(body.messages) ? (body.messages as WireMessage[]) : [];
     const system = wire[0]?.role === 'system' && typeof wire[0].content === 'string' ? wire[0].content : '';
-    const tools = Array.isArray(body.tools) ? (body.tools as Array<{ function?: { name?: string } }>) : [];
+    const tools = Array.isArray(body.tools) ? (body.tools as Array<{ function?: { name?: string; description?: string; parameters?: unknown } }>) : [];
     const toolNames = tools.map((tool) => tool.function?.name ?? '');
+    const conversation = wire.slice(system === '' ? 0 : 1);
+    let measured = system.length;
+    for (const message of conversation) {
+      measured += (message.content ?? '').length;
+      // The host measures a call's arguments as the object it holds; the wire carries them as a string of the same JSON.
+      for (const call of message.tool_calls ?? []) measured += call.function.name.length + call.function.arguments.length;
+    }
+    if (tools.length > 0) measured += JSON.stringify(tools.map((tool) => ({ name: tool.function?.name, description: tool.function?.description, inputSchema: tool.function?.parameters }))).length;
     const firstUser = wire.find((message) => message.role === 'user')?.content ?? '';
     // A builder offers tools; the classifier's system text names its job; an app's own think is
     // the host-built envelope of an app-message (`"snug":1`), with no tools.
@@ -236,10 +251,11 @@ export class ScriptedBrain {
       n: this.requests.length,
       kind,
       system,
-      messages: wire.slice(system === '' ? 0 : 1),
+      messages: conversation,
       toolNames,
       body,
       chars: raw.length,
+      measured,
       placeholderAuth: req.headers.authorization === 'Bearer local',
       answered: 'reply',
     };

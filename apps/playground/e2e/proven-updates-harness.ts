@@ -181,6 +181,8 @@ function conversationOf(brain: ScriptedBrain): unknown[] {
     kind: request.kind,
     answered: request.answered,
     chars: request.chars,
+    measured: request.measured,
+    systemChars: request.system.length,
     maxTokens: request.body.max_completion_tokens,
     tools: request.toolNames,
     systemTail: request.system.slice(-2500),
