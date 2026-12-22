@@ -4,7 +4,7 @@
 //   byok   → runAgentTurn in-browser with the KB + artifact tools; SSE-shaped events
 //            are SYNTHESIZED from the turn callbacks so the view code is identical.
 
-import { parseSse, runAgentTurn, tryParseJsonRecord, type AdapterMessage, type AdapterResult, type AgentTool, type AgentTurnEvent, type AgentTurnResult } from '@snugprotocol/adapters';
+import { parseSse, tryParseJsonRecord, type AdapterMessage, type AdapterResult, type AgentTool, type AgentTurnEvent, type AgentTurnResult, type LimitHit } from '@snugprotocol/adapters';
 import { ARTIFACT_EDIT_TOOL_NAME, buildHostSystemPrompt } from '@snugprotocol/knowledge';
 import { ERROR_CODES } from '@snugprotocol/protocol';
 
@@ -16,16 +16,27 @@ import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type Dire
 import { APP_HTML_TOO_LARGE_CODE, renderAppContextBlock, renderAppWorkspaceBlock, type AppContextSource } from './appContext.js';
 import { buildAppMap, renderAppMap } from './appMap.js';
 import { REPAIRABLE_HOLD_KINDS, type AppDraft, type ArtifactSink, type DraftCommitResult, type DraftHold } from './artifactSink.js';
-import { appViewFor, contextBudgetFor, fitHistory, messagesChars, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
+import { BUDGET_TABLE, appViewFor, calibrateCharsPerToken, contextBudgetFor, fitHistory, messagesChars, workspaceRoomChars, type TurnLimits } from './contextBudget.js';
 import { describeReplyFault, mintFrameToken, parseEditBlocks, type FrameToken } from './edits.js';
 import { turnLimits } from './modelLimitsSource.js';
 import { ARTIFACT_WRITE_TOOL_NAME, buildByokTools, type ByokToolHooks } from './tools.js';
-import type { ActAllowance } from './turnHarness.js';
+import { HARNESS_LIMITS, LANE_SEGMENT_ROUND_TRIPS, createActAllowance, createActLedger, failingWindow, loweredTokens, renderHandoffNote, runBuilderTurn, type ActAllowance, type Handoff, type TurnSegment } from './turnHarness.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
-import { CHECKING_UPDATE_ACTIVITY, attemptedChange, unchangedOutcome, type ActTried, type BuildOutcome, type BuildStopReason, type UnchangedReason } from './turnOutcome.js';
+import {
+  CHECKING_UPDATE_ACTIVITY,
+  FRESH_CONTEXT_ACTIVITY,
+  READING_APP_ACTIVITY,
+  SEARCHING_APP_ACTIVITY,
+  attemptedChange,
+  unchangedOutcome,
+  type ActTried,
+  type BuildOutcome,
+  type BuildStopReason,
+  type UnchangedReason,
+} from './turnOutcome.js';
 import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
-import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt } from './workspaceTools.js';
+import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt, type HandoffCause } from './workspaceTools.js';
 
 export { CHECKING_UPDATE_ACTIVITY, type BuildOutcome, type BuildStopReason } from './turnOutcome.js';
 
@@ -159,10 +170,12 @@ export type BuildResult =
   | { ok: false; code: string; message: string; retryable: boolean; outcome?: BuildOutcome; stopReason?: BuildStopReason };
 
 /**
- * What ONE user act may spend beyond its first call, as this slice sets it (AC5; slice 14 folds
- * these into AC17's single per-act allowance): a tooled brain's repair rounds on a held draft; a
- * tool-free brain's ONE extra call — for a reply its frame could not read OR a held draft, never
- * both; and the one follow-up of a classified change request that ended with no version.
+ * What ONE user act may spend on each KIND of extra call (AC5): a tooled brain's repair rounds on
+ * a held draft; a tool-free brain's ONE extra call — for a reply its frame could not read OR a
+ * held draft, never both; and the one follow-up of a classified change request that ended with no
+ * version. These are caps INSIDE the act's one pool (AC17, `ACT_PINS` in `turnHarness.ts`): every
+ * one of these calls is a segment drawn from it, as a handoff and an overflow retry are, so a turn
+ * that has spent its segments on handoffs has none left for a repair — the bounds never stack.
  */
 export const ACT_ALLOWANCE = { repairRounds: 2, toolFreeExtraCalls: 1, followUps: 1 } as const;
 
@@ -171,7 +184,7 @@ export const ACT_ALLOWANCE = { repairRounds: 2, toolFreeExtraCalls: 1, followUps
  * too. `edits` is what LANDED in the draft; `tried` is what the act tried, whatever became of it,
  * and is all `attempted` is computed from (`attemptedChange`).
  */
-export function outcomeOfCommit(committed: DraftCommitResult, act: { edits: number; tried: ActTried; stoppedEarly?: 'failed' | 'cut-off' }): BuildOutcome {
+export function outcomeOfCommit(committed: DraftCommitResult, act: { edits: number; tried: ActTried; stoppedEarly?: 'failed' | 'cut-off' | 'allowance' }): BuildOutcome {
   if (committed.status === 'committed') {
     const { id, displayName, version } = committed.artifact;
     return { status: 'changed', appId: id, displayName, version, edits: act.edits, ...(act.stoppedEarly !== undefined ? { stoppedEarly: act.stoppedEarly } : {}) };
@@ -344,6 +357,12 @@ export interface DirectBuilderOptions {
 
 const formatCount = (n: number): string => n.toLocaleString('en-US');
 
+/** A direct turn that was asked for after its act had spent everything one act may spend (AC17). */
+export const ACT_ALLOWANCE_SPENT_CODE = 'ACT_ALLOWANCE_SPENT';
+
+/** A map one character long: what the workspace block weighs WITHOUT its map is its length less this. */
+const MAP_SLOT = '·';
+
 /** What a turn's tool list costs the context: the definitions as they are serialised into a request. */
 const toolDefsChars = (tools: readonly AgentTool[]): number => JSON.stringify(tools.map((tool) => tool.def)).length;
 
@@ -385,7 +404,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
     : buildHostSystemPrompt({ appBuilder: true, artifacts: true, platform });
   return {
     async send(turn, handlers, signal) {
-      const { message, contextBlock, history: priorTurns, tools: toolOverride, app, changeRequested } = asTurn(turn);
+      const { message, contextBlock, history: priorTurns, tools: toolOverride, app, changeRequested, allowance: actAllowance, refreshApp } = asTurn(turn);
       // F15: an imported/pulled DB is executable config — its endpoint/provider
       // settings must be re-confirmed before ANY direct turn, builder included. A
       // platform-pinned host brain never reads them (TASK-20260905-host-kit P3).
@@ -439,7 +458,38 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // THE TURN'S BUDGET (AC13, AC19), from the limits of the model resolved above — the same
       // answer the adapter's output cap was just built from. Every share below follows it: how
       // much of the app may ride whole, how much history is replayed, how large one read may be.
-      const budget = contextBudgetFor(readLimits(brainKind, model));
+      //
+      // The budget can be LOWERED mid-act (AC18): a provider that refuses a request for its size
+      // names the limit that was met, and the act goes on inside it. It can also be CALIBRATED: a
+      // provider that counts a request says how many characters a token really is. Both take
+      // effect where a fresh conversation is built — never inside a running one.
+      let limitsNow = readLimits(brainKind, model);
+      let charsPerToken: number | undefined;
+      let maxOutputTokens: number | undefined;
+      let budget = contextBudgetFor(limitsNow);
+      const rebudget = (): void => {
+        budget = contextBudgetFor(limitsNow, charsPerToken !== undefined ? { charsPerToken } : {});
+      };
+      const lowerBudget = (limit: LimitHit, filledTokens: number): void => {
+        if (limit.kind === 'output') {
+          // The reply size asked for: every further request of the act asks for less.
+          maxOutputTokens = loweredTokens(maxOutputTokens ?? budget.outputTokens ?? BUDGET_TABLE.localUndeclaredWindowTokens.value / 4, limit.max);
+          if (limitsNow !== undefined) limitsNow = { ...limitsNow, limits: { ...limitsNow.limits, outputTokens: maxOutputTokens } };
+        } else if (limitsNow !== undefined) {
+          // The window: the provider's number; else half of what was stated or assumed — and never
+          // more than the request it just refused, which is the one thing known about its size.
+          const assumed = limitsNow.kind === 'local' ? BUDGET_TABLE.localUndeclaredWindowTokens.value : BUDGET_TABLE.unknownWindowTokens.value;
+          const lowered = loweredTokens(limitsNow.limits.inputTokens ?? assumed, limit.max);
+          const inputTokens = limit.max === undefined && filledTokens > 0 ? Math.max(1, Math.min(lowered, Math.floor(filledTokens))) : lowered;
+          limitsNow = { ...limitsNow, limits: { ...limitsNow.limits, inputTokens } };
+        }
+        rebudget();
+      };
+      // ONE ALLOWANCE PER USER ACT (AC17): the surface's, when this turn is one of several it sends
+      // for the act (a lane's turn, then the hand-over); else this turn is the act.
+      const allowance = actAllowance ?? createActAllowance();
+      // What the act does, kept as it happens — the material of every handoff note.
+      const ledger = createActLedger();
       // History follows the model's share: the thread hands over up to the table's ceiling, and
       // the newest turns that fit are replayed (the same walk the thread's own gather makes).
       const history: readonly AdapterMessage[] = fitHistory<AdapterMessage>(priorTurns ?? [], budget.historyChars);
@@ -458,15 +508,18 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // And WHAT IT TRIED (`fileCalls`; slice 6, ruling 1): every change to the file it SENT,
       // whatever became of it — counted where a reply is received (`callModel` for a brain with
       // tools, `readReply` for one without), never where a change lands.
-      const act: { edits: number; fileCalls: number; schemaChanged: boolean; created?: ArtifactEvent; roundTrips: number } = { edits: 0, fileCalls: 0, schemaChanged: false, roundTrips: 0 };
+      const act: { edits: number; fileCalls: number; schemaChanged: boolean; created?: ArtifactEvent } = { edits: 0, fileCalls: 0, schemaChanged: false };
       const tracked: AppDraft | undefined =
         draft === undefined
           ? undefined
           : {
               ...draft,
               apply(next, step) {
+                const before = draft.html();
                 draft.apply(next, step);
                 act.edits += 1;
+                // The edit ledger is built HERE, from the tool's own input — never from what a model says it did.
+                ledger.noteChange(before, next, step);
               },
             };
       const noteWritten = (written: { id: string; displayName: string; version: number }): void => {
@@ -474,6 +527,14 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         act.edits += 1;
         handlers.onArtifact?.(act.created);
       };
+      const staging =
+        <A extends unknown[], R extends boolean | void>(stage: (...args: A) => R, words: string) =>
+        (...args: A): R => {
+          const staged = stage(...args);
+          // `false` is the surface declining to stage it (one card per turn).
+          if (staged !== false) ledger.noteEffect(words);
+          return staged;
+        };
       const toolHooks: ByokToolHooks = {
         onArtifact: noteWritten,
         onSchemaApplied: () => {
@@ -481,8 +542,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           handlers.onKnowledge?.();
         },
         onDocWritten: () => handlers.onKnowledge?.(),
-        ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: handlers.onScheduleProposal } : {}),
-        ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: handlers.onAccessProposal } : {}),
+        // A card the act staged is an effect a fresh context must not repeat (AC17).
+        ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: staging(handlers.onScheduleProposal, 'staged a schedule suggestion for the user to accept or decline — do not suggest it again') } : {}),
+        ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: staging(handlers.onAccessProposal, 'staged a request to read another app’s data, for the user to allow or decline — do not ask again') } : {}),
       };
       const builderTools = (workspace: boolean): AgentTool[] =>
         buildByokTools(options.sink, toolHooks, {
@@ -500,8 +562,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         artifact_write: 'writing the app file…',
         schema_apply: 'designing the app’s database…',
         app_doc_write: 'updating the app’s docs…',
-        [APP_READ_TOOL_NAME]: 'reading the app…',
-        [APP_SEARCH_TOOL_NAME]: 'searching the app…',
+        [APP_READ_TOOL_NAME]: READING_APP_ACTIVITY,
+        [APP_SEARCH_TOOL_NAME]: SEARCHING_APP_ACTIVITY,
       };
       const hostBudget =
         options.mode === 'host' && pinnedBrain?.kind === 'host' && pinnedBrain.maxPromptBytes !== undefined && pinnedBrain.promptBytes !== undefined
@@ -529,9 +591,14 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       }
       type Called =
         | { sent: true; result: AgentTurnResult; stop: BuildStopReason; token?: FrameToken; form?: ReplyFrameForm }
-        | { sent: false; bytes: number; maxPromptBytes: number };
+        | { sent: false; why: 'host-fit'; bytes: number; maxPromptBytes: number }
+        /** The act has no segment left to draw (AC17): the call is not made. */
+        | { sent: false; why: 'allowance' };
+      /** The paragraph break a later call's — or a later segment's — text opens with: the user sees ONE message. */
+      let lead = '';
 
       const callModel = async (call: ModelCall): Promise<Called> => {
+        if (!allowance.canBegin()) return { sent: false, why: 'allowance' };
         // The app-attached context (code, schema, docs) rides as a per-turn system
         // suffix; the base layers stay byte-stable for the golden assembly tests.
         let block = call.context;
@@ -554,45 +621,62 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         // ruler), history dropped oldest-first, the app's html never cut — a named refusal
         // with zero adapter calls when nothing fits. No ruler on the seat → no budget.
         const fitted = hostBudget !== undefined ? fitHostTurn({ system: turnSystem, history: call.history, message: lastMessage }, hostBudget) : undefined;
-        if (fitted !== undefined && !fitted.ok) return { sent: false, bytes: fitted.bytes, maxPromptBytes: fitted.maxPromptBytes };
-        // Round trips are numbered through the ACT, not per call: the inspector nests a tool
-        // under the trip that asked for it, by index.
-        const offset = act.roundTrips;
-        let lead = texts.length > 0 ? '\n\n' : '';
-        const result = await runAgentTurn({
+        if (fitted !== undefined && !fitted.ok) return { sent: false, why: 'host-fit', bytes: fitted.bytes, maxPromptBytes: fitted.maxPromptBytes };
+        lead = texts.length > 0 ? '\n\n' : '';
+        // THE CALL RUNS AS SEGMENTS (AC17, AC18 — `turnHarness.ts`): one conversation while it
+        // fits, then a fresh one seeded with the handoff note, each drawn from the act's allowance.
+        const run = await runBuilderTurn({
           adapter,
-          system: turnSystem,
-          messages: fitted !== undefined ? fitted.messages : [...call.history, { role: 'user', content: lastMessage }],
-          // One list for the whole call: a tool list never changes inside a conversation.
-          tools: call.workspace === true ? workspaceTools() : tools,
-          // AC12's direct-mode half: this is the BUILDER turn — a large system prompt plus
-          // a fixed tool list, repeated across a build. The app-frame transport (the other
-          // runAgentTurn call site) deliberately does not opt in (D0/Q2).
-          //
-          // Note the per-turn context suffix above lands at the END of `system`, after the
-          // byte-stable base layers, so the cached prefix survives it.
-          cache: true,
           signal,
+          allowance,
+          first: {
+            system: turnSystem,
+            messages: fitted !== undefined ? fitted.messages : [...call.history, { role: 'user', content: lastMessage }],
+            // One list for the whole segment: a tool list never changes inside a conversation.
+            tools: call.workspace === true ? workspaceTools() : tools,
+          },
+          // AC12's direct-mode half, and AC21: this is the BUILDER turn — a large system prompt plus
+          // a fixed tool list, repeated across a build. The app-frame transport (the other
+          // runAgentTurn call site) deliberately does not opt in (D0/Q2). The per-turn block lands
+          // at the END of `system`, after the byte-stable base layers: the split is where they end,
+          // so the layers are cached apart from the block and survive every handoff.
+          cachePrefixChars: system.length,
+          numbers: () => ({ handoffTokens: budget.handoffTokens, charsPerToken: budget.charsPerToken, maxOutputTokens }),
+          onLimit: lowerBudget,
+          onCounted: (sentChars, promptTokens) => {
+            charsPerToken = calibrateCharsPerToken(sentChars, promptTokens);
+            rebudget();
+          },
+          // Only the builder's own turn on an app that exists can go on in a fresh context: the
+          // note is written from the draft. Every other turn is one segment, as before.
+          ...(segmentable ? { next: handoffSegment } : {}),
+          // A lane's turn keeps the tool loop's own ceiling, and its own ending.
+          ...(toolOverride !== undefined ? { maxSegmentRoundTrips: LANE_SEGMENT_ROUND_TRIPS } : {}),
           onDelta: (delta) => {
-            // A later call's text continues the SAME message, a paragraph below the earlier one.
+            // A later call's text — a later segment's too — continues the SAME message, a paragraph below.
             handlers.onDelta?.(lead + delta);
             lead = '';
           },
-          onEvent: (event) => {
+          onEvent: (event, offset) => {
             if (event.type === 'tool_call') {
+              ledger.noteToolCall(event.call.name, event.call.input);
               handlers.onActivity?.(activityLabels[event.call.name] ?? 'consulting the knowledge base…');
               handlers.onStep?.({ tool: event.call.name, phase: 'start' });
             } else if (event.type === 'tool_result') {
+              ledger.noteToolResult(event.call.name, event.call.input, event.output);
               // Previously received and dropped — completion is what makes the timeline
               // a timeline rather than a list of things that merely started (AC10).
               handlers.onStep?.({ tool: event.call.name, phase: 'end' });
-            } else {
-              act.roundTrips = Math.max(act.roundTrips, event.index + offset + 1);
-              // The reply as it ARRIVED: its file calls are attempts before any of them is run.
-              if (event.type === 'round_trip') act.fileCalls += fileCallsIn(event.response);
+            } else if (event.type === 'round_trip') {
+              // The reply as it ARRIVED: its file calls are attempts before any of them is run —
+              // counted here for every segment of the act.
+              act.fileCalls += fileCallsIn(event.response);
+              if (event.response.ok) ledger.noteReply(event.response.text);
             }
-            // Every event reaches the inspector, including the tool ones above: tools
-            // nest under the round trip that requested them, each with its own time (AC5).
+            // Every event reaches the inspector, including the tool ones above: tools nest under
+            // the round trip that requested them, each with its own time (AC5). Round trips are
+            // numbered through the ACT — a segment restarts at 0, and `offset` is what the act
+            // had made before it — because the inspector matches a tool to its trip by index.
             handlers.onLlmEvent?.(
               offset === 0
                 ? event
@@ -602,15 +686,18 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
             );
           },
         });
+        const result = run.result;
         const stop: BuildStopReason = signal.aborted
           ? 'aborted'
           : !result.ok
             ? 'error'
-            : result.truncated?.kind === 'context'
-              ? 'context_window'
-              : result.stopReason === 'max_tokens'
-                ? 'max_tokens'
-                : 'end';
+            : run.ended === 'allowance'
+              ? 'allowance'
+              : result.truncated?.kind === 'context'
+                ? 'context_window'
+                : result.stopReason === 'max_tokens'
+                  ? 'max_tokens'
+                  : 'end';
         return { sent: true, result, stop, ...(token !== undefined ? { token, form } : {}) };
       };
 
@@ -672,7 +759,18 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
        * outcome of a turn that ran. A classified change request counts once the model has ANSWERED
        * it: a turn the provider failed answered nothing, and its error line is its statement.
        */
-      const tried = (): ActTried => ({ fileCalls: act.fileCalls, schemaChanged: act.schemaChanged, changeRequested: changeRequested === true && failure === undefined });
+      const tried = (): ActTried => {
+        const stop = (last as Extract<Called, { sent: true }> | undefined)?.stop;
+        return {
+          fileCalls: act.fileCalls,
+          schemaChanged: act.schemaChanged,
+          changeRequested: changeRequested === true && failure === undefined,
+          // A turn that could change the app and whose last reply a limit cut — or that the host
+          // ended at the act's allowance — did not finish: unless a version landed it says the app
+          // was not changed, whatever the reply's words claim (slice 14, item 1).
+          endedEarly: toolOverride === undefined && (stop === 'max_tokens' || stop === 'context_window' || stop === 'allowance'),
+        };
+      };
       // A stopped turn shows no notice — stopping is the user's own act — but says truly whether it had tried.
       const stoppedResult = (): BuildResult => ({ ...cancelled(), stopReason: 'aborted', outcome: unchangedOutcome({ reason: 'stopped', attempted: attemptedChange(tried()), existing: appThere }) });
 
@@ -690,35 +788,116 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // share at all: a host's own brain is judged by the host's ruler (`fitHostTurn`, below) —
       // slice 12 gives it its rungs — and the demo brain is a fixed script that reads nothing it
       // is sent, whose one answer to a change of an existing app is its sink's named refusal (AC10).
-      const wholeFileChars = options.mode === 'host' || brainKind === 'demo' ? Number.POSITIVE_INFINITY : budget.wholeFileChars;
+      const wholeFileChars = (): number => (options.mode === 'host' || brainKind === 'demo' ? Number.POSITIVE_INFINITY : budget.wholeFileChars);
       const canWorkspace = !toolFree && toolOverride === undefined;
+      // THE BLOCK IS RENDERED FROM THE DRAFT (slices 13 and 14, item 1). The surface gathered the
+      // app's code a moment before the draft was opened; when another update installed a version
+      // in between, the draft is what this turn changes and what its commit replays onto — so the
+      // first call shows the draft's code, under the draft's base version. A file that did not
+      // move keeps the surface's block, byte for byte.
+      let appNow: AppContextSource | undefined = app;
+      let moved = false;
+      if (tracked !== undefined && app !== undefined && tracked.html() !== app.html) {
+        moved = true;
+        const fresh = await refreshApp?.().catch(() => undefined);
+        const base = draft?.baseVersion ?? fresh?.version ?? app.version;
+        const head = fresh !== undefined && fresh.html === tracked.html() ? fresh.head : app.head;
+        const versionOf = fresh !== undefined && fresh.html === tracked.html() ? fresh.version : app.version;
+        appNow = { head: head.split(`Current version: v${versionOf}`).join(`Current version: v${base}`), html: tracked.html(), version: base };
+      }
+      /** The block's head — the app's identity, schema and docs — read again from the database, at a segment boundary (AC17). */
+      const refreshHead = async (): Promise<void> => {
+        if (refreshApp === undefined || appNow === undefined) return;
+        const fresh = await refreshApp().catch(() => undefined);
+        if (fresh === undefined) return;
+        appNow = { ...appNow, head: fresh.head.split(`Current version: v${fresh.version}`).join(`Current version: v${appNow.version}`) };
+      };
       /** How one call shows the app; `undefined` when it cannot be shown at all (first call: a named refusal). */
       type Shown = { context: string | undefined; workspace: boolean };
-      /** `replayed` and `lastMessage` are the call's own messages: the ones before its last, and its last. */
-      const showApp = (when: 'first' | 'later' | 'repair', lastMessage: string, replayed: readonly AdapterMessage[]): Shown | undefined => {
-        if (tracked === undefined || app === undefined) return { context: contextBlock, workspace: false };
+      /**
+       * `replayed` and `lastMessage` are the call's own messages: the ones before its last, and its
+       * last. A fresh conversation seeded with a note — a repair, a handoff — replays NONE: the
+       * thread's history rides inside the note's text, and is counted there, once.
+       */
+      const showApp = (when: 'first' | 'later' | 'repair' | 'handoff', lastMessage: string, replayed: readonly AdapterMessage[]): Shown | undefined => {
+        if (tracked === undefined || appNow === undefined) return { context: contextBlock, workspace: false };
         const html = tracked.html();
-        const view = appViewFor(html.length, wholeFileChars, canWorkspace);
+        const view = appViewFor(html.length, wholeFileChars(), canWorkspace);
+        const asDraft = when === 'repair' || act.edits > 0;
         if (view === 'workspace') {
           // The map takes its share of the window — or, on a window that is KNOWN to be small,
           // what is left once EVERYTHING ELSE this request holds and one read window are set
-          // aside: the system layers, the tool definitions, the app's head, and every message of
-          // the call — the replayed ones too, which are up to a tenth of the window (the history
-          // share) and would otherwise take the request past it.
+          // aside: the system layers, the tool definitions, the app's head, the workspace
+          // block's own words around the map (its heading, the size line, the instructions, the
+          // separator before the block), and every message of the call — the replayed ones too,
+          // which are up to a tenth of the window (the history share).
+          const blockWords = renderAppWorkspaceBlock(appNow, html, MAP_SLOT, { draft: asDraft }).length - MAP_SLOT.length - appNow.head.length + CONTEXT_SEPARATOR.length;
           const room = workspaceRoomChars(budget, {
-            fixedChars: system.length + toolDefsChars(workspaceTools()) + app.head.length + messagesChars(replayed) + lastMessage.length,
+            fixedChars: system.length + toolDefsChars(workspaceTools()) + appNow.head.length + blockWords + messagesChars(replayed) + lastMessage.length,
             windowChars: WORKSPACE_CAPS.minResultChars,
           });
           const mapText = renderAppMap(buildAppMap(html), room === undefined ? budget.mapChars : Math.min(budget.mapChars, room));
           if (mapText === '') return undefined;
-          return { context: renderAppWorkspaceBlock(app, html, mapText, { draft: when === 'repair' || act.edits > 0 }), workspace: true };
+          return { context: renderAppWorkspaceBlock(appNow, html, mapText, { draft: asDraft }), workspace: true };
         }
         if (view === 'refuse' && when === 'first') return undefined;
         // Whole. (A draft that grew past the share under a brain with no tools is still sent
         // whole on a later call, as before this slice: its first call fitted.)
-        if (when === 'repair') return { context: renderAppContextBlock(app, html, { toolFree, draft: true }), workspace: false };
-        // Once the act has changed the draft, a later call's block is rebuilt from it.
-        return { context: when === 'later' && act.edits > 0 ? renderAppContextBlock(app, html, { toolFree, draft: true }) : contextBlock, workspace: false };
+        if (when === 'repair') return { context: renderAppContextBlock(appNow, html, { toolFree, draft: true }), workspace: false };
+        // Once the act has changed the draft, a later call's block — and a fresh segment's — is rebuilt from it.
+        if (act.edits > 0 && when !== 'first') return { context: renderAppContextBlock(appNow, html, { toolFree, draft: true }), workspace: false };
+        // A fresh segment's block is always rendered again: its head was just read from the database.
+        if (when === 'handoff' || moved) return { context: renderAppContextBlock(appNow, html, { toolFree }), workspace: false };
+        return { context: contextBlock, workspace: false };
+      };
+
+      // ---- THE HANDOFF (AC17, AC18). A conversation that cannot go on — it crossed the handoff
+      // line, its reply was cut, the provider refused it for its size — is not continued: the
+      // next request opens a FRESH one whose only message is the note below, under a block
+      // rebuilt from the draft. Possible only where the builder owns the app's side of the turn:
+      // its own tool set, an app that existed before the turn, the block's parts — and no host
+      // ruler, which measures a first request and nothing after it.
+      const segmentable = tracked !== undefined && app !== undefined && canWorkspace && hostBudget === undefined;
+      /** The note's size cap: a fixed share of the handoff line (`HARNESS_LIMITS.noteSharePct`). */
+      const noteCap = (): number | undefined =>
+        budget.handoffTokens !== undefined ? Math.floor((budget.handoffTokens * budget.charsPerToken * HARNESS_LIMITS.noteSharePct) / 100) : undefined;
+      /**
+       * The ONE message of a fresh conversation, host-written: the request, the model's last note,
+       * the edit ledger (tool inputs), what else the act did, the windows last read cut again from
+       * the draft (where the block shows the map, not the code), the last error, and the bounded
+       * thread history. No map: the block carries it. Nothing of a tool's output, a provider's
+       * error or a connection's data is in it (C1).
+       */
+      const handoffNote = (cause: HandoffCause, lastError: string, withHistory: boolean, extraReads?: string): string => {
+        const workspace = tracked !== undefined && appViewFor(tracked.html().length, wholeFileChars(), canWorkspace) === 'workspace';
+        return renderHandoffNote({
+          cause,
+          request: message,
+          history: withHistory ? fitHistory(history, budget.historyChars) : [],
+          ledger,
+          draftHtml: tracked?.html(),
+          includeReads: workspace,
+          extraReads: workspace ? extraReads : undefined,
+          lastError,
+          maxChars: noteCap(),
+          maxResultChars: budget.toolResultChars,
+        });
+      };
+      const handoffSegment = async (handoff: Handoff): Promise<TurnSegment | undefined> => {
+        if (tracked === undefined) return undefined;
+        await refreshHead();
+        const note = handoffNote(handoff.cause, handoff.lastError, true);
+        // Chosen again, from the draft as it stands and the budget as it stands — lowered, when
+        // that is why the segment ended. No room for it → the work cannot go on, and says so.
+        const view = showApp('handoff', note, []);
+        if (view === undefined) return undefined;
+        handlers.onActivity?.(FRESH_CONTEXT_ACTIVITY);
+        lead = texts.length > 0 || handoff.said !== '' ? '\n\n' : '';
+        return {
+          system: view.context !== undefined ? `${system}${CONTEXT_SEPARATOR}${view.context}` : system,
+          messages: [{ role: 'user', content: note }],
+          tools: view.workspace ? workspaceTools() : tools,
+        };
       };
 
       // ---- the turn's first call
@@ -735,7 +914,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           code: APP_HTML_TOO_LARGE_CODE,
           message: canWorkspace
             ? `this model’s context window${budget.inputTokens !== undefined ? ` (${formatCount(budget.inputTokens)} tokens for a request)` : ''} has no room for this app’s outline and one part of its code beside the builder’s own instructions and this conversation — nothing was asked of the model and the app is unchanged. Choose a model with a larger context window`
-            : `this app’s code is ${formatCount(chars)} characters — more than the ${formatCount(wholeFileChars)} this brain can be sent whole, and it is never sent cut — so nothing was asked of the model and the app is unchanged`,
+            : `this app’s code is ${formatCount(chars)} characters — more than the ${formatCount(wholeFileChars())} this brain can be sent whole, and it is never sent cut — so nothing was asked of the model and the app is unchanged`,
           retryable: false,
           stopReason: 'not-run',
           // The error line names this refusal; the outcome only records that nothing was attempted.
@@ -745,6 +924,17 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const first = await callModel({ context: shown.context, workspace: shown.workspace, history, seed: message, form: existing ? 'either' : 'document' });
       if (!first.sent) {
         draft?.discard();
+        if (first.why === 'allowance') {
+          // The act this turn belongs to has nothing left (AC17): no call is made, by name.
+          return {
+            ok: false,
+            code: ACT_ALLOWANCE_SPENT_CODE,
+            message: 'this request has already used every model call one request may make — nothing more was asked of the model',
+            retryable: false,
+            stopReason: 'not-run',
+            outcome: unchangedOutcome({ reason: 'refused', attempted: false, existing: appThere }),
+          };
+        }
         return {
           ok: false,
           code: PROMPT_TOO_LARGE_CODE,
@@ -837,32 +1027,26 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         }
         if (committed.status !== 'held') break;
         const hold = committed.hold;
-        const left = toolFree ? extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls : repairs < ACT_ALLOWANCE.repairRounds;
+        // Inside the act's ONE pool: a repair round is a segment like any other.
+        const left = (toolFree ? extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls : repairs < ACT_ALLOWANCE.repairRounds) && allowance.canBegin();
         const said = last as Extract<Called, { sent: true }> | undefined;
         if (!REPAIRABLE_HOLD_KINDS.includes(hold.kind) || !left || app === undefined || failure !== undefined || said?.stop !== 'end') break;
         if (toolFree) extraCalls += 1;
         else repairs += 1;
         const before = act.edits;
-        const note = (withHistory: boolean): string =>
-          fillWorkspacePrompt('builder-handoff', {
-            cause: 'held',
-            history: withHistory ? history.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${typeof m.content === 'string' ? m.content : ''}`).join('\n\n') : '',
-            request: message,
-            plan: texts[texts.length - 1] ?? '',
-            changes: '',
-            effects: act.schemaChanged ? 'A change to the app’s database schema was applied. It is in effect now, whatever becomes of the code.' : '',
-            appMap: '',
-            reads: '',
-            lastError: heldWordsForModel(hold),
-          }).trim();
+        await refreshHead();
+        // Where the block shows the map, not the code, the note adds the part of the draft the
+        // check's error points into — under the FILE's line numbers (AC5).
+        const failing = hold.kind === 'start-up' ? failingWindow(tracked.html(), hold.reasons, budget.toolResultChars) : '';
+        const note = (withHistory: boolean): string => handoffNote('held', heldWordsForModel(hold), withHistory, failing);
         // The draft WHOLE in the block where it fits the model's share; else its map, rebuilt from
-        // the draft — the note carries none (`appMap: ''`), so the map is sent once.
+        // the draft — the note carries none, so the map is sent once.
         // (A repair replays no messages: the thread's history rides inside the note itself.)
         const view = showApp('repair', note(true), []);
         if (view === undefined) break;
         let repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(true) });
         // Under a capped host the thread history is the one part the note can shed.
-        if (!repair.sent) repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(false) });
+        if (!repair.sent && repair.why === 'host-fit') repair = await callModel({ context: view.context, workspace: view.workspace, history: [], seed: note(false) });
         if (!repair.sent) break;
         await absorb(repair);
         if (signal.aborted || failure !== undefined || act.edits === before) break;
@@ -876,7 +1060,9 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
         return stoppedResult();
       }
       const cut = stopReason === 'max_tokens' || stopReason === 'context_window';
-      const stoppedEarly = failure !== undefined ? ('failed' as const) : cut ? ('cut-off' as const) : undefined;
+      /** The HOST ended the act at its allowance (AC17): what the draft holds is committed, and the turn says it stopped early (AC22). */
+      const spent = stopReason === 'allowance';
+      const stoppedEarly = failure !== undefined ? ('failed' as const) : cut ? ('cut-off' as const) : spent ? ('allowance' as const) : undefined;
       const notRead = unread as Unread | undefined;
       let outcome: BuildOutcome;
       if (committed?.status === 'committed' || committed?.status === 'held') {
@@ -899,7 +1085,10 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
               : cut
                 ? // "Cut off" is said because the stop reason says so.
                   unchangedOutcome({ reason: 'cut-off', attempted, existing: appThere, schemaChanged })
-                : // A SCHEMA-ONLY TURN IS NOT A FAILURE (ruling 3): the database changed and no file
+                : spent
+                  ? // The host's own stop, in the host's words: nothing was changed before the allowance ran out.
+                    unchangedOutcome({ reason: 'no-change', attempted, existing: appThere, schemaChanged, detail: 'the turn reached the most model calls one request may make before the change was made' })
+                  : // A SCHEMA-ONLY TURN IS NOT A FAILURE (ruling 3): the database changed and no file
                   // call was made at all, beside code that exists and was left alone.
                   unchangedOutcome({ reason: 'no-change', attempted, existing: appThere, schemaChanged, schemaOnly: schemaChanged && act.fileCalls === 0 && existing });
       }

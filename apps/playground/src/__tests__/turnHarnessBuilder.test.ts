@@ -338,7 +338,7 @@ describe('at the handoff line the next call is a fresh conversation seeded with 
     const db = await installTestUserDb();
     const app = db.installApp({ displayName: 'Ledger', html: V1 });
     const sink = createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db) });
-    h.script = [{ text: '', toolCalls: [{ name: 'lane_tool', input: {} }], ...over(10_000_000) }, says('answered')];
+    h.script = [{ text: '', toolCalls: [{ name: 'lane_tool', input: {} }], ...over(KNOWN_LINE * 2) }, says('answered')];
     const builder = createDirectBuilder({ mode: 'byok', provider: 'anthropic', sink, getKey: () => Promise.resolve('sk-test'), needsConfirm: () => false, model: 'm', limits: () => KNOWN });
     const result = await builder.send({ message: 'how many?', tools: lane }, {}, new AbortController().signal);
     const requests = h.requests as AdapterRequest[];
@@ -390,14 +390,21 @@ describe('a provider limit is classified, the budget lowered, and the turn hande
     expect(result).toMatchObject({ ok: true, outcome: { status: 'changed', version: 2, edits: 2 } });
   });
 
-  it('a provider that names no number has its window halved — and one that refuses every size fails BY NAME inside the allowance', async () => {
+  it('a provider that names no number: the window is lowered to under the request it refused (half, if that is less) — and one that refuses every size fails BY NAME inside the allowance', async () => {
+    // A large window, and an app that rides whole in it: the first request is some 75,000 tokens.
+    const wide: TurnLimits = { kind: 'anthropic', model: 'wide', limits: { inputTokens: 1_000_000, outputTokens: 128_000, source: 'known' } };
     const forever: MockScriptEntry[] = Array.from({ length: 20 }, () => overflow());
-    const { requests, result, db, appId } = await run(forever, { html: MID, limits: KNOWN });
+    const { requests, result, db, appId } = await run(forever, { html: appOfChars(200_000), limits: wide });
+    expect(toolNames(requests[0]!)).toContain(ARTIFACT_WRITE_TOOL_NAME);
     expect(requests.length).toBeGreaterThanOrEqual(2);
     expect(requests.length).toBeLessThanOrEqual(ACT_PINS.segments);
-    // Each retry is budgeted smaller than the one before.
-    for (let i = 1; i < requests.length; i++) expect(requestChars(requests[i]!)).toBeLessThanOrEqual(requestChars(requests[i - 1]!));
+    // Halving a million would have sent the same 75,000 tokens again. Each retry is budgeted
+    // under what was just refused: the second request works through the map.
+    expect(isHandoff(requests[1]!)).toBe(true);
+    expect(toolNames(requests[1]!)).not.toContain(ARTIFACT_WRITE_TOOL_NAME);
+    for (let i = 1; i < requests.length; i++) expect(requestChars(requests[i]!)).toBeLessThan(requestChars(requests[i - 1]!));
     expect(result).toMatchObject({ ok: false, code: 'PROVIDER_ERROR', stopReason: 'error', outcome: { status: 'unchanged', reason: 'failed' } });
+    expect(result.ok === false && result.message).toContain('prompt is too long'); // by name: the provider's own classified error, as the adapter scrubbed it
     expect(versions(db, appId)).toEqual([1]);
   });
 
@@ -466,10 +473,15 @@ describe('a reply cut by the output cap ends its segment and is never replayed (
   });
 
   it('a reply that stopped at the context window lowers the budget and hands off like an overflow', async () => {
+    // A window stated as a million tokens, and a reply that stopped at the window after a request
+    // of some 75,000: the window is no larger than what filled it.
+    const wide: TurnLimits = { kind: 'anthropic', model: 'wide', limits: { inputTokens: 1_000_000, outputTokens: 128_000, source: 'known' } };
     const stopped: MockTurn = { text: 'Partial', truncated: { kind: 'context' } };
-    const { requests, result } = await run([stopped, says('Done.')], { limits: KNOWN });
+    const { requests, result } = await run([stopped, says('Done.')], { html: appOfChars(200_000), limits: wide });
     expect(requests).toHaveLength(2);
+    expect(toolNames(requests[0]!)).toContain(ARTIFACT_WRITE_TOOL_NAME);
     expect(isHandoff(requests[1]!)).toBe(true);
+    expect(toolNames(requests[1]!)).not.toContain(ARTIFACT_WRITE_TOOL_NAME); // budgeted for the lowered window: the map
     expect(lastText(requests[1]!)).toContain('too large for its context');
     expect(block(lastText(requests[1]!), 'last_error')).toContain('context window filled up while you were replying');
     expect(result).toMatchObject({ ok: true, stopReason: 'end' });

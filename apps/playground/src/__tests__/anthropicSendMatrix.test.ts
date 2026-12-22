@@ -995,6 +995,10 @@ describe('the census — a new caller of a seam that builds a model turn must be
   });
 
   it('`runAgentTurn`: the seats above, and the two helpers that are handed the inferrer’s adapter (the user’s own act)', () => {
-    expect(callers('runAgentTurn')).toEqual(['agent/builder.ts', 'agent/chatRouter.ts', 'agent/runtimeContractSynthesis.ts', 'agent/transport.ts', 'schedule/appAgent.ts']);
+    // Slice 14 (TASK-20261221-proven-updates): the builder's seat makes its calls through the turn
+    // harness — segments over `runAgentTurn` — so the harness is the caller, and the builder is
+    // the harness's ONLY caller. The adapter it is handed is still the one `builder.ts` creates.
+    expect(callers('runAgentTurn')).toEqual(['agent/chatRouter.ts', 'agent/runtimeContractSynthesis.ts', 'agent/transport.ts', 'agent/turnHarness.ts', 'schedule/appAgent.ts']);
+    expect(callers('runBuilderTurn')).toEqual(['agent/builder.ts']);
   });
 });

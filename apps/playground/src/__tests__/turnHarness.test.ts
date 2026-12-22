@@ -349,8 +349,8 @@ describe('the handoff note', () => {
   };
 
   it('inside its cap: the request and the last error whole, the plan clamped, the newest history that fits', () => {
-    const note = renderHandoffNote({ cause: 'cut', request: 'do it', history, ledger: ledger(), draftHtml: FILE, includeReads: true, lastError: 'what was cut', maxChars: 9_000, maxResultChars: 2_000 });
-    expect(note.length).toBeLessThanOrEqual(9_000);
+    const note = renderHandoffNote({ cause: 'cut', request: 'do it', history, ledger: ledger(), draftHtml: FILE, includeReads: true, lastError: 'what was cut', maxChars: 7_500, maxResultChars: 2_000 });
+    expect(note.length).toBeLessThanOrEqual(7_500);
     expect(note).toContain('<user_request>\ndo it\n</user_request>');
     expect(note).toContain('<last_error>\nwhat was cut\n</last_error>');
     expect(note).toContain(`${'p'.repeat(4_000)}\n…[the rest of this note is not shown]`);

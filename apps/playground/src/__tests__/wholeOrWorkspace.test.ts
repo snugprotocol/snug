@@ -693,7 +693,13 @@ describe('the map’s room counts every message the call replays, to the charact
     const roomy: TurnLimits = { kind: 'local', model: 'roomy', limits: { inputTokens: 24_000, outputTokens: 4_000, source: 'known' } };
     const probe = await run([{ text: 'ok' }], { html, history: [], builder: { ...local, limits: () => roomy } });
     isWorkspace(probe.requests[0]!);
-    const fixedChars = BASE_SYSTEM.length + JSON.stringify(probe.requests[0]!.tools).length + probe.turn.app!.head.length + probe.turn.message.length;
+    // Slice 14 (Decisions, "Slices 13 and 14", item 3): the workspace block's OWN words — the
+    // separator before it, its heading, the size line, the instructions around the map — are
+    // part of what the request holds, and are counted; before, they came out of the reply's
+    // reserve. Measured on the request that was sent: its system text less the layers, the
+    // app's head and the map itself.
+    const blockWords = probe.requests[0]!.system.length - BASE_SYSTEM.length - probe.turn.app!.head.length - mapOf(probe.requests[0]!).length;
+    const fixedChars = BASE_SYSTEM.length + JSON.stringify(probe.requests[0]!.tools).length + probe.turn.app!.head.length + blockWords + probe.turn.message.length;
     const windowChars = WORKSPACE_CAPS.minResultChars;
     const usableTokens = Math.ceil((fixedChars + windowChars + smallestMapChars + spare) / 3);
     const declared: TurnLimits = { kind: 'local', model: 'declared', limits: { inputTokens: usableTokens + OUTPUT, outputTokens: OUTPUT, source: 'known' } };

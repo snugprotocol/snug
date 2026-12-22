@@ -21,6 +21,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { REPAIRABLE_HOLD_KINDS, createAppTargetSink, type ArtifactSink, type UpdateVerdict, type VerifyUpdate } from '../agent/artifactSink.js';
 import { buildAppTurnContext } from '../agent/appContext.js';
 import { ACT_ALLOWANCE, CHECKING_UPDATE_ACTIVITY, createDirectBuilder, type ArtifactEvent, type BuildResult, type BuilderTurn } from '../agent/builder.js';
+import { ACT_PINS } from '../agent/turnHarness.js';
 import { ARTIFACT_WRITE_TOOL_NAME } from '../agent/tools.js';
 import { UNCHANGED_REASONS, noticeForOutcome } from '../agent/turnOutcome.js';
 import { installTestUserDb } from './userdbTestHelper.js';
@@ -232,8 +233,12 @@ describe('every turn has a stated outcome and a stop reason', () => {
     expect(result).toMatchObject({ ok: false, code: ERROR_CODES.CANCELLED, stopReason: 'aborted', outcome: { status: 'unchanged', reason: 'stopped', attempted: false } });
   });
 
+  // Slice 14 (AC18): a cut reply no longer ENDS the turn — the next segment is told what was cut
+  // (`turnHarnessBuilder.test.ts`). These rows keep what they pinned for the turn whose LAST reply
+  // is the cut one: here, a model that is cut in every segment the act may draw.
   it('a reply the output limit cut inside a file call is `cut-off`, by that name, and is never a change', async () => {
-    const { result, db, appId } = await run([{ text: 'Rewriting…', truncated: { cutCall: { name: ARTIFACT_WRITE_TOOL_NAME } } }]);
+    const { result, db, appId, requests } = await run(Array.from({ length: ACT_PINS.segments }, () => ({ text: 'Rewriting…', truncated: { cutCall: { name: ARTIFACT_WRITE_TOOL_NAME } } })));
+    expect(requests).toHaveLength(ACT_PINS.segments);
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true, retryable: true } });
     if (result.outcome?.status !== 'unchanged') throw new Error('unreachable');
     expect(result.outcome.message).toMatch(/^your app was not changed — the reply was cut off by the output limit/);
@@ -243,6 +248,8 @@ describe('every turn has a stated outcome and a stop reason', () => {
   it('edits that were whole before a cut are kept: the draft commits, and the outcome says the turn stopped early', async () => {
     const { result, db, appId } = await run([
       { text: '', toolCalls: [{ name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: 'increment', newString: 'add one' }] } }], truncated: { cutCall: { name: ARTIFACT_EDIT_TOOL_NAME } } },
+      // …and every further segment of the act is cut too (slice 14: one cut reply is followed by a fresh segment).
+      ...Array.from({ length: ACT_PINS.segments - 1 }, () => ({ text: '', truncated: { cutCall: { name: ARTIFACT_EDIT_TOOL_NAME } } })),
     ]);
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'changed', version: 2, edits: 1, stoppedEarly: 'cut-off' } });
     expect(db.getAppHtml(appId)).toContain('add one');
@@ -312,18 +319,19 @@ describe('an attempt is what the turn TRIED, not what landed (ruling 1 after the
   });
 
   it('a file call the output limit cut is an attempt however the adapter reports it: named but not listed among the calls…', async () => {
-    h.adapter = answering([
-      { ok: true, text: 'Rewriting…', toolCalls: [], stopReason: 'max_tokens', truncated: { kind: 'output', completeCalls: 0, cutCall: { id: 'call_cut', name: ARTIFACT_WRITE_TOOL_NAME } } },
-    ]);
+    // (Slice 14: the same cut in every segment the act may draw — the turn's LAST reply is the cut one.)
+    h.adapter = answering(
+      Array.from({ length: ACT_PINS.segments }, () => ({ ok: true as const, text: 'Rewriting…', toolCalls: [], stopReason: 'max_tokens' as const, truncated: { kind: 'output' as const, completeCalls: 0, cutCall: { id: 'call_cut', name: ARTIFACT_WRITE_TOOL_NAME } } })),
+    );
     const { result, db, appId } = await run([]);
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true, retryable: true } });
     expect(versions(db, appId)).toEqual([1]);
   });
 
   it('…or not named at all — a cut reply that holds a file call which was therefore never run', async () => {
-    h.adapter = answering([
-      { ok: true, text: '', toolCalls: [{ id: 'call_1', name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: 'increment', newString: 'add one' }] } }], stopReason: 'max_tokens' },
-    ]);
+    h.adapter = answering(
+      Array.from({ length: ACT_PINS.segments }, () => ({ ok: true as const, text: '', toolCalls: [{ id: 'call_1', name: ARTIFACT_EDIT_TOOL_NAME, input: { edits: [{ oldString: 'increment', newString: 'add one' }] } }], stopReason: 'max_tokens' as const })),
+    );
     const { result, db, appId } = await run([]);
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true } });
     // The call was never run: which call the limit cut is unknown, so none is.
@@ -331,8 +339,19 @@ describe('an attempt is what the turn TRIED, not what landed (ruling 1 after the
     expect(versions(db, appId)).toEqual([1]);
   });
 
-  it('a cut reply that held no file call, in a turn nobody classified, is cut off and NOT an attempt', async () => {
+  // Slice 14, binding item 1 (Decisions, "Slices 11 and 14"): this row read `attempted: false`
+  // and no notice. A builder turn whose last reply a limit cut now ends with the not-changed
+  // notice unless a version landed — whatever the text was: a cut reply's own words may claim the
+  // change, and a notice under a cut plain answer is a true notice.
+  it('a cut reply that held no file call, in a turn nobody classified, is cut off — and says the app was not changed', async () => {
     const { result } = await run([{ text: 'It counts cli', stopReason: 'max_tokens' }]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed', reason: 'cut-off' });
+  });
+
+  it('…but a LANE’s turn cut the same way attempted nothing: it holds no tool that changes the app', async () => {
+    const noop: AgentTool = { def: { name: 'data_read', description: 'x', inputSchema: { type: 'object', properties: {} } }, run: () => 'ok' };
+    const { result } = await run([{ text: 'The total is 4', stopReason: 'max_tokens' }], { laneTools: [noop] });
     expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: false } });
     expect(noticeForOutcome(result.outcome)).toBeUndefined();
   });

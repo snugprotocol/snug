@@ -90,3 +90,540 @@ export function createActAllowance(pins: ActPins = ACT_PINS): ActAllowance {
     },
   };
 }
+
+// ────────────────────────────────────────────────────────────────────────── the harness's numbers
+
+import {
+  DEFAULT_MAX_ITERATIONS,
+  runAgentTurn,
+  type AdapterMessage,
+  type AgentAdapter,
+  type AgentTool,
+  type AgentTurnEvent,
+  type AgentTurnResult,
+  type LimitHit,
+  type ToolDef,
+  type Truncation,
+} from '@snugprotocol/adapters';
+import { APP_DOC_WRITE_TOOL_NAME, RUNTIME_CONTRACT_WRITE_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
+
+import { estimateTokens } from './contextBudget.js';
+import type { EditOp } from './edits.js';
+import { APP_READ_TOOL_NAME, fillWorkspacePrompt, readApp, type HandoffCause } from './workspaceTools.js';
+
+/** The harness's own fixed numbers, each with its reason (AC19: no number without one). */
+export const HARNESS_LIMITS = {
+  /** A handoff note may fill a quarter of the handoff line: the fresh context must start well under the line it just crossed, with room for its own reads. */
+  noteSharePct: 25,
+  /** The model's last note is a plan, not a transcript: about a thousand tokens of it. */
+  planChars: 4_000,
+  /** One side of one edit in the ledger: enough to recognise the place, never the code itself. */
+  ledgerSideChars: 120,
+  /** The ledger's share of the note, in per cent; the newest edits are kept. */
+  ledgerSharePct: 30,
+  /** The share of the note for what else was done (schema statements, docs, staged cards). */
+  effectsSharePct: 10,
+  /** The share of the note for the windows last read, re-cut from the draft. */
+  readsSharePct: 40,
+  /** How many recent reads are remembered for re-cutting. */
+  readsKept: 6,
+  /** One schema statement in the note. */
+  statementChars: 400,
+  /**
+   * The failing window of a held draft: lines before and after the line the start-up check
+   * reported. The check counts lines in the frame it runs the app in, a few below the file's
+   * own, so the window reaches further back than forward and never claims an exact line.
+   */
+  failingLinesBefore: 14,
+  failingLinesAfter: 6,
+} as const;
+
+/** `current` lowered after a provider refusal: to the provider's number when it names a smaller one, else halved. Never below 1. */
+export function loweredTokens(current: number, named: number | undefined): number {
+  const next = named !== undefined && Number.isSafeInteger(named) && named > 0 && named < current ? named : Math.floor(current / 2);
+  return Math.max(1, next);
+}
+
+/** What one request costs the context, in characters: the system text, every message with its tool calls, and the tool definitions. */
+export function requestChars(request: { system: string; messages: readonly AdapterMessage[]; tools?: readonly ToolDef[] | undefined }): number {
+  let chars = request.system.length;
+  for (const message of request.messages) {
+    chars += typeof message.content === 'string' ? message.content.length : (JSON.stringify(message.content)?.length ?? 0);
+    if (message.role === 'assistant' && message.toolCalls !== undefined) {
+      for (const call of message.toolCalls) chars += call.name.length + (JSON.stringify(call.input)?.length ?? 0);
+    }
+  }
+  if (request.tools !== undefined && request.tools.length > 0) chars += JSON.stringify(request.tools).length;
+  return chars;
+}
+
+// ────────────────────────────────────────────────────────────────────────── the act's ledger
+
+/** One line of plain text, clamped: what the note shows of a value the host did not write. */
+function clampLine(text: string, max: number): string {
+  // eslint-disable-next-line no-control-regex
+  const line = text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, Math.max(0, max - 1))}…` : line;
+}
+
+function countLines(text: string, end: number = text.length): number {
+  let lines = 1;
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines += 1;
+  return lines;
+}
+
+/** Where one change to the draft sits: the first changed line, the last changed line BEFORE the change, and how far later lines moved. */
+function editSpan(before: string, after: string): { first: number; lastBefore: number; delta: number } {
+  const shortest = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < shortest && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix += 1;
+  let suffix = 0;
+  while (suffix < shortest - prefix && before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)) suffix += 1;
+  return { first: countLines(before, prefix), lastBefore: countLines(before, before.length - suffix), delta: countLines(after) - countLines(before) };
+}
+
+interface RememberedRead {
+  name?: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+/**
+ * What the act has done so far, kept as it happens — the material of every handoff note (AC17).
+ * Built from tool INPUTS, the model's own text and the draft; never from a tool's output.
+ */
+export interface ActLedger {
+  /** A change reached the draft: `step` is the tool's own input (`edits`), or a whole-file write. */
+  noteChange(before: string, after: string, step: { edits?: readonly EditOp[]; title?: string } | undefined): void;
+  /** A tool was called: reads are remembered so their windows can be cut again later. */
+  noteToolCall(name: string, input: Record<string, unknown>): void;
+  /** A tool answered: a schema statement, a doc or a contract that was accepted is an effect. */
+  noteToolResult(name: string, input: Record<string, unknown>, output: string): void;
+  /** Something else the act did that a fresh context must not repeat (a staged card). */
+  noteEffect(text: string): void;
+  /** The model said something: its newest text is its last note. */
+  noteReply(text: string): void;
+  /** How many changes reached the draft. */
+  readonly changeCount: number;
+  /** The model's newest non-empty text. */
+  readonly lastNote: string;
+  /** The edit ledger, oldest first; when it does not fit `maxChars` the oldest are counted, not listed. */
+  changes(maxChars: number): string;
+  effects(maxChars: number): string;
+  /** The windows last read, cut again from `html` as it is now — names where a read was by name, lines moved by every later edit. */
+  reads(html: string, room: { maxChars: number; maxResultChars: number }): string;
+}
+
+export function createActLedger(): ActLedger {
+  const changes: string[] = [];
+  const effects: string[] = [];
+  let reads: RememberedRead[] = [];
+  let lastNote = '';
+  const side = (text: string): string => `“${clampLine(text, HARNESS_LIMITS.ledgerSideChars)}”`;
+
+  const fit = (lines: readonly string[], maxChars: number, numbered: boolean): string => {
+    const rendered = numbered ? lines.map((line, index) => `${index + 1}. ${line}`) : [...lines];
+    let from = rendered.length;
+    let used = 0;
+    while (from > 0 && used + rendered[from - 1]!.length + 1 <= maxChars) {
+      used += rendered[from - 1]!.length + 1;
+      from -= 1;
+    }
+    if (from === 0) return rendered.join('\n');
+    const kept = rendered.slice(from);
+    const lead = `(${from} earlier ${from === 1 ? 'entry is' : 'entries are'} not listed — ${numbered ? 'they are in the draft all the same' : 'they were done all the same'})`;
+    return kept.length === 0 ? lead : `${lead}\n${kept.join('\n')}`;
+  };
+
+  return {
+    noteChange(before, after, step) {
+      if (step?.edits !== undefined) {
+        const parts = step.edits.map((edit) => (edit.newString === '' ? `removed ${side(edit.oldString)}` : `replaced ${side(edit.oldString)} with ${side(edit.newString)}`));
+        changes.push(`edit — ${parts.join('; ')}`);
+        const span = editSpan(before, after);
+        reads = reads.map((read) => {
+          if (read.startLine === undefined || read.endLine === undefined) return read;
+          if (read.endLine < span.first) return read;
+          if (read.startLine > span.lastBefore) return { ...read, startLine: Math.max(1, read.startLine + span.delta), endLine: Math.max(1, read.endLine + span.delta) };
+          return { ...read, endLine: Math.max(read.startLine, read.endLine + span.delta) };
+        });
+      } else {
+        changes.push(`whole-file write — ${after.length.toLocaleString('en-US')} characters${step?.title !== undefined ? `, titled ${side(step.title)}` : ''}`);
+        // Line numbers from before a rewrite name nothing now; a name still does.
+        reads = reads.filter((read) => read.name !== undefined);
+      }
+    },
+    noteToolCall(name, input) {
+      if (name !== APP_READ_TOOL_NAME) return;
+      const read: RememberedRead =
+        typeof input.name === 'string' && input.name !== ''
+          ? { name: input.name }
+          : typeof input.startLine === 'number' && Number.isSafeInteger(input.startLine) && input.startLine > 0
+            ? { startLine: input.startLine, endLine: typeof input.endLine === 'number' && Number.isSafeInteger(input.endLine) && input.endLine >= input.startLine ? input.endLine : input.startLine + 120 }
+            : {};
+      if (read.name === undefined && read.startLine === undefined) return;
+      const same = (other: RememberedRead): boolean => other.name === read.name && other.startLine === read.startLine && other.endLine === read.endLine;
+      reads = [...reads.filter((other) => !same(other)), read].slice(-HARNESS_LIMITS.readsKept);
+    },
+    noteToolResult(name, input, output) {
+      if (/^Error\b/.test(output)) return;
+      if (name === SCHEMA_APPLY_TOOL_NAME) {
+        const statements = Array.isArray(input.statements) ? input.statements.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : [];
+        for (const statement of statements) effects.push(`applied to the app’s database schema (in effect now, whatever becomes of the code): ${clampLine(statement, HARNESS_LIMITS.statementChars)}`);
+      } else if (name === APP_DOC_WRITE_TOOL_NAME) {
+        effects.push(`wrote the app doc ${side(typeof input.slug === 'string' ? input.slug : '')}`);
+      } else if (name === RUNTIME_CONTRACT_WRITE_TOOL_NAME) {
+        effects.push('staged the app’s runtime contract — it is saved with the new version when the turn finishes');
+      }
+    },
+    noteEffect(text) {
+      effects.push(clampLine(text, HARNESS_LIMITS.statementChars));
+    },
+    noteReply(text) {
+      if (text.trim() !== '') lastNote = text;
+    },
+    get changeCount() {
+      return changes.length;
+    },
+    get lastNote() {
+      return lastNote;
+    },
+    changes: (maxChars) => (changes.length === 0 ? '' : fit(changes, maxChars, true)),
+    effects: (maxChars) => (effects.length === 0 ? '' : fit(effects, maxChars, false)),
+    reads(html, room) {
+      const shown: string[] = [];
+      let left = room.maxChars;
+      // Newest first while they fit; shown oldest first, as they were read.
+      for (let i = reads.length - 1; i >= 0; i--) {
+        const read = reads[i]!;
+        if (left < 600) break; // `readApp` never answers in less (`WORKSPACE_CAPS.minResultChars`)
+        const text = readApp(html, read.name !== undefined ? { name: read.name } : { startLine: read.startLine, endLine: read.endLine }, { maxResultChars: Math.min(room.maxResultChars, left) });
+        if (/^Error\b/.test(text)) continue; // a name the draft no longer has, a line past its end
+        if (text.length > left) continue;
+        shown.unshift(text);
+        left -= text.length + 2;
+      }
+      return shown.join('\n\n');
+    },
+  };
+}
+
+// ────────────────────────────────────────────────────────────────────────── the handoff note
+
+export interface HandoffNoteInput {
+  cause: HandoffCause;
+  /** The user's request, in their words. */
+  request: string;
+  /** The bounded thread history, oldest first — the newest that fit the note's room are kept. */
+  history: readonly { role: string; content: unknown }[];
+  ledger: ActLedger;
+  /** The draft as it is now; reads are cut from it. Absent → no reads. */
+  draftHtml?: string | undefined;
+  /** Whether the windows last read ride in the note (a workspace segment; a whole-file block already holds the code). */
+  includeReads: boolean;
+  /** Read windows the caller adds after the remembered ones — a held draft's failing window. */
+  extraReads?: string | undefined;
+  /** Host words for the last block: what was cut, the limit that was met, the held reasons. */
+  lastError: string;
+  /** The note's size cap in characters; absent → no cap (a brain with no handoff line). */
+  maxChars?: number | undefined;
+  /** One read's cap (`budget.toolResultChars`). */
+  maxResultChars: number;
+}
+
+const historyText = (messages: readonly { role: string; content: unknown }[]): string =>
+  messages.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${typeof m.content === 'string' ? m.content : ''}`).join('\n\n');
+
+/**
+ * The ONE message a fresh context is seeded with (AC17): the request, the model's last note, the
+ * edit ledger, what else the act did, the windows last read re-cut from the draft, the last error,
+ * and the thread's history — inside `maxChars`. The request and the last error always ride whole;
+ * the rest takes its share and the history what is left, newest first.
+ */
+export function renderHandoffNote(input: HandoffNoteInput): string {
+  const fill = (slots: { history: string; plan: string; changes: string; effects: string; reads: string }): string =>
+    fillWorkspacePrompt('builder-handoff', { cause: input.cause, request: input.request, appMap: '', lastError: input.lastError, ...slots }).trim();
+  const cap = input.maxChars;
+  const share = (pct: number): number => (cap === undefined ? Number.POSITIVE_INFINITY : Math.floor((cap * pct) / 100));
+  const plan = cap === undefined ? input.ledger.lastNote : clampNote(input.ledger.lastNote, HARNESS_LIMITS.planChars);
+  const changes = input.ledger.changes(share(HARNESS_LIMITS.ledgerSharePct));
+  const effects = input.ledger.effects(share(HARNESS_LIMITS.effectsSharePct));
+  const remembered = input.includeReads && input.draftHtml !== undefined ? input.ledger.reads(input.draftHtml, { maxChars: share(HARNESS_LIMITS.readsSharePct), maxResultChars: input.maxResultChars }) : '';
+  const reads = [remembered, input.extraReads ?? ''].filter((part) => part !== '').join('\n\n');
+  const without = fill({ history: '', plan, changes, effects, reads });
+  if (input.history.length === 0) return without;
+  // The history takes what is left: the newest messages that fit, whole.
+  let kept = input.history;
+  if (cap !== undefined) {
+    // What the history block itself adds around its text: its lead-in, its tags, two blank lines.
+    const frame = fill({ history: 'x', plan, changes, effects, reads }).length - without.length - 1;
+    let room = cap - without.length - frame;
+    let from = input.history.length;
+    while (from > 0) {
+      const size = historyText([input.history[from - 1]!]).length + 2;
+      if (size > room) break;
+      room -= size;
+      from -= 1;
+    }
+    kept = input.history.slice(from);
+  }
+  return kept.length === 0 ? without : fill({ history: historyText(kept), plan, changes, effects, reads });
+}
+
+function clampNote(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n…[the rest of this note is not shown]`;
+}
+
+/**
+ * The part of a held draft around the line its start-up check reported, for the repair note's
+ * read block (AC5: "the failing window plus the map") — cut from the DRAFT, under the tool's own
+ * header, so every line number in it is the file's. The check's own number is the frame
+ * document's and is never shown.
+ */
+export function failingWindow(html: string, reasons: readonly string[] | undefined, maxResultChars: number): string {
+  for (const reason of reasons ?? []) {
+    const reported = /\(line (\d{1,7})\b/.exec(reason);
+    if (reported === null) continue;
+    const line = Number(reported[1]);
+    const total = countLines(html);
+    // A line far past the end of the file is not a line of this file at all: no window is better than a wrong one.
+    if (line - HARNESS_LIMITS.failingLinesBefore > total) return '';
+    const endLine = Math.min(total, line + HARNESS_LIMITS.failingLinesAfter);
+    const startLine = Math.max(1, Math.min(endLine, line - HARNESS_LIMITS.failingLinesBefore));
+    const text = readApp(html, { startLine, endLine }, { maxResultChars });
+    if (/^Error\b/.test(text)) return '';
+    return `The part of the draft the start-up check’s error points into (the check counts lines a few below the file’s own, so the place is inside this window, not at one exact line):\n${text}`;
+  }
+  return '';
+}
+
+// ────────────────────────────────────────────────────────────────────────── the segment runner
+
+/** One fresh conversation: what its first request holds. Fixed for the whole segment. */
+export interface TurnSegment {
+  system: string;
+  messages: AdapterMessage[];
+  tools: AgentTool[];
+}
+
+/** The numbers the runner reads before each segment and at each yield check — a provider's refusal may lower them mid-act. */
+export interface HarnessNumbers {
+  /** Prompt tokens at which the next call starts a fresh context; absent → no line. */
+  handoffTokens: number | undefined;
+  /** Characters a token, for sizes no provider has counted. */
+  charsPerToken: number;
+  /** A lowered output cap for every further request of the act; absent → the adapter's own. */
+  maxOutputTokens: number | undefined;
+}
+
+/** Why the next segment starts, as the builder is told it. */
+export interface Handoff {
+  /** `held` is never the runner's: a repair round is the builder's own segment. */
+  cause: Exclude<HandoffCause, 'held'>;
+  /** Host words for the note's last block — what was cut, which limit was met. `''` for a budget handoff. */
+  lastError: string;
+  /** Everything this run's segments have said so far. */
+  said: string;
+}
+
+export interface RunBuilderTurnOptions {
+  adapter: AgentAdapter;
+  signal: AbortSignal;
+  /** The act's pool: the caller has checked `canBegin()`; the runner draws from it for every segment. */
+  allowance: ActAllowance;
+  first: TurnSegment;
+  /** The length of the stable part of every segment's `system` — the cached prefix (AC21). */
+  cachePrefixChars: number;
+  numbers: () => HarnessNumbers;
+  /**
+   * Build the segment that follows a handoff, from the draft as it stands. `undefined` → the work
+   * cannot go on in a fresh context (no room for it), and the run ends where it is. ABSENT → the
+   * turn is one segment: it never hands off, and a limit ends it as it always did.
+   */
+  next?: (handoff: Handoff) => TurnSegment | undefined | Promise<TurnSegment | undefined>;
+  /**
+   * A provider refused a request, or stopped a reply, for a limit: lower the budget before `next`
+   * is asked. `filledTokens` is what the refused request measured (with the reply, when it was the
+   * reply that stopped) — the window is no larger than that, whatever was assumed of it.
+   */
+  onLimit?: (limit: LimitHit, filledTokens: number) => void;
+  /** A provider counted a request: what was sent, in characters, and its count — the calibration. */
+  onCounted?: (sentChars: number, promptTokens: number) => void;
+  /** The most round trips ONE segment may make; default: whatever the act has left. */
+  maxSegmentRoundTrips?: number;
+  onDelta?: (delta: string) => void;
+  /** Every event of every segment, with the index offset that makes round trips unique through the act. */
+  onEvent?: (event: AgentTurnEvent, offset: number) => void;
+}
+
+export interface BuilderTurnRun {
+  /** The LAST segment's result, its text every segment's text in order. */
+  result: AgentTurnResult;
+  /**
+   * `final` — the last segment ended by itself (a reply, a cut it could not go on from, an error).
+   * `allowance` — the HOST ended the run: the act had no round trip, token or segment left for
+   * what came next, or the next segment could not be built.
+   */
+  ended: 'final' | 'allowance';
+  /** How many segments this run drew. */
+  segments: number;
+}
+
+const toolWord = (name: string, tools: readonly AgentTool[]): string => (tools.some((tool) => tool.def.name === name) ? `the ${name} tool` : 'a tool');
+const calls = (n: number): string => `${n} call${n === 1 ? '' : 's'}`;
+
+/** What a cut reply cost, in the host's words — the cut call is named only when it is a tool this segment offered. */
+function cutWords(truncated: Truncation, tools: readonly AgentTool[]): string {
+  const ran = truncated.completeCalls;
+  if (truncated.cutCall !== undefined) {
+    return `Your last reply was cut off by the output limit inside a call to ${toolWord(truncated.cutCall.name, tools)}. That call was NOT applied${ran > 0 ? ` — the ${calls(ran)} before it in the same reply ${ran === 1 ? 'was' : 'were'}` : ''}. Make that change again, as smaller edits.`;
+  }
+  return ran > 0
+    ? `Your last reply was cut off by the output limit after its ${calls(ran)}, which all ran. Anything you were writing after ${ran === 1 ? 'it' : 'them'} was not received.`
+    : 'Your last reply was cut off by the output limit. None of its calls was applied. Make the change again, as smaller edits.';
+}
+
+function limitWords(limit: LimitHit, where: 'request' | 'reply'): string {
+  const named = limit.max !== undefined ? ` (the limit it named: ${limit.max.toLocaleString('en-US')} tokens)` : '';
+  if (limit.kind === 'output') return `The provider refused the last request because the reply size asked for was over the model’s output limit${named}. The host lowered it; nothing of that request was answered.`;
+  return where === 'reply'
+    ? 'The model’s context window filled up while you were replying, and the reply stopped there. Anything it had not finished was not applied.'
+    : `The provider refused the last request as too large for the model’s context${named}. Nothing of that request was answered: if you were waiting for a tool’s result, ask for it again.`;
+}
+
+/**
+ * Run one builder call as segments (AC17, AC18). Each segment is one `runAgentTurn`; between two
+ * rounds of it the runner may end the segment — at the handoff line, after a cut reply, at the
+ * act's allowance — and after it, a limit the provider met is answered by lowering the budget and
+ * starting again. Every continuation draws a segment from the allowance, so the loop below runs
+ * at most `allowance.pins.segments` times, and every exit is a result.
+ */
+export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<BuilderTurnRun> {
+  const { adapter, signal, allowance } = options;
+  const said: string[] = [];
+  const join = (): string => said.filter((part) => part !== '').join('\n\n');
+  let segment: TurnSegment = options.first;
+  let segments = 0;
+  // The first segment is the caller's to have checked; a run that cannot draw even that one makes no call.
+  for (;;) {
+    if (!allowance.beginSegment()) {
+      return { result: { ok: true, text: join(), stopReason: 'end' }, ended: 'allowance', segments };
+    }
+    segments += 1;
+    const offset = allowance.spent.roundTrips;
+    const current = segment;
+    let lastRequestChars = 0;
+    let lastReplyChars = 0;
+    let roundTripsOk = 0;
+    let yielded: { why: 'allowance' } | { why: 'budget' } | { why: 'cut'; truncated: Truncation } | undefined;
+
+    const result = await runAgentTurn({
+      adapter,
+      system: current.system,
+      messages: current.messages,
+      tools: current.tools,
+      cache: true,
+      cachePrefixChars: options.cachePrefixChars,
+      // One more than the act has left, so the allowance's own check (below, at the top of a
+      // round) is what ends the segment — as the host's stop, never as the loop's error. A
+      // caller's smaller cap (a lane's turn) keeps the loop's own ending.
+      maxIterations: options.maxSegmentRoundTrips !== undefined && options.maxSegmentRoundTrips <= allowance.roundTripsLeft() ? options.maxSegmentRoundTrips : allowance.roundTripsLeft() + 1,
+      ...(options.numbers().maxOutputTokens !== undefined ? { maxOutputTokens: options.numbers().maxOutputTokens } : {}),
+      signal,
+      ...(options.onDelta !== undefined ? { onDelta: options.onDelta } : {}),
+      onEvent: (event) => {
+        if (event.type === 'round_trip') {
+          lastRequestChars = requestChars(event.request);
+          const counted = event.response.ok ? event.response.usage?.promptTokens : undefined;
+          if (counted !== undefined && counted > 0) options.onCounted?.(lastRequestChars, counted);
+          allowance.noteRoundTrip(counted !== undefined && counted > 0 ? counted : estimateTokens(lastRequestChars, options.numbers().charsPerToken));
+          if (event.response.ok) {
+            roundTripsOk += 1;
+            lastReplyChars = event.response.text.length;
+            for (const call of event.response.toolCalls) lastReplyChars += call.name.length + (JSON.stringify(call.input)?.length ?? 0);
+          }
+        }
+        options.onEvent?.(event, offset);
+      },
+      // Asked at the top of every round but the first — after ALL tool results of the round
+      // before — so a segment always makes at least one call, and never ends between a tool
+      // call and its result.
+      shouldYield: (state) => {
+        if (!allowance.canContinue()) {
+          yielded = { why: 'allowance' };
+          return true;
+        }
+        if (options.next === undefined) return false;
+        // A reply the output cap cut after calls that all ran: the loop could replay it and go
+        // on — but a cut reply is never replayed when a fresh segment can take over (AC18).
+        if (state.truncated !== undefined && allowance.canBegin()) {
+          yielded = { why: 'cut', truncated: state.truncated };
+          return true;
+        }
+        const { handoffTokens, charsPerToken } = options.numbers();
+        if (handoffTokens === undefined) return false;
+        // The next request: what the last one held, the reply to it, and the tool results since —
+        // the provider's own counts where it gave them, the estimate where it did not.
+        const prompt = state.usage.last?.promptTokens ?? estimateTokens(lastRequestChars, charsPerToken);
+        const reply = state.usage.last?.outputTokens ?? estimateTokens(lastReplyChars, charsPerToken);
+        if (prompt + reply + estimateTokens(state.pendingResultChars, charsPerToken) < handoffTokens) return false;
+        yielded = { why: 'budget' };
+        return true;
+      },
+    });
+
+    if (result.ok) said.push(result.text);
+    else if (result.partialText !== undefined) said.push(result.partialText);
+    const whole = (r: AgentTurnResult): AgentTurnResult => (r.ok ? { ...r, text: join() } : r);
+    if (signal.aborted) {
+      return { result: result.ok && result.stopReason === 'yielded' ? { ok: true, text: join(), stopReason: 'end' } : whole(result), ended: 'final', segments };
+    }
+
+    // ── how the segment ended, and what follows
+    let handoff: Handoff | undefined;
+    /** What the run answers when the work cannot go on from here. */
+    let stay: BuilderTurnRun;
+    if (result.ok && result.stopReason === 'yielded') {
+      const why = yielded ?? { why: 'allowance' as const };
+      if (why.why === 'allowance') return { result: { ok: true, text: join(), stopReason: 'end' }, ended: 'allowance', segments };
+      if (why.why === 'cut') {
+        handoff = { cause: 'cut', lastError: cutWords(why.truncated, current.tools), said: join() };
+        stay = { result: { ok: true, text: join(), stopReason: 'max_tokens' }, ended: 'final', segments };
+      } else {
+        handoff = { cause: 'budget', lastError: '', said: join() };
+        stay = { result: { ok: true, text: join(), stopReason: 'end' }, ended: 'allowance', segments };
+      }
+    } else if (result.ok && result.truncated !== undefined) {
+      // The loop ended on the cut: a call was cut, or the reply stopped at the context window.
+      stay = { result: whole(result), ended: 'final', segments };
+      if (result.truncated.kind === 'context') {
+        const limit: LimitHit = { kind: 'context' };
+        options.onLimit?.(limit, estimateTokens(lastRequestChars + lastReplyChars, options.numbers().charsPerToken));
+        handoff = { cause: 'overflow', lastError: limitWords(limit, 'reply'), said: join() };
+      } else {
+        handoff = { cause: 'cut', lastError: cutWords(result.truncated, current.tools), said: join() };
+      }
+    } else if (!result.ok && result.limit !== undefined) {
+      stay = { result, ended: 'final', segments };
+      options.onLimit?.(result.limit, estimateTokens(lastRequestChars, options.numbers().charsPerToken));
+      if (result.limit.kind === 'output' && roundTripsOk === 0) {
+        // The reply size asked for was refused before anything was answered: the SAME request,
+        // under the lowered cap — nothing happened that a note would have to carry.
+        if (!allowance.canBegin()) return stay;
+        continue;
+      }
+      handoff = { cause: 'overflow', lastError: limitWords(result.limit, 'request'), said: join() };
+    } else {
+      return { result: whole(result as AgentTurnResult), ended: 'final', segments };
+    }
+
+    // Nothing to go on with: a cut or a refusal stays what it was, and a budget handoff that
+    // cannot be made is the host's stop.
+    if (options.next === undefined || !allowance.canBegin()) return stay;
+    const following = await options.next(handoff);
+    if (following === undefined || signal.aborted) return stay;
+    segment = following;
+  }
+}
+
+export { DEFAULT_MAX_ITERATIONS as LANE_SEGMENT_ROUND_TRIPS };
