@@ -20,3 +20,16 @@ describe('WEBLLM_DEFAULT_MODEL', () => {
     expect(entry?.vram_required_MB).toBeLessThan(4000);
   });
 });
+
+// TASK-20261221-proven-updates AC20 (slice 12): the in-browser model has no byte seat — its seat
+// is its context window, and the builder budgets every call against this number. It is a constant
+// in a LEAF module (the engine library is never imported by the main bundle), so this test is what
+// keeps it the pinned model's own.
+describe('WEBLLM_CONTEXT_WINDOW_TOKENS', () => {
+  it('is the pinned model’s `context_window_size` in the pinned web-llm version', async () => {
+    const { WEBLLM_CONTEXT_WINDOW_TOKENS } = await import('../agent/webllm/model.js');
+    const entry = prebuiltAppConfig.model_list.find((candidate) => candidate.model_id === WEBLLM_DEFAULT_MODEL);
+    expect(entry?.overrides?.context_window_size).toBe(WEBLLM_CONTEXT_WINDOW_TOKENS);
+    expect(WEBLLM_CONTEXT_WINDOW_TOKENS).toBe(4096);
+  });
+});

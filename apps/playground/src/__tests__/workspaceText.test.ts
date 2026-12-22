@@ -1,0 +1,364 @@
+// workspaceText.test.ts — TASK-20261221-proven-updates AC20 (slice 12), the pure half: the
+// read-request grammar a tool-free brain answers in, the bounded answers, and the rung the seat's
+// ladder gains — whole, then the app's map in text, then the map with docs and schema shed, then a
+// named refusal. The grammar's example is SCRAPED FROM THE RENDERED PROMPT, so the text the model
+// is taught and the parser that reads its reply cannot drift.
+//
+// C5: a read-request block is untrusted model output. It is parsed into three line forms and
+// nothing else, at most three lines are taken, and what it names reaches `readApp` / `searchApp`
+// over the html it was given — never a path, a pattern language, another app or a connection.
+
+import type { AdapterMessage } from '@snugprotocol/adapters';
+import { describe, expect, it } from 'vitest';
+
+import { buildAppTurnContext } from '../agent/appContext.js';
+import { buildAppMap, renderAppMap } from '../agent/appMap.js';
+import { ACT_ALLOWANCE } from '../agent/builder.js';
+import { fitHostTurn, webllmSeat, WEBLLM_SEAT, type HostBudget } from '../agent/promptBudget.js';
+import { WEBLLM_CONTEXT_WINDOW_TOKENS } from '../agent/webllm/model.js';
+import {
+  TEXT_WORKSPACE,
+  answerReadRequests,
+  parseReadRequests,
+  renderTextWorkspaceBlock,
+  roundsLeftFor,
+  shedHead,
+  textWorkspaceRungs,
+  type ReadRequests,
+} from '../agent/workspaceText.js';
+import { READ_REQUESTS_MAX, READ_REQUEST_FENCE, WORKSPACE_CAPS, fillWorkspacePrompt, readApp, searchApp } from '../agent/workspaceTools.js';
+import { installTestUserDb } from './userdbTestHelper.js';
+
+const FENCE = '```';
+const block = (...lines: string[]): string => [`${FENCE}${READ_REQUEST_FENCE}`, ...lines, FENCE].join('\n');
+const lines = (parsed: ReadRequests | undefined): unknown[] => parsed?.lines ?? [];
+
+/** A script of small named functions: big enough to have a map with names, small enough to read. */
+function appOf(functions: number, extra = ''): string {
+  const parts: string[] = [];
+  for (let i = 0; i < functions; i++) parts.push(`function step${i}(value) {\n  const next = value + ${i};\n  return next > 0 ? next : 0;\n}\n`);
+  return `<!DOCTYPE html>\n<html>\n<head><title>Ledger</title></head>\n<body>\n<button id="save">Save changes</button>\n<script>\n${parts.join('')}${extra}</script>\n</body>\n</html>`;
+}
+
+describe('parseReadRequests — the grammar the prompt teaches', () => {
+  it('reads the example block of the RENDERED prompt: a name, a line range, a literal search', () => {
+    const rendered = fillWorkspacePrompt('app-workspace-text', { appMap: 'script-1 · L7–L40', reads: '', roundsLeft: 2 });
+    const example = new RegExp(`${FENCE}${READ_REQUEST_FENCE}\\n[\\s\\S]*?\\n${FENCE}`).exec(rendered);
+    expect(example).not.toBeNull();
+    expect(example![0].split('\n').length - 2).toBe(READ_REQUESTS_MAX); // the example uses every line the grammar allows
+    expect(parseReadRequests(`I need to look first.\n\n${example![0]}\n`)).toEqual({
+      lines: [
+        { kind: 'read', name: 'App' },
+        { kind: 'lines', startLine: 120, endLine: 180 },
+        { kind: 'search', text: 'Save changes' },
+      ],
+      dropped: 0,
+    });
+    // …and the three forms the prompt spells are the three the parser knows.
+    expect(rendered).toContain('`read <name>`');
+    expect(rendered).toContain('`read <first>-<last>`');
+    expect(rendered).toContain('`search <text>`');
+  });
+
+  it('a reply with no block labelled for reads is not a request — a plain fence, an html fence and prose are not', () => {
+    expect(parseReadRequests('I would read App first.')).toBeUndefined();
+    expect(parseReadRequests(`${FENCE}\nread App\n${FENCE}`)).toBeUndefined();
+    expect(parseReadRequests(`${FENCE}html\nread App\n${FENCE}`)).toBeUndefined();
+    expect(parseReadRequests(`${FENCE}${READ_REQUEST_FENCE}-more\nread App\n${FENCE}`)).toBeUndefined();
+    expect(parseReadRequests(block())).toBeUndefined(); // an empty block asks for nothing
+    expect(parseReadRequests(block('', '   '))).toBeUndefined();
+  });
+
+  it('OPEN QUESTION 1 — white space around a search text is not part of it; white space inside it is', () => {
+    expect(lines(parseReadRequests(block('search    Save   changes   ')))).toEqual([{ kind: 'search', text: 'Save   changes' }]);
+    expect(lines(parseReadRequests(block('  search\tconst total =')))).toEqual([{ kind: 'search', text: 'const total =' }]);
+    // The same for a name, and around the dash of a range.
+    expect(lines(parseReadRequests(block('read   App  ', 'read 12 - 40')))).toEqual([{ kind: 'read', name: 'App' }, { kind: 'lines', startLine: 12, endLine: 40 }]);
+  });
+
+  it('OPEN QUESTION 3 — a search text is ONE line: the second line of a text spread over two is its own line, refused by name', () => {
+    const parsed = parseReadRequests(block('search function save() {', '  return 1;'));
+    expect(parsed?.lines[0]).toEqual({ kind: 'search', text: 'function save() {' });
+    expect(parsed?.lines[1]).toMatchObject({ kind: 'refused', line: 'return 1;' });
+    // A fence inside a search text does not close the block: only a line that is nothing but a fence does.
+    expect(lines(parseReadRequests(block(`search ${FENCE}js`)))).toEqual([{ kind: 'search', text: `${FENCE}js` }]);
+  });
+
+  it('at most three lines are taken; the rest are counted, never read', () => {
+    const parsed = parseReadRequests(block('read a', 'read b', 'read c', 'read d', 'search e'));
+    expect(parsed?.lines).toHaveLength(READ_REQUESTS_MAX);
+    expect(parsed?.lines.map((line) => (line.kind === 'read' ? line.name : ''))).toEqual(['a', 'b', 'c']);
+    expect(parsed?.dropped).toBe(2);
+  });
+
+  it('a line of any other form is refused by name and never run: a bare verb, a tool call, a path, a list marker', () => {
+    for (const line of ['read', 'search', 'open App', 'app_read({"name":"App"})', '- read App', 'cat ../../secrets', 'READ']) {
+      expect(lines(parseReadRequests(block(line)))).toEqual([expect.objectContaining({ kind: 'refused', line })]);
+    }
+    // A request far longer than any name or label is refused too, and what is kept of it is clamped.
+    const long = `read ${'n'.repeat(5_000)}`;
+    const refused = parseReadRequests(block(long))?.lines[0];
+    expect(refused).toMatchObject({ kind: 'refused' });
+    expect(refused?.kind === 'refused' && refused.line.length).toBeLessThanOrEqual(TEXT_WORKSPACE.requestChars + 1);
+  });
+
+  it('what a model plausibly writes around the grammar is read: CRLF, upper case, the map’s own line spelling, a block the reply never closed', () => {
+    expect(lines(parseReadRequests(`${FENCE}${READ_REQUEST_FENCE}\r\nRead App\r\nSEARCH total\r\n${FENCE}\r\n`))).toEqual([{ kind: 'read', name: 'App' }, { kind: 'search', text: 'total' }]);
+    expect(lines(parseReadRequests(block('read L40–L310', 'read L7-9')))).toEqual([{ kind: 'lines', startLine: 40, endLine: 310 }, { kind: 'lines', startLine: 7, endLine: 9 }]);
+    expect(lines(parseReadRequests(`${FENCE}${READ_REQUEST_FENCE}\nread App`))).toEqual([{ kind: 'read', name: 'App' }]);
+    // Only the FIRST block is a request: a reply is one block.
+    expect(lines(parseReadRequests(`${block('read a')}\n\n${block('read b')}`))).toEqual([{ kind: 'read', name: 'a' }]);
+  });
+
+  it('a name that looks like a number is still a name — the reader refuses it, the parser guesses nothing', () => {
+    expect(lines(parseReadRequests(block('read 120')))).toEqual([{ kind: 'read', name: '120' }]);
+    expect(lines(parseReadRequests(block('read 5-')))).toEqual([{ kind: 'read', name: '5-' }]);
+  });
+});
+
+describe('answerReadRequests — every answer is the read tool’s own text, inside the room', () => {
+  const html = appOf(40);
+  const map = buildAppMap(html);
+  const chars = (text: string): number => text.length;
+
+  it('a name, a range and a search answer exactly what `readApp` / `searchApp` answer, in order', () => {
+    const parsed = parseReadRequests(block('read step3', 'read 7-10', 'search Save changes'))!;
+    const answered = answerReadRequests(html, parsed, { units: 60_000, unitsOf: chars, map });
+    expect(answered.answers).toEqual([
+      readApp(html, { name: 'step3' }, { map }),
+      readApp(html, { startLine: 7, endLine: 10 }, { map }),
+      searchApp(html, { pattern: 'Save changes' }, { map }),
+    ]);
+    expect(answered.answers[1]).toContain('function step0(value) {');
+    // What a later repair note re-cuts (item 6): the READS, by name or by lines — never a search.
+    expect(answered.reads).toEqual([{ name: 'step3' }, { startLine: 7, endLine: 10 }]);
+    expect(answered.searched).toBe(true);
+  });
+
+  it('a refusal is an answer too: an unknown name, a range past the file, a refused line, the lines over three', () => {
+    const parsed = parseReadRequests(block('read Nowhere', 'read 9000-9100', 'open the file', 'read step1'))!;
+    const answered = answerReadRequests(html, parsed, { units: 60_000, unitsOf: chars, map });
+    expect(answered.answers).toHaveLength(4); // three lines, and one sentence for what was not read
+    expect(answered.answers[0]).toBe(readApp(html, { name: 'Nowhere' }, { map }));
+    expect(answered.answers[0]).toMatch(/^Error: /);
+    expect(answered.answers[1]).toMatch(/^Error: /);
+    expect(answered.answers[2]).toMatch(/^Error: .*open the file/);
+    expect(answered.answers[3]).toMatch(/^Error: .*first 3/);
+    expect(answered.reads).toEqual([]); // nothing was shown, so nothing is remembered
+  });
+
+  it('the room is shared between the requests of a round, and no answer is larger than its share', () => {
+    const parsed = parseReadRequests(block('read script-1', 'read 1-170', 'search value'))!;
+    const answered = answerReadRequests(html, parsed, { units: 3_000, unitsOf: chars, map });
+    expect(answered.answers).toHaveLength(3);
+    for (const answer of answered.answers) expect(answer.length).toBeLessThanOrEqual(1_000);
+    expect(answered.answers.join('\n\n').length).toBeLessThanOrEqual(3_000);
+    expect(answered.answers[0]).toContain('⟦continues at line'); // cut on a line, with the read tool's own marker
+  });
+
+  it('the room is measured in the SEAT’s unit: text that weighs three bytes a character gets a third of the characters', () => {
+    const wide = appOf(0, `const label = '${'é'.repeat(4_000)}';\n`).replace('é'.repeat(4_000), Array.from({ length: 200 }, () => '日本語のラベル').join('\n'));
+    const bytes = (text: string): number => new TextEncoder().encode(text).length;
+    const answered = answerReadRequests(wide, parseReadRequests(block('read 1-400'))!, { units: 1_500, unitsOf: bytes });
+    expect(bytes(answered.answers[0]!)).toBeLessThanOrEqual(1_500);
+    expect(answered.answers[0]).not.toMatch(/^Error: /);
+  });
+
+  it('with no room for even the smallest window the answer says so, and nothing of the file is shown', () => {
+    const parsed = parseReadRequests(block('read step3', 'search Save changes'))!;
+    const answered = answerReadRequests(html, parsed, { units: WORKSPACE_CAPS.minResultChars - 1, unitsOf: chars, map });
+    expect(answered.answers).toHaveLength(2);
+    for (const answer of answered.answers) {
+      expect(answer).toMatch(/^Error: .*no room/);
+      expect(answer).not.toContain('function step');
+    }
+    // Room for ONE smallest window: the first request is answered, the second is told there is none left.
+    const one = answerReadRequests(html, parsed, { units: WORKSPACE_CAPS.minResultChars + 50, unitsOf: chars, map });
+    expect(one.answers[0]).toContain('function step3');
+    expect(one.answers[1]).toMatch(/^Error: .*no room/);
+  });
+
+  it('C5 — what a request names is looked up in THIS file’s text and nowhere else, and a search text is never a pattern', () => {
+    const parsed = parseReadRequests(block('read ../../other-app/index.html', 'search .*', 'search step\\d+'))!;
+    const answered = answerReadRequests(html, parsed, { units: 60_000, unitsOf: chars, map });
+    expect(answered.answers[0]).toMatch(/^Error: /); // a path is only a name the map does not have
+    expect(answered.answers[1]).toBe(searchApp(html, { pattern: '.*' }, { map }));
+    expect(answered.answers[1]).not.toContain('function step'); // `.*` matches nothing in this file: literal, not a pattern
+    expect(answered.answers[2]).not.toContain('function step');
+  });
+});
+
+describe('the block of a text-workspace call', () => {
+  it('is the app block’s own head and heading around the text workspace prompt: the map, the grammar, the windows so far, the rounds left', () => {
+    const html = appOf(12);
+    const mapText = renderAppMap(buildAppMap(html), 4_000);
+    const read = readApp(html, { name: 'step3' });
+    const rendered = renderTextWorkspaceBlock({ head: '## The app you are working on\n\nName: Ledger\nCurrent version: v3', version: 3 }, html, mapText, read, 1);
+    expect(rendered.startsWith('## The app you are working on\n\nName: Ledger\nCurrent version: v3\n\n### Current app code (v3)\n\n')).toBe(true);
+    expect(rendered).toContain(`The file is ${html.split('\n').length} lines, ${html.length.toLocaleString('en-US')} characters. It is not shown whole; its map is below.`);
+    expect(rendered).toContain(fillWorkspacePrompt('app-workspace-text', { appMap: mapText, reads: read, roundsLeft: 1 }).trim());
+    expect(rendered).toContain('Rounds left in this turn: 1 ');
+    // A draft is named as one.
+    expect(renderTextWorkspaceBlock({ head: 'H', version: 3 }, html, mapText, '', 2, { draft: true })).toContain('### Current app code (this turn’s draft — not installed yet)');
+  });
+
+  it('the rounds a call may still be answered: two read rounds an act, and never one the 4-call cap has no call for', () => {
+    expect(TEXT_WORKSPACE.actCalls).toBe(4);
+    // The 4: the read rounds, the change, and the act's ONE extra call (a refused frame OR a held draft).
+    expect(TEXT_WORKSPACE.readRounds + 1 + ACT_ALLOWANCE.toolFreeExtraCalls).toBe(TEXT_WORKSPACE.actCalls);
+    expect(roundsLeftFor(1, 0)).toBe(2);
+    expect(roundsLeftFor(2, 1)).toBe(1);
+    expect(roundsLeftFor(3, 2)).toBe(0);
+    expect(roundsLeftFor(2, 0)).toBe(2); // the extra call was spent first: two rounds still fit before call 4
+    expect(roundsLeftFor(3, 0)).toBe(1); // a round after call 3 is answered in call 4 — the last
+    expect(roundsLeftFor(4, 0)).toBe(0); // nothing answers a request made in the last call
+    expect(roundsLeftFor(9, 0)).toBe(0);
+  });
+});
+
+describe('shedHead — docs and schema leave the head before a turn is refused', () => {
+  async function head(): Promise<string> {
+    const db = await installTestUserDb();
+    const app = db.installApp({ displayName: 'Ledger', description: 'Tracks trades', usesDb: true, html: appOf(3) });
+    await db.applyAppDdl(app.appId, ['CREATE TABLE trades (id INTEGER PRIMARY KEY, SCHEMAMARK TEXT)']);
+    db.putAppDoc(app.appId, 'notes', { title: 'Notes', content: 'DOCSMARK the fee column is in cents' });
+    const context = await buildAppTurnContext(db, app.appId, 'thr-shed', undefined, { toolFree: true });
+    return context.app!.head;
+  }
+
+  it('docs go first: the identity and the schema stay', async () => {
+    const full = await head();
+    expect(full).toContain('SCHEMAMARK');
+    expect(full).toContain('DOCSMARK');
+    const shed = shedHead(full, 'docs');
+    expect(shed).not.toContain('DOCSMARK');
+    expect(shed).toContain('SCHEMAMARK');
+    expect(shed).toContain('Name: Ledger');
+    expect(shed).toContain('### App knowledge docs');
+    expect(shed).toMatch(/not shown/);
+    expect(shed.length).toBeLessThan(full.length);
+  });
+
+  it('then the schema: the identity alone is left, and each shed section says it is not shown', async () => {
+    const full = await head();
+    const shed = shedHead(full, 'docs-and-schema');
+    expect(shed).not.toContain('DOCSMARK');
+    expect(shed).not.toContain('SCHEMAMARK');
+    expect(shed).toContain('Name: Ledger');
+    expect(shed).toContain('Description: Tracks trades');
+    expect(shed).toMatch(/Current version: v\d+/);
+    expect(shed).toContain('### Registered data schema');
+  });
+
+  it('a head with nothing to shed is returned as it is', () => {
+    expect(shedHead('## The app you are working on\n\nName: Tiny', 'docs-and-schema')).toBe('## The app you are working on\n\nName: Tiny');
+  });
+});
+
+describe('the seat’s ladder gains the rung: whole, then the map in text, then docs and schema shed, then refuse', () => {
+  /** A ruler in characters: what the seat measures is exactly what is sent. */
+  const ruler = (system: string, messages: AdapterMessage[]): number => system.length + messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0);
+  const seat = (max: number): HostBudget => ({ maxPromptBytes: max, promptBytes: ruler });
+  const SYSTEM = 'SYSTEM LAYERS';
+  const html = appOf(400); // about 30,000 characters
+  const DOCS = `### App knowledge docs\n\n#### Notes\n${'d'.repeat(3_000)}`;
+  const SCHEMA = `### Registered data schema\n\n${'s'.repeat(2_000)}`;
+  const app = { head: `## The app you are working on\n\nName: Ledger\nCurrent version: v1\n\n${SCHEMA}\n\n${DOCS}`, version: 1 };
+  const frame = (context: string): string => `${SYSTEM}\n\n---\n\n${context}\n\n## Reply frame\nFRAME`;
+  const whole = frame(`${app.head}\n\n### Current app code (v1)\n\n${html}`);
+  const rungs = (reads = '', roundsLeft = 2): { system: ReturnType<typeof textWorkspaceRungs>[number] }[] =>
+    textWorkspaceRungs({ app, html, draft: false, reads, roundsLeft, mapChars: 12_000, frame }).map((system) => ({ system }));
+  const history: AdapterMessage[] = [{ role: 'user', content: 'h'.repeat(1_000) }, { role: 'assistant', content: 'a'.repeat(1_000) }];
+  const fit = (max: number, withHistory = false, reads = '', roundsLeft = 2) =>
+    fitHostTurn({ system: whole, history: withHistory ? history : [], message: 'rename the button', rungs: rungs(reads, roundsLeft) }, seat(max));
+
+  it('rung 0 — the app whole — is taken whenever it fits, with the history dropped oldest-first before any other rung is tried', () => {
+    const exact = ruler(whole, [{ role: 'user', content: 'rename the button' }]);
+    expect(fit(exact)).toMatchObject({ ok: true, rung: 0, system: whole, bytes: exact, droppedHistory: 0 });
+    expect(fit(exact, true)).toMatchObject({ ok: true, rung: 0, system: whole, droppedHistory: 2 });
+    expect(fit(exact + 1_000, true)).toMatchObject({ ok: true, rung: 0, droppedHistory: 1 });
+  });
+
+  it('one unit under the whole: the map in text — no line of the file, the grammar, the head intact — and it measures inside the seat', () => {
+    const exact = ruler(whole, [{ role: 'user', content: 'rename the button' }]);
+    const fitted = fit(exact - 1);
+    expect(fitted).toMatchObject({ ok: true, rung: 1 });
+    if (!fitted.ok) return;
+    expect(fitted.system).toContain('<app_map>');
+    expect(fitted.system).toContain(`${FENCE}${READ_REQUEST_FENCE}`);
+    expect(fitted.system).not.toContain('const next = value + 7;');
+    expect(fitted.system).toContain('d'.repeat(3_000));
+    expect(fitted.system.endsWith('## Reply frame\nFRAME')).toBe(true);
+    expect(fitted.bytes).toBe(ruler(fitted.system, fitted.messages));
+    expect(fitted.bytes).toBeLessThanOrEqual(exact - 1);
+  });
+
+  it('the map takes a share of the room, never all of it: what is left holds at least one window', () => {
+    for (const max of [9_000, 12_000, 20_000, 30_000]) {
+      const fitted = fit(max);
+      expect(fitted.ok).toBe(true);
+      if (!fitted.ok) continue;
+      expect(max - fitted.bytes).toBeGreaterThanOrEqual(WORKSPACE_CAPS.minResultChars);
+    }
+  });
+
+  it('a seat with no room for the head sheds the docs, then the schema — in that order, and only then', () => {
+    const base = frame(renderTextWorkspaceBlock(app, html, '·', 'x'.repeat(WORKSPACE_CAPS.minResultChars), 2)).length + 'rename the button'.length;
+    // Room for the smallest map beside the FULL head: nothing is shed.
+    expect(fit(base + 400)).toMatchObject({ ok: true, rung: 1 });
+    // The docs cannot stay: they go, the schema stays.
+    const noDocs = fit(base - 1_000);
+    expect(noDocs).toMatchObject({ ok: true, rung: 2 });
+    expect(noDocs.ok && noDocs.system).not.toContain('d'.repeat(3_000));
+    expect(noDocs.ok && noDocs.system).toContain('s'.repeat(2_000));
+    // Nor the schema.
+    const bare = fit(base - 4_500);
+    expect(bare).toMatchObject({ ok: true, rung: 3 });
+    expect(bare.ok && bare.system).not.toContain('s'.repeat(2_000));
+    expect(bare.ok && bare.system).toContain('Name: Ledger');
+    expect(bare.ok && bare.system).toContain('<app_map>');
+  });
+
+  it('a seat too small for the map plus one window is refused — and the refusal is today’s shape, with the whole turn’s size', () => {
+    const exact = ruler(whole, [{ role: 'user', content: 'rename the button' }]);
+    const bareBase = frame(renderTextWorkspaceBlock({ ...app, head: shedHead(app.head, 'docs-and-schema') }, html, '·', 'x'.repeat(WORKSPACE_CAPS.minResultChars), 2)).length + 'rename the button'.length;
+    expect(fit(bareBase - 1)).toEqual({ ok: false, bytes: exact, maxPromptBytes: bareBase - 1 });
+    expect(fit(bareBase - 1, true)).toEqual({ ok: false, bytes: exact, maxPromptBytes: bareBase - 1 });
+  });
+
+  it('a later call carries the windows so far: they are counted, and with no round left no window is set aside', () => {
+    const reads = readApp(html, { name: 'step3' });
+    const later = fit(20_000, false, reads, 1);
+    expect(later).toMatchObject({ ok: true, rung: 1 });
+    expect(later.ok && later.system).toContain(`<code_read>\n${reads}\n</code_read>`);
+    expect(later.ok && later.system).toContain('Rounds left in this turn: 1 ');
+    // The last call: the map may use the room a further window would have needed.
+    const base = frame(renderTextWorkspaceBlock({ ...app, head: shedHead(app.head, 'docs-and-schema') }, html, '·', '', 0)).length + 'rename the button'.length;
+    expect(fit(base + 200, false, '', 0)).toMatchObject({ ok: true, rung: 3 });
+  });
+
+  it('a rung may bring its own last message: it is the one sent, and the one measured', () => {
+    const fitted = fitHostTurn(
+      { system: whole, history: [], message: 'NOTE FOR THE WHOLE VIEW', rungs: rungs().map((rung) => ({ ...rung, message: 'NOTE FOR THE MAP VIEW' })) },
+      seat(20_000),
+    );
+    expect(fitted).toMatchObject({ ok: true, rung: 1, messages: [{ role: 'user', content: 'NOTE FOR THE MAP VIEW' }] });
+    expect(fitted.ok && fitted.bytes).toBe(fitted.ok ? ruler(fitted.system, fitted.messages) : -1);
+  });
+
+  it('with no rungs the ladder is the one it was: history, then the refusal', () => {
+    expect(fitHostTurn({ system: 'S', history: [], message: 'm' }, seat(2))).toEqual({ ok: true, system: 'S', rung: 0, messages: [{ role: 'user', content: 'm' }], bytes: 2, droppedHistory: 0 });
+    expect(fitHostTurn({ system: 'S', history, message: 'm' }, seat(1))).toEqual({ ok: false, bytes: 2, maxPromptBytes: 1 });
+  });
+});
+
+describe('the in-browser model’s seat is its context window', () => {
+  it('a request may fill the window less the reply’s reserve, counted at the table’s characters per token', () => {
+    const seat = webllmSeat();
+    expect(seat.unit).toBe('tokens');
+    expect(seat.maxPromptBytes).toBe(Math.floor((WEBLLM_CONTEXT_WINDOW_TOKENS * (100 - WEBLLM_SEAT.replyReservePct)) / 100));
+    expect(seat.maxPromptBytes).toBe(3_072);
+    expect(seat.promptBytes('x'.repeat(300), [{ role: 'user', content: 'y'.repeat(301) }])).toBe(Math.ceil(601 / WEBLLM_SEAT.charsPerToken));
+    expect(webllmSeat(8_192).maxPromptBytes).toBe(6_144);
+  });
+});

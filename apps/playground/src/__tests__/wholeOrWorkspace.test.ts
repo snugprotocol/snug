@@ -522,29 +522,34 @@ describe('the choice is made per call from the DRAFT as it stands — never from
     expect(followUp.messages[3]).toEqual({ role: 'assistant', content: 'Sure.' });
   });
 
-  // A BRAIN WITH NO TOOLS has no later call that chooses: it cannot work through a map
-  // (`canWorkspace` is false), so every call after its first is sent the draft whole whatever the
-  // draft's size — the mutation above cannot change one (the last test of this block shows what
-  // such a call is, and passes under it). Its ONE choice is the first call's — whole, or refused
-  // by name — and that one is the draft's as well.
-  it('a brain with no tools: its one choice, on the first call, is made from the draft — a file that moved one character past the share is refused by name, with the draft’s size', async () => {
-    const webllm = { mode: 'webllm', provider: 'mock' } as const;
-    const { requests, result, db, appId } = await run([{ text: 'never' }], {
-      html: appOfChars(140_000),
-      builder: webllm,
+  // A BRAIN WITH NO TOOLS chooses per call too (slice 12, AC20): it is judged by its SEAT — a host
+  // brain's byte cap, the in-browser model's context window — and where the draft does not fit
+  // the seat whole, the call carries the draft's MAP in text. (Before slice 12 such a brain had
+  // one choice, whole or refused, at a share of 140,000 characters whatever its seat held; these
+  // two rows pinned that, and AC20 changes their truth.)
+  const charRuler = (system: string, messages: AdapterRequest['messages']): number => system.length + messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0);
+  const webllm = (max: number): Partial<DirectBuilderOptions> => ({ mode: 'webllm', provider: 'mock', seat: { maxPromptBytes: max, promptBytes: charRuler } });
+
+  it('a brain with no tools: the first call is chosen from the DRAFT — a file that moved past what the seat holds whole is shown as the draft’s map, never the gathered file, never a refusal', async () => {
+    const { requests, result, db, appId } = await run([{ text: 'A plain answer.' }], {
+      html: appOfChars(8_000),
+      builder: webllm(20_000),
       toolFree: true,
-      afterGather: movesTo(appOfChars(140_001)),
+      afterGather: movesTo(appOfChars(60_000)),
     });
-    expect(requests).toHaveLength(0);
-    expect(result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
-    expect(result.ok === false && result.message).toMatch(/140,001 characters/);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.system).toContain('<app_map>');
+    expect(requests[0]!.system).toContain('60,000 characters');
+    expect(requests[0]!.system).not.toContain(PAD_MARK);
+    expect(requests[0]!.tools ?? []).toHaveLength(0);
+    expect(charRuler(requests[0]!.system, requests[0]!.messages)).toBeLessThanOrEqual(20_000);
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: false } });
     expect(versions(db, appId)).toEqual([2, 1]); // the update from elsewhere, and nothing of this turn's
   });
 
-  it('…and its LATER call chooses nothing: a draft that grew past the share is still sent WHOLE on the one extra call — the draft’s own text, not the pre-turn file, not a refusal mid-act', async () => {
-    const webllm = { mode: 'webllm', provider: 'mock' } as const;
-    const before = appOfChars(139_000);
-    const grown = appOfChars(140_001); // one character past what this brain's FIRST call may be sent
+  it('…and its LATER call chooses again: a draft that grew past the seat is shown as its map on the one extra call — the draft’s own, not the pre-turn file, not a refusal mid-act', async () => {
+    const before = appOfChars(8_000);
+    const grown = appOfChars(60_000); // far past what this seat holds whole
     /** A model that follows the frame it was given: the whole document, under the call's own token. */
     const wholeDocument: MockScriptEntry = (request) => {
       const frame = request.system.slice(request.system.lastIndexOf('## Reply frame'));
@@ -552,14 +557,16 @@ describe('the choice is made per call from the DRAFT as it stands — never from
       const m = frameMarkers(token);
       return { text: [m.documentOpen, grown, m.documentClose, frameEndLine(token, 1)].join('\n') };
     };
-    const { requests, result, db, appId } = await run([wholeDocument, { text: 'I cannot see what is wrong.' }], { html: before, builder: webllm, toolFree: true, verdicts: [FAILS] });
+    const { requests, result, db, appId } = await run([wholeDocument, { text: 'I cannot see what is wrong.' }], { html: before, builder: webllm(20_000), toolFree: true, verdicts: [FAILS] });
     expect(requests).toHaveLength(2);
     expect(requests[0]!.system).toContain('```html\n' + before + '\n```');
     const extra = requests[1]!;
     expect(extra.tools ?? []).toHaveLength(0);
     expect(extra.system).toContain(DRAFT_HEADING);
-    expect(extra.system).toContain('```html\n' + grown + '\n```');
-    expect(extra.system).not.toContain('<app_map>');
+    expect(extra.system).toContain('<app_map>');
+    expect(extra.system).toContain('60,000 characters');
+    expect(extra.system).not.toContain(PAD_MARK);
+    expect(charRuler(extra.system, extra.messages)).toBeLessThanOrEqual(20_000);
     expect(db.getAppHtml(appId)).toBe(before);
     expect(result).toMatchObject({ outcome: { status: 'unchanged', reason: 'held' } });
   });
@@ -634,17 +641,35 @@ describe('a direct turn is refused by name only when nothing can be sent that is
     isWorkspace(requests[0]!);
   });
 
-  it('a brain with no tools cannot work through a map: over the whole-file share it is refused by name, at the share it rides whole', async () => {
-    const webllm = { mode: 'webllm', provider: 'mock' } as const;
-    const at = await run([{ text: 'A plain answer.' }], { html: appOfChars(140_000), builder: webllm, toolFree: true });
+  // Slice 12 (AC20) changes this row's truth. It read "a brain with no tools cannot work through a
+  // map: over the whole-file share it is refused by name, at the share it rides whole" — at 140,000
+  // characters, whatever the brain's seat could hold. Such a brain now works through the map in
+  // TEXT, and its boundary is its seat's, to the unit.
+  it('a brain with no tools is judged by its seat: what fits rides whole, one unit over is sent the map in text, and it is refused by name only when the map and one window cannot fit', async () => {
+    const ruler = (system: string, messages: AdapterRequest['messages']): number => system.length + messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0);
+    const webllm = (max: number): Partial<DirectBuilderOptions> => ({ mode: 'webllm', provider: 'mock', seat: { maxPromptBytes: max, promptBytes: ruler } });
+    const html = appOfChars(60_000);
+    const roomy = await run([{ text: 'A plain answer.' }], { html, builder: webllm(200_000), toolFree: true, history: [] });
+    expect(roomy.requests).toHaveLength(1);
+    expect(roomy.requests[0]!.system).toContain(PAD_MARK);
+    const whole = ruler(roomy.requests[0]!.system, roomy.requests[0]!.messages);
+
+    const at = await run([{ text: 'A plain answer.' }], { html, builder: webllm(whole), toolFree: true, history: [] });
     expect(at.requests).toHaveLength(1);
     expect(at.requests[0]!.system).toContain(PAD_MARK);
+    expect(at.requests[0]!.system).not.toContain('<app_map>');
 
-    const over = await run([{ text: 'never' }], { html: appOfChars(140_001), builder: webllm, toolFree: true });
-    expect(over.requests).toHaveLength(0);
-    expect(over.result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
-    expect(over.result.ok === false && over.result.message).toMatch(/140,001 characters/);
-    expect(versions(over.db, over.appId)).toEqual([1]);
+    const over = await run([{ text: 'A plain answer.' }], { html, builder: webllm(whole - 1), toolFree: true, history: [] });
+    expect(over.requests).toHaveLength(1);
+    expect(over.requests[0]!.system).toContain('<app_map>');
+    expect(over.requests[0]!.system).not.toContain(PAD_MARK);
+    expect(ruler(over.requests[0]!.system, over.requests[0]!.messages)).toBeLessThanOrEqual(whole - 1);
+
+    const none = await run([{ text: 'never' }], { html, builder: webllm(4_500), toolFree: true, history: [] });
+    expect(none.requests).toHaveLength(0);
+    expect(none.result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
+    expect(none.result.ok === false && none.result.message).toMatch(/60,000 characters/);
+    expect(versions(none.db, none.appId)).toEqual([1]);
   });
 
   // Slice 11 fix 1, ruling 3 — through the builder. Before it, a declared window that was not a
@@ -821,5 +846,80 @@ describe('the map’s room counts every message the call replays, to the charact
     const over = await run([...script], { html, history: thread(surplus + 1), verdicts: [...verdicts], builder });
     expect(over.requests).toHaveLength(at); // no room: the fresh conversation was not opened
     expect(over.result.outcome).toMatchObject(kind === 'repair' ? { status: 'unchanged', reason: 'held' } : { status: 'changed', stoppedEarly: 'cut-off' });
+  });
+});
+
+// Slice 12, item 9 of its Decisions list (given by slice 13's rulings, because slice 12 holds
+// `builder.ts`). Before it an app small enough for the whole-file SHARE was sent whole even when
+// the request could not fit a small declared window — only the map's path checked for room — and
+// the refusal such a window did get told the person to choose another model, when the window is a
+// number they typed in Settings.
+describe('whole mode on a KNOWN window has the room check the map has (slice 12, item 9)', () => {
+  const local = { mode: 'local', provider: 'mock' } as const;
+  const OUTPUT = 4_000;
+  const html = appOfChars(6_000);
+  const sizeOf = (request: AdapterRequest): number =>
+    request.system.length + JSON.stringify(request.tools).length + request.messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content).length), 0);
+  const thread = (chars: number): NonNullable<BuilderTurn['history']> => [
+    { role: 'user', content: 'q'.repeat(Math.floor(chars / 2)) },
+    { role: 'assistant', content: 'a'.repeat(chars - Math.floor(chars / 2)) },
+  ];
+
+  /** A declared window whose usable characters are what a WHOLE request of this app holds with no history, plus `surplus`. */
+  async function declaredFor(spare: number): Promise<{ declared: TurnLimits; surplus: number }> {
+    const roomy: TurnLimits = { kind: 'local', model: 'roomy', limits: { inputTokens: 64_000, outputTokens: OUTPUT, source: 'known' } };
+    const probe = await run([{ text: 'ok' }], { html, history: [], builder: { ...local, limits: () => roomy } });
+    isWhole(probe.requests[0]!);
+    const fixed = sizeOf(probe.requests[0]!);
+    const usableTokens = Math.ceil((fixed + spare) / 3);
+    const declared: TurnLimits = { kind: 'local', model: 'declared', limits: { inputTokens: usableTokens + OUTPUT, outputTokens: OUTPUT, source: 'known' } };
+    const budget = contextBudgetFor(declared);
+    expect(budget.inputTokens).toBe(usableTokens);
+    expect(budget.wholeFileChars).toBeGreaterThanOrEqual(html.length); // the SHARE would let it ride whole
+    return { declared, surplus: usableTokens * 3 - fixed };
+  }
+
+  it('at the room it rides whole; one replayed character over, the same app is worked on through its map instead — never sent past the window', async () => {
+    const { declared, surplus } = await declaredFor(600);
+    expect(surplus + 1).toBeLessThanOrEqual(contextBudgetFor(declared).historyChars); // the history share is not what decides
+    const builder = { ...local, limits: () => declared };
+
+    const at = await run([{ text: 'ok' }], { html, history: thread(surplus), builder });
+    expect(at.requests).toHaveLength(1);
+    isWhole(at.requests[0]!);
+    expect(sizeOf(at.requests[0]!)).toBe(contextBudgetFor(declared).inputTokens! * 3);
+
+    const over = await run([{ text: 'ok' }], { html, history: thread(surplus + 1), builder });
+    expect(over.requests).toHaveLength(1);
+    isWorkspace(over.requests[0]!);
+    expect(over.requests[0]!.system).not.toContain(PAD_MARK);
+    expect(sizeOf(over.requests[0]!)).toBeLessThanOrEqual(contextBudgetFor(declared).inputTokens! * 3);
+  });
+
+  it('a declared window too small for anything is refused by name before any call — and the refusal says the window is a number typed in Settings', async () => {
+    const declared: TurnLimits = { kind: 'local', model: 'tiny', limits: { inputTokens: 8_192, outputTokens: 2_048, source: 'known' } };
+    const small = appOfChars(900);
+    expect(contextBudgetFor(declared).wholeFileChars).toBeGreaterThanOrEqual(small.length);
+    const { requests, result, db, appId } = await run([{ text: 'never' }], { html: small, history: [], builder: { ...local, limits: () => declared } });
+    expect(requests).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, code: APP_HTML_TOO_LARGE_CODE, retryable: false, stopReason: 'not-run', outcome: { status: 'unchanged', reason: 'refused', attempted: false } });
+    expect(result.ok === false && result.message).toMatch(/context window/);
+    expect(result.ok === false && result.message).toMatch(/Settings/);
+    expect(result.ok === false && result.message).not.toMatch(/Choose a model/);
+    expect(versions(db, appId)).toEqual([1]);
+  });
+
+  it('a window the PROVIDER states keeps its own advice: nothing in Settings would change it', async () => {
+    const listed: TurnLimits = { kind: 'anthropic', model: 'claude-small', limits: { inputTokens: 8_192, outputTokens: 2_048, source: 'known' } };
+    const { requests, result } = await run([{ text: 'never' }], { html: appOfChars(900), history: [], builder: { limits: () => listed } });
+    expect(requests).toHaveLength(0);
+    expect(result.ok === false && result.message).toMatch(/Choose a model with a larger context window/);
+    expect(result.ok === false && result.message).not.toMatch(/Settings/);
+  });
+
+  it('a window nobody stated is never refused on an estimate: the small app rides whole, as before', async () => {
+    const { requests } = await run([{ text: 'ok' }], { html: appOfChars(900), history: [] });
+    expect(requests).toHaveLength(1);
+    isWhole(requests[0]!);
   });
 });
