@@ -295,6 +295,23 @@ describe('a marker that lost its token refuses the reply by name — never a par
     expect(parseEditBlocks(allBare, T)).toEqual({ edits: [], incomplete: true, fault: { reason: 'unframed-marker', line: 1 } });
   });
 
+  it('…however the block that lost it writes its markers: lower case, a longer run, in a markdown quote, with a file name', () => {
+    const variants: BlockMarkers[] = [
+      { search: '<<<<<<< search', divider: '=======', replace: '>>>>>>> replace' },
+      { search: '<<<<<<<<<<<< SEARCH', divider: '============', replace: '>>>>>>>>>>>> REPLACE' },
+      { search: '> <<<<<<< SEARCH', divider: '> =======', replace: '> >>>>>>> REPLACE' },
+      { search: '<<<<<<< SEARCH index.html', divider: '=======', replace: '>>>>>>> REPLACE' },
+      { search: '  <<<<<<<SEARCH', divider: '=======', replace: '  >>>>>>>REPLACE' },
+    ];
+    for (const markers of variants) {
+      const reply = [...blockOf('a'), ...blockOf('b', markers), ...blockOf('c'), M.end].join('\n');
+      expect(parseEditBlocks(reply, T), markers.search).toEqual({ edits: [], incomplete: true, fault: { reason: 'unframed-marker', line: 6 } });
+      // Its opening line gone too: the closing one still shows a block was there.
+      const headless = [...blockOf('a'), ...blockOf('b', markers).slice(1), ...blockOf('c'), M.end].join('\n');
+      expect(parseEditBlocks(headless, T), markers.replace).toEqual({ edits: [], incomplete: true, fault: { reason: 'unframed-marker', line: 9 } });
+    }
+  });
+
   it('a line that carries the token and is not exactly a marker line refuses the reply too', () => {
     const decorated = [`${M.search} index.html`, `> ${M.search}`, `${M.search}:`, `<<<<<<< search ${T}`, `SEARCH ${T}`, `Here are the edits (${T}):`, `<<<<<<<<<< SEARCH ${T}`];
     for (const line of decorated) {
@@ -596,6 +613,9 @@ describe('the framed reader is linear', () => {
       `${M.search}\n${`${search}\n${divider}\n${replace}\n`.repeat(25_000)}${M.divider}\nx\n${M.replace}\n${M.end}`,
       `${`${divider}\n`.repeat(120_000)}${M.end}`,
       `${'<'.repeat(1_000_000)}\n${M.end}`,
+      `${'>'.repeat(1_000_000)}\n${M.end}`,
+      `> ${'> '.repeat(480_000)}x\n${M.end}`,
+      `${'> >>>>>>> '.repeat(95_000)}\n${'<<<<<<< SEARCH'.repeat(68_000)}\n${M.end}`,
       `${`${M.search}\n`.repeat(50_000)}${M.end}`,
       `${`<!doctype html>\n<html></html>\n`.repeat(30_000)}${M.end}`,
     ];

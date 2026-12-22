@@ -580,12 +580,13 @@ const DIVIDER_LINE = /^[ \t]*={5,9}[ \t]+(\S+)[ \t]*$/;
 const REPLACE_LINE = /^[ \t]*>{5,9}[ \t]*REPLACE[ \t]+(\S+)[ \t]*$/;
 const END_LINE = /^[ \t]*END[ \t]+(\S+)[ \t]*$/;
 /**
- * A line that begins like a SEARCH or REPLACE marker — in a markdown quote too. Read only
- * where the line does NOT carry the token: a marker of the unframed grammar or of another
- * turn, or one whose token was dropped or cut short. `<<<<<<< SEARCHING for more`,
- * `<<<<<<< HEAD`, `>>>>>>> feature/x`, a bare `=======`: prose.
+ * A line that begins like a SEARCH or REPLACE marker: a run of five or more angle brackets,
+ * then the word, in any case, whatever comes after — in a markdown quote too. Read only where
+ * the line does NOT carry the token: a marker of the unframed grammar or of another turn, or
+ * one whose token was dropped or cut short. `<<<<<<< SEARCHING for more`, `<<<<<<< HEAD`,
+ * `>>>>>>> feature/x`, a bare `=======` or `<<<<<<<`: prose.
  */
-const UNFRAMED_MARKER_LINE = /^[ \t]*(?:>[ \t]+)*(?:<{5,9}[ \t]*SEARCH|>{5,9}[ \t]*REPLACE)(?![A-Za-z0-9_])/;
+const UNFRAMED_MARKER_LINE = /^[ \t]*(?:>[ \t]+)*(?:<{5,}[ \t]*SEARCH|>{5,}[ \t]*REPLACE)(?![A-Za-z0-9_])/i;
 /**
  * Three or more backticks and an info string that holds none (CommonMark's fence) — and no
  * `<`: "```html<!doctype html>" is a document whose line break went missing (`GLUED_FENCE`).
