@@ -1419,3 +1419,67 @@ Q5.1 (slice 5): The host kit page is over its size gate (`KIT_SIZE_CEILING_BYTES
 - `showApp(when, lastMessage, replayed)` — **slice 14**: at each segment boundary pass that segment's own messages before its last; a handoff note that carries the history in its text passes `[]`, as the repair does.
 - **Slice 13**: a declared limit that is not a finite positive number is budgeted as if it had not been declared, with no error anywhere — Settings should refuse such a number where it is typed. `contextBudgetFor` is the last line of defence, not the validation.
 - **Counts**: targeted 13 files / 345; full playground 360 files / 8,603 passed, 3 skipped (8,569 before; no timeout, no rerun); host 28 / 799; desktop 26 / 328. Mutations run against `contextBudget` + `wholeOrWorkspace` (87 tests), each reverted: 16, all failing at least one test.
+
+### 2026-12-22 — verify slice 11, second pass (opus/high)
+- **Verdict**: PASS. All four rulings are closed. Every pin fails under its mutation. No refusal can turn away a turn on a known or unknown real model's window. A small app's request did not move. No test was weakened, and nothing changed outside the five files.
+- **Ruling 1 — the pin is real** (`builder.ts:687`). I ran 14 mutations of `builder.ts` against `wholeOrWorkspace` + `contextBudget` + `smallAppRequestGolden`, on an extracted `c8f2355` tree outside the worktree, then restored it (`cmp` clean). 13 fail. These include:
+  - **the verifier's own mutation** (`appViewFor(app.html.length, …)`): 6 failures, all in the new describe, for the right reason (`artifact_write` present on the grown repair; absent on the shrunk one).
+  - **choice by draft, map/block by the pre-turn file:** map + workspace block → 5 failures; whole repair/later block → 3.
+  - **tool list chosen from one file, context from the other:** 5 failures.
+  - **the repair view cached across rounds:** 1 failure ("each repair round chooses again").
+  - **the repair reusing the first call's view:** 3 failures.
+  - **the follow-up reusing the first call's `shown`:** caught by the room test.
+  - **the choice from the pre-turn file on one call kind only:** first only → 2; repair only → 3; later only → 1; later + repair → 4.
+
+  **Deviation 1's reading is right.** The follow-up's gate is `act.edits === 0` (`:778`). The draft's html changes only through `tracked.apply`, which counts every edit (`:453-456`). The sink's tools get `tracked`; schema, docs and contract writes do not touch html. So a follow-up sees the draft as opened. A tool-free brain has `canWorkspace === false` (`:680`), so `appViewFor` never answers `workspace`. A later or repair call that would be `refuse` falls through to whole (`:702-707`), so its later call is always whole.
+- **Ruling 2 — closed; the sum is right on each call site.**
+  - **First call** (`:711`): `history` + `message`. This equals the messages `callModel` sends (`:551`).
+  - **Follow-up** (`:783-791`): `asked.history` + `asked.seed`, in both arms. These are the same objects that are sent.
+  - **Tool-free retry** (`:761`): never reaches the room check (no workspace).
+  - **Repair** (`:847-849`): `[]` + `note(true)`. The note carries the thread's history in its text (`:835`) and is counted once, as `lastMessage`. The messages sent are exactly `[{user: note(true)}]`, so nothing is uncounted and nothing is counted twice. The `note(false)` resend is the capped host's, which is never a workspace call (`wholeFileChars` ∞).
+
+  **How independent the ±1 tests are.** They measure `fixedChars` from the sent request's own parts and find the smallest map by search. They use `contextBudgetFor` / `workspaceRoomChars` only for the window's usable characters, so the sum under test is not computed by the code it tests. The mutations "history dropped" and "the follow-up's own two dropped" each fail.
+
+  **Deviation 3 on real windows** (probe through the builder):
+  - **Smallest known window in `model-limits.ts`** (`gpt-4o`, 128,000 / 16,384; usable 111,616 tokens = 334,848 chars). Setup: an app of 400,000 chars and a full history share (32,984 of 33,483 chars, 34 messages). Fixed parts: system 5,554, tools 17,844, head 180. Result: room 277,686 chars, against a map share of 13,392. The room runs out only when the person's own message nears 264,000 characters (about 88,000 tokens), and such a request would not fit the window anyway.
+  - **Other rows:** `gpt-4-turbo`'s usable window is larger (123,904), and every Claude row is 200,000 or more. Account-listed windows are real Anthropic windows.
+  - **Assumed or unknown windows:** never refused, because `workspaceRoomChars` answers `undefined` unless the window is `known`. Probed: the undeclared local brain and `gpt-next`, each with a 500,000-character app and 200 history messages, were sent and returned ok.
+  - **Where it can bite:** a band of declared local windows (slice 13) about 8–9K usable tokens wide, where shedding history would have made room.
+- **Ruling 3 — closed; no budget is NaN, negative or above the window for any input that has a path here.**
+  - NaN, ±Infinity, zero and negatives strictly equal the absent limit (`toStrictEqual`, both limits, every kind).
+  - I probed further inputs, as window and as output, on openai and local:
+    - a numeric string, `null`, `true`, `{}` and `-0`: not stated.
+    - `MAX_SAFE_INTEGER`, `1e300`, `0.5` and `1.5`: every number is finite and not negative.
+  - **note — very large finite numbers:** `stated` admits any finite number. From about `3.6e306` up, `pct`'s `value * percent` overflows:
+    - window and output both that large: `inputTokens` 0 and every share 0, so every existing-app turn is refused by name.
+    - window alone that large: `wholeFileChars` is `Infinity` (probed at `1e308` and `Number.MAX_VALUE`).
+
+    The only way to build such limits today is a hand-built `TurnLimits` (the test seam). `modelLimits`' `tokenCeiling` admits safe integers only, and slice 13 is to go through `knownLimitsFor` → `modelLimits`. **For slice 13 or close-out:** read limits through `Number.isSafeInteger` in `stated` (the adapters' own rule). That also settles Deviation 4's fraction.
+- **A small app's request: unchanged.** The fix touches neither `smallAppRequestGolden.test.ts` nor its snapshot (`git diff ec5a598..c8f2355 --stat`: five files). The golden passes (7/7, `CI=1`). The room is computed only inside the workspace branch (`:688-700`), so whole mode returns `contextBlock` as before. The first call's messages are unchanged, and the follow-up's call objects are the same fields as before the refactor. The refusal's three new words ("and this conversation") are host words, and true: the replayed history can now be what takes the room.
+- **"Seen, not changed": confirmed — a race older than this slice that the slice did not widen; the conductor's reading holds, with one addition.**
+  - **Where it opens:** the gather is `useBuilderChat.ts:1211` (and `:1458` on a hand-over). Before the draft opens (`builder.ts:436`) come `laneToolsFor` (`:1306`), `effortForSend` (`:405`, which can wait for the account's model list, i.e. a network round trip) and `readKey` (`:410`). The window is normally milliseconds, and up to one model-list fetch long.
+  - **Why the commit misses it:** the draft's base is the version at `beginDraft`, so slice 5's base-moved replay (`artifactSink.ts`, from `beginDraft` on) never sees a move made before it.
+  - **Probe on `c8f2355`** (`gpt-4o`; v1 30,000 gathered; v2 installed after the gather; the model rewrites v1 whole): the first call shows v1, not v2. v3 installs as the rewrite of v1, so v2's change is lost; Versions shows 3, 2, 1 and the outcome is `changed`.
+  - **History:**
+    - before the task (`d02e433`) there was no draft, so the window was the whole turn;
+    - slice 5 (`9e11592`) narrowed it to gather → draft;
+    - slice 11 added no await before `beginDraft` (the same three awaits as on `24d8da4`).
+  - **The addition — a second face of the same race, from slice 11's split** (the choice is made from the draft, the whole block comes from the gather). Probed: v1 of 50,000 chars was gathered (over `gpt-4o`'s 36,864 share) and moved to v2 of 30,000. The first call went out whole with v1's 50,000 characters and `artifact_write`. That is not worse than before the slice, when a direct turn always sent the gathered block whole up to 140,000. A cut rewrite does not install.
+  - **Slice 14's binding item** (the first call's block is rendered from the draft) closes both faces. When it does, the heading's version must be the draft's base, not `app.version`.
+- **Nothing found sound the first time was disturbed.**
+  - The ±1 boundaries pass.
+  - `isWorkspace` still asserts `artifact_write` is absent.
+  - No adapter or package file changed, so the ONE output clamp stands.
+  - `callModel`, `readReply`, `absorb` and `tried` are byte-identical in the diff: `attemptedChange`, file calls counted as replies arrive, only a natural stop installs, and a fresh token per tool-free call.
+  - `lastReplyNote` is untouched.
+  - The caps on repair rounds, the tool-free extra call, the follow-up gate and the hand-over are unchanged.
+- **note — one room mutation is not pinned:** the repair passing `history` instead of `[]` (counting the thread twice) fails no test. It fails closed: a smaller map, or the repair skipped on a declared small window. Slice 14 re-bases these call sites, so it should pin it there.
+- **note — `fixedChars` is not literally "everything the request holds but the map"** (the fix's update for slices 12–14). The workspace block's own words are outside the count: heading, size line, the `app-workspace` prompt around the map, and the separator. Measured at 1,841 characters, about 614 tokens. They come out of the reply's reserve on a declared small window. This dates from slice 11 and is not a ruling-2 gap; it belongs with slice 13's declared windows or slice 14's segment budget.
+- **Tests and scope.** In the fix, only the two test files' import lines lost text; no assertion was removed or loosened and no snapshot was written. The changed files are `builder.ts`, `contextBudget.ts`, the two test files and the task file. Nothing changed under `packages/`, in `artifactSink.ts`, in the rehearsal, in `edits.ts` or in the reply reader. Hard constraints: no credential path, sandbox, CSP or frame change, and no `console` in the diff.
+- **What I ran** (outside the worktree, on an extracted `c8f2355` tree with the worktree's `node_modules`/`dist` linked; nothing created in the worktree before `VERIFY_DONE`):
+  - the three test files: 94/94;
+  - the 14 mutations above;
+  - a probe file covering budget inputs, the `gpt-4o` room, the uncounted block, assumed windows and the race.
+
+  The conductor's rerun of the seven recorded commands on `c8f2355` matched the entry: 6 exit 0, and `check-host-kit` exit 1 on size alone (Q5.1).
+- **What I did not check:** the real browser, slice 13's Settings input, slice 14's segments, and the full playground suite myself (the conductor's rerun covers it).
