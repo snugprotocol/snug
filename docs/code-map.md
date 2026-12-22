@@ -7,18 +7,18 @@ One page per package under [`code-map/`](code-map/). **Read this index, then onl
 | Page | What you will find there |
 |---|---|
 | [protocol.md](code-map/protocol.md) | Envelope, net, access, schedule, own-undo and open-url frames and schemas; connection requirements; the JWT guard; the whitepaper |
-| [runner.md](code-map/runner.md) | The iframe runner, NetHandler and access seats, host-kit seams, the workspace sandbox guard (C2) |
+| [runner.md](code-map/runner.md) | The iframe runner, NetHandler and access seats, host-kit seams, the boot reporter and start-up verdict, the workspace sandbox guard (C2) |
 | [sdk.md](code-map/sdk.md) | In-app hooks (module and embedded block), schedule and access hooks, the starter hook-sync script |
 | [db.md](code-map/db.md) | User DB, encryption, sync, app delete, scoped read and brokered write, data-lane SQL guards, thread sessions |
 | [auth.md](code-map/auth.md) | Dynamic Auth core, connected-fetch gates, provider registry seats, desktop and LAN transport, token-claim, the ChatGPT plan keeper |
 | [knowledge.md](code-map/knowledge.md) | The prompt store and its layers, auth-directive teaching, platform-specific prompt layers |
-| [adapters.md](code-map/adapters.md) | Provider adapters and `runAgentTurn`, per-app model selection, the ChatGPT Responses adapter, the Claude key's models list and Messages wire |
+| [adapters.md](code-map/adapters.md) | Provider adapters and `runAgentTurn`, per-app model selection, the ChatGPT Responses adapter, the Claude key's models list and Messages wire, model limits, usage, limit errors and cut calls, the key scrub for a provider's error text |
 
 ## Apps
 
 | Page | What you will find there |
 |---|---|
-| [playground-agent.md](code-map/playground-agent.md) | Builder chat, agent tools, brains (WebLLM, ChatGPT plan, the Claude key's account list), the inspector, the think rail, the mobile run view |
+| [playground-agent.md](code-map/playground-agent.md) | Builder chat, agent tools, brains (WebLLM, ChatGPT plan, the Claude key's account list), proven updates (the draft, the start-up check, outcomes, whole or workspace, the turn harness, the browser proof), the inspector, the think rail, the mobile run view |
 | [playground-schedules-access.md](code-map/playground-schedules-access.md) | Scheduled tasks (engine, Run [app], proposals, write authority, UI) and access between apps |
 | [playground-shell.md](code-map/playground-shell.md) | Platform seam, connections, starters, sharing, vault, legal, feedback, desktop release surfaces, dev tooling |
 | [desktop.md](code-map/desktop.md) | The Tauri shell, helper download, pinned-TLS LAN fetch, icons, deep links, notifications, ChatGPT token custody |

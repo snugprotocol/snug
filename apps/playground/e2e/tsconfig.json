@@ -1,0 +1,16 @@
+{
+  // Type-checks the proven-updates browser proof (TASK-20261221-proven-updates, slice 7):
+  //   pnpm --filter playground exec tsc -p e2e/tsconfig.json
+  // Playwright runs specs without type-checking them, and neither of the app's tsconfigs covers
+  // e2e/. This one covers the four files that slice added (and what they import). The older specs
+  // are left out on purpose: they check clean under the same settings except csp.spec.ts, whose
+  // `jsdom` import has no declaration file — not this slice's to fix.
+  //
+  // Node's types are not a dependency of this package, so they are named as a root file where
+  // pnpm hoists them for the workspace (no dependency is added for a type-check).
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "files": ["../../../node_modules/.pnpm/node_modules/@types/node/index.d.ts"],
+  "include": ["proven-updates.spec.ts", "proven-updates-harness.ts", "fixtures/scripted-brain.ts", "fixtures/proven-apps.ts"],
+  "exclude": []
+}

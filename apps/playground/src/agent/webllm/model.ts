@@ -10,3 +10,12 @@
 // `prebuiltAppConfig.model_list` — bumping the dep can invalidate it; the guard test
 // in webllmModelId.test.ts pins that relationship.
 export const WEBLLM_DEFAULT_MODEL = 'Llama-3.2-3B-Instruct-q4f16_1-MLC';
+
+/**
+ * The pinned model's context window, in tokens: its `overrides.context_window_size` in the pinned
+ * web-llm version's prebuilt list (guarded by `webllmModelId.test.ts`, like the id above). The
+ * in-browser model has no byte cap to budget against — this window is its seat
+ * (TASK-20261221-proven-updates AC20; `webllmSeat` in `agent/promptBudget.ts`). A constant here,
+ * not a read of the library's list: the engine library is never imported by the main bundle.
+ */
+export const WEBLLM_CONTEXT_WINDOW_TOKENS = 4096;

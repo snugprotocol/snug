@@ -25,8 +25,10 @@ import { accessAsksOff } from '../access/consent.js';
 import { allows } from '../platform/platform.js';
 import { getUserDb } from '../state/userdb.js';
 import { buildAccessProposeTool, type OnAccessProposal } from './accessProposeTool.js';
-import type { ArtifactSink, ArtifactWriteResult } from './artifactSink.js';
+import type { AppDraft, ArtifactSink, ArtifactWriteResult } from './artifactSink.js';
+import { applyEdits, describeEditFailure, type MatchLevel } from './edits.js';
 import { buildScheduleProposeTool, type OnScheduleProposal } from './scheduleProposeTool.js';
+import { buildWorkspaceTools, describeEditEffect } from './workspaceTools.js';
 
 export const ARTIFACT_WRITE_TOOL_NAME = 'artifact_write';
 
@@ -62,6 +64,41 @@ export interface ByokToolHooks {
 export interface BuildByokToolsOptions {
   /** Injectable for tests; defaults to the page user DB. */
   getDb?: () => Promise<UserDb>;
+  /**
+   * This turn's draft (TASK-20261221-proven-updates AC4), opened by the builder BEFORE the turn
+   * for an app that already exists. With one, `artifact_write`, `artifact_edit` and
+   * `runtime_contract_write` land on it — the file is untouched and no artifact card fires until
+   * the builder commits it when the turn ends. Absent — a turn that creates the app — each call
+   * writes a version as before.
+   */
+  draft?: AppDraft;
+  /**
+   * WORKSPACE MODE (TASK-20261221-proven-updates AC13, AC14): the app is too large to ride whole
+   * for this turn's model, so the model is shown its map and works through bounded reads and
+   * small edits. With a draft, the list then offers `app_read` and `app_search` (over the DRAFT —
+   * a read sees the turn's edits) where `artifact_write` stood, and OMITS `artifact_write`: a
+   * whole-file write of a file the model was never shown is how an app is lost. Every other tool
+   * is the same tool in the same place. `maxResultChars` is the model's tool-result share
+   * (`contextBudgetFor`) — a function where that share can move while the list is in use: it is
+   * asked at every call, so a budget a provider lowered, or a count recalibrated, mid-act is the
+   * cap of the next read (slice 19, rule 3). Without a draft — a turn that CREATES the app —
+   * there is no file to read and the option changes nothing.
+   */
+  workspace?: { maxResultChars: number | (() => number) };
+}
+
+/** What a draft-mode result tells the model: where the change is, and when it becomes the running app. */
+const DRAFT_NOTE = 'not live yet: the app is updated once, when this turn finishes, after a start-up check';
+
+const TOLERANT_WORDS: Record<Exclude<MatchLevel, 'exact'>, string> = {
+  'line-endings': 'ignoring line endings and trailing spaces',
+  indentation: 'ignoring indentation',
+};
+
+/** Which edits only matched on a tolerant rung — so the model copies more exactly next time. */
+function tolerantNote(levels: readonly MatchLevel[]): string {
+  const notes = levels.flatMap((level, index) => (level === 'exact' ? [] : [`edit ${index + 1} matched ${TOLERANT_WORDS[level]}`]));
+  return notes.length === 0 ? '' : ` (${notes.join('; ')})`;
 }
 
 export function buildByokTools(
@@ -70,6 +107,39 @@ export function buildByokTools(
   options: BuildByokToolsOptions = {},
 ): AgentTool[] {
   const getDb = options.getDb ?? getUserDb;
+  const draft = options.draft;
+  // Workspace mode needs a file to read: the two read tools over this turn's draft (the getter
+  // takes no argument — C1, AC15), or nothing at all for a turn that creates the app.
+  const readTools =
+    draft !== undefined && options.workspace !== undefined
+      ? buildWorkspaceTools({ getHtml: () => draft.html(), maxResultChars: options.workspace.maxResultChars })
+      : undefined;
+  const artifactWrite: AgentTool = {
+    def: {
+      name: ARTIFACT_WRITE_TOOL_NAME,
+      description: getToolPrompt('artifact-write'),
+      inputSchema: {
+        type: 'object',
+        properties: { content: { type: 'string' }, title: { type: 'string' } },
+        required: ['content'],
+      },
+    },
+    run: async (input) => {
+      if (typeof input.content !== 'string' || input.content === '') {
+        return 'Error: "content" must be a non-empty string containing the entire file body.';
+      }
+      const title = typeof input.title === 'string' ? input.title : undefined;
+      if (draft !== undefined) {
+        draft.apply(input.content, title !== undefined ? { title } : {});
+        return `Saved to this turn's draft of "${draft.displayName}" at /artifacts/${draft.appId} — ${DRAFT_NOTE}.`;
+      }
+      const artifact = await sink.write(input.content, title);
+      hooks.onArtifact(artifact);
+      return artifact.version === 1
+        ? `Created "${artifact.displayName}" at /artifacts/${artifact.id}`
+        : `Updated "${artifact.displayName}" (version ${artifact.version}) at /artifacts/${artifact.id}`;
+    },
+  };
   return [
     {
       def: {
@@ -89,28 +159,9 @@ export function buildByokTools(
           .join('\n\n---\n\n');
       },
     },
-    {
-      def: {
-        name: ARTIFACT_WRITE_TOOL_NAME,
-        description: getToolPrompt('artifact-write'),
-        inputSchema: {
-          type: 'object',
-          properties: { content: { type: 'string' }, title: { type: 'string' } },
-          required: ['content'],
-        },
-      },
-      run: async (input) => {
-        if (typeof input.content !== 'string' || input.content === '') {
-          return 'Error: "content" must be a non-empty string containing the entire file body.';
-        }
-        const title = typeof input.title === 'string' ? input.title : undefined;
-        const artifact = await sink.write(input.content, title);
-        hooks.onArtifact(artifact);
-        return artifact.version === 1
-          ? `Created "${artifact.displayName}" at /artifacts/${artifact.id}`
-          : `Updated "${artifact.displayName}" (version ${artifact.version}) at /artifacts/${artifact.id}`;
-      },
-    },
+    // The file tool beside `artifact_edit`: the whole-file write, or — in workspace mode — the
+    // two tools that read the draft the edits land on.
+    ...(readTools ?? [artifactWrite]),
     {
       def: {
         name: ARTIFACT_EDIT_TOOL_NAME,
@@ -146,38 +197,36 @@ export function buildByokTools(
           edits.push({ oldString, newString });
         }
 
-        const db = await getDb();
-        const appId = await sink.ensureTargetId();
-        const current = db.getApp(appId) === undefined ? undefined : db.getAppHtml(appId);
+        // The draft IS the file for this turn: a later edit must see the earlier ones.
+        let current = draft?.html();
+        if (draft === undefined) {
+          const db = await getDb();
+          const appId = await sink.ensureTargetId();
+          current = db.getApp(appId) === undefined ? undefined : db.getAppHtml(appId);
+        }
         if (current === undefined) {
           return 'Error: this app has no file to edit yet — write the whole file first.';
         }
 
-        /**
-         * UNIQUE-MATCH-OR-FAIL, applied to a WORKING COPY.
-         *
-         * Uniqueness is re-checked against the text as it stands after each earlier edit,
-         * because applying edits in sequence can CREATE an ambiguity that did not exist in
-         * the original. Nothing is persisted until every edit has succeeded — a
-         * half-applied batch would be worse than a refused one.
-         */
-        let next = current;
-        for (const [index, edit] of edits.entries()) {
-          const occurrences = next.split(edit.oldString).length - 1;
-          if (occurrences === 0) {
-            return `Error: edit ${index + 1} did not match — "${edit.oldString.slice(0, 60)}" is not in the file. Nothing was changed.`;
-          }
-          if (occurrences > 1) {
-            return `Error: edit ${index + 1} is ambiguous — "${edit.oldString.slice(0, 60)}" appears ${occurrences} times. Include more surrounding text so it matches exactly once. Nothing was changed.`;
-          }
-          next = next.replace(edit.oldString, edit.newString);
-        }
+        // UNIQUE-MATCH-OR-FAIL on a working copy, through the ONE edit engine the tool-free
+        // path shares (edits.ts, TASK-20261221-proven-updates AC7): the whitespace ladder,
+        // atomicity, the index splice, and a miss that quotes the nearest lines.
+        const applied = applyEdits(current, edits);
+        if (!applied.ok) return describeEditFailure(applied, edits, 'tool');
 
+        if (draft !== undefined) {
+          // The edits ride along as the draft's ledger: a base that moves is replayed from them.
+          draft.apply(applied.html, { edits });
+          const result = `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} to this turn's draft of "${draft.displayName}" — ${DRAFT_NOTE}.`;
+          // In workspace mode the model works by line numbers it read earlier: say where the
+          // change sits and how far the lines after it moved, so its next read is current.
+          return readTools !== undefined ? `${result} ${describeEditEffect(current, applied.html)}` : result;
+        }
         // The SAME sink path artifact_write uses, so the result is a version like any
         // other: same pinning, same reload, same contract copy-forward.
-        const artifact = await sink.write(next);
+        const artifact = await sink.write(applied.html);
         hooks.onArtifact(artifact);
-        return `Applied ${edits.length} edit(s) — "${artifact.displayName}" is now version ${artifact.version}.`;
+        return `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} — saved "${artifact.displayName}" (version ${artifact.version}).`;
       },
     },
     {
@@ -271,6 +320,12 @@ export function buildByokTools(
             .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
             .join('; ');
           return `Error: the runtime contract was rejected — ${issues}`;
+        }
+        if (draft !== undefined) {
+          // The contract follows the COMMIT (AC4): written now it would describe code that may
+          // never be installed, on the version the turn started from.
+          draft.stageContract(parsed.data);
+          return 'Staged the runtime contract — it is saved with the new version of the app when this turn finishes.';
         }
         const db = await getDb();
         const appId = await sink.ensureTargetId();

@@ -72,13 +72,14 @@ import { useLocalUrl, useMode, useModel, useProvider } from '../state/mode.js';
 import { currentBrain, resolveTurnMode, useBrain } from '../state/webllm.js';
 import { getUserDb } from '../state/userdb.js';
 import { initialLlmInspectorState, llmInspectorReduce, type LlmInspectorState } from '../run/llmInspector.js';
-import { patchSession, peekThreadSession, stopThread, useThreadSession } from './threadSessions.js';
-import { buildAppTurnContext } from './appContext.js';
+import { rehearseUpdate } from '../run/rehearse.js';
+import { patchSession, peekThreadSession, stopThread, useThreadSession, type ThreadSession } from './threadSessions.js';
+import { HUB_HEARD_META_KEY, LAST_REPLY_NOTE_HEADING, buildAppTurnContext } from './appContext.js';
 import { buildIntentTurnContext } from './intentContext.js';
 import { classifierApplies, routeChatMessage, type ChatRoute, type RoutedLane } from './chatRouter.js';
 import { HOST_CONTEXT_CAPS } from './promptBudget.js';
 import type { PendingWriteProposal } from './dataTools.js';
-import { createAppTargetSink } from './artifactSink.js';
+import { createAppTargetSink, type ArtifactSink } from './artifactSink.js';
 import { needsSynthesizedContract } from './runtimeContractSynthesis.js';
 import { finalizeConnectionDeclaration } from './connectionPipeline.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
@@ -100,10 +101,16 @@ import { ADAPTER_KINDS, type AdapterKind } from './adapter.js';
 import {
   createDirectBuilder,
   createServerBuilder,
+  isFileTool,
+  outcomeOfCommit,
   type ArtifactEvent,
   type BuilderAgent,
+  type BuildHandlers,
+  type BuildResult,
   type BuildStep,
 } from './builder.js';
+import { createActAllowance } from './turnHarness.js';
+import { CHECKING_UPDATE_ACTIVITY, attemptedChange, metaToUpdateNotice, noticeForOutcome, unchangedOutcome, type ActTried, type BuildOutcome, type UpdateNotice } from './turnOutcome.js';
 
 export interface ChatMessage {
   id: number;
@@ -114,6 +121,13 @@ export interface ChatMessage {
   wireText?: string;
   streaming?: boolean;
   error?: { code: string; message: string; retryable: boolean };
+  /**
+   * What the turn did NOT do to the app, or did although it stopped early (TASK-20261221-proven-
+   * updates AC5): a turn that tried to change the app and left it as it was says so here, with
+   * the reason and whether asking again can help — plain text, never an error line. Persisted on
+   * the row (`meta.update`) and read back strictly, so what is stored is true to what happened.
+   */
+  notice?: UpdateNotice;
   artifact?: ArtifactEvent;
   /** A VALIDATED auth_wizard render directive found in the reply (AL-04 D9). */
   directive?: AuthWizardDirective;
@@ -253,6 +267,21 @@ export interface BuilderChat {
   send: (displayText: string, wireText?: string, options?: ChatSendOptions) => void;
   stop: () => void;
   /**
+   * The not-changed notice's retry action (AC5): ask again WHAT WAS SENT to the turn behind that
+   * agent message — its words, its wire text, and the options the send carried (*fetch new data
+   * first*). A new turn like any other — nothing is replayed. The wire text and the options live
+   * with the page, not with the row: after a reload a retry re-sends the row's text alone.
+   */
+  retryUpdate: (messageId: number) => void;
+  /**
+   * The stopped-early notice's continue action (AC22): the act behind that agent message ran out of
+   * what one request may spend, with its edits kept. Continuing is a NEW user act in the same
+   * thread, in the host's own fixed words (`CONTINUE_UPDATE_MESSAGE`) — the history already holds
+   * the request and the host's note that the app was updated and the turn not finished. Does
+   * nothing under a message whose notice is not continuable.
+   */
+  continueUpdate: (messageId: number) => void;
+  /**
    * Apply a staged data-write proposal (ADR-0019 D8). THE ONLY path from the chat to the
    * user's data, and it re-validates before executing — the model cannot reach it.
    */
@@ -328,8 +357,20 @@ export interface UseBuilderChatOptions {
   onProviderNetError?: (appId: string, code: string) => void;
 }
 
+/**
+ * What the stopped-early notice's CONTINUE sends (AC22): the host's own words, fixed — a new user
+ * message like any other, shown in the person's bubble and stored on its row.
+ */
+export const CONTINUE_UPDATE_MESSAGE = 'Continue the change you were making.';
+
 /** Persisted message meta shape (owned here; the DB stores it as opaque JSON). */
 interface PersistedMeta {
+  /**
+   * A USER row only (slice 14, carried item 3): this turn's stream reached the hub — which was
+   * told the note on the last reply, in the turn's wire context — and no reply of it was stored.
+   * Read by `buildAppTurnContext`, which stops repeating that note (`lastReplyNote`).
+   */
+  [HUB_HEARD_META_KEY]?: true;
   artifact?: { appId: string; version?: number; displayName: string };
   wireText?: string;
   /** The VALIDATED render directive — the only directive shape that persists (M1). */
@@ -354,6 +395,8 @@ interface PersistedMeta {
   fetched?: readonly ChatFetchFact[];
   /** A staged (and possibly answered) cross-app change (TASK-20261010-host-broker PR-5) — `accessWriteToMeta`'s shape. */
   accessWrite?: PersistedAccessWrite;
+  /** What the turn did not do to the app (TASK-20261221-proven-updates AC5) — read back only through `metaToUpdateNotice`. */
+  update?: UpdateNotice;
 }
 
 /** Strict read of a persisted brain kind — junk in an imported row is no kind at all.
@@ -562,6 +605,89 @@ function metaToArtifact(meta: unknown): ArtifactEvent | undefined {
   };
 }
 
+/**
+ * The demo brain's refusal, by name (TASK-20261221-proven-updates AC10): the tool result its
+ * script receives, and the reply the chat shows in place of the script's sign-off.
+ */
+export const DEMO_OVERWRITE_REFUSAL =
+  'the demo brain only builds new apps — it never changes one that already exists, so this app was not changed. connect a brain to change it.';
+
+export interface DemoOverwriteGuard {
+  /** Whether the turn now writing runs on the demo brain — the builder's own per-send stamp. */
+  isDemoTurn: () => boolean;
+  /** Told once per refused write, so the turn's reply can say what happened. */
+  onRefused?: () => void;
+  /** Injectable for tests; defaults to the page user DB (the inner sink's own default). */
+  getDb?: () => Promise<UserDb>;
+}
+
+/**
+ * THE DEMO BRAIN NEVER OVERWRITES AN APP (AC10). Its script writes the same tiny oracle whatever
+ * was asked, so beside an app that already exists a write is never the change the user wanted:
+ * a demo turn's write to an EXISTING target is refused — thrown, which the tool loop hands back
+ * to the script as data — and nothing is saved. A first build (no app under the target yet) and
+ * every non-demo turn pass straight through, so the wrapper changes nothing else.
+ *
+ * It lives HERE, where the demo agent is built, and wraps the sink from outside: the sink's own
+ * module is untouched by it.
+ */
+export function refuseDemoOverwrite(sink: ArtifactSink, guard: DemoOverwriteGuard): ArtifactSink {
+  const getDb = guard.getDb ?? getUserDb;
+  return {
+    ensureTargetId: () => sink.ensureTargetId(),
+    async write(html, title) {
+      if (guard.isDemoTurn()) {
+        const targetId = await sink.ensureTargetId();
+        const db = await getDb();
+        if (db.getApp(targetId) !== undefined) {
+          guard.onRefused?.();
+          throw new Error(DEMO_OVERWRITE_REFUSAL);
+        }
+      }
+      return sink.write(html, title);
+    },
+    // The turn draft (AC4) is a second way to change an app that exists — a draft is only ever
+    // opened on one — so the same refusal stands at its door: a demo turn applies nothing to it.
+    // Asked per apply, not when the draft opens: the builder stamps the brain around that moment.
+    async beginDraft() {
+      const draft = await sink.beginDraft?.();
+      if (draft === undefined) return undefined;
+      return {
+        ...draft,
+        apply(next, step) {
+          if (guard.isDemoTurn()) {
+            guard.onRefused?.();
+            throw new Error(DEMO_OVERWRITE_REFUSAL);
+          }
+          draft.apply(next, step);
+        },
+      };
+    },
+  };
+}
+
+/** What the demo guard knows about ONE turn: the brain it runs on, and whether a write of its was refused. */
+interface DemoTurnStamp {
+  demo: boolean;
+  refused: boolean;
+}
+
+/**
+ * The stamp of each thread session's CURRENT turn (AC10). Keyed on the session, never held on the
+ * hook: a turn belongs to its thread session (ADR-0062) and outlives the view, while one mounted
+ * hook serves whichever thread is on screen — so a stamp on the hook was cleared by a send in
+ * ANOTHER thread while a demo turn here was between its stamp and its write. A session runs one
+ * turn at a time (`busy`), so its entry is that turn's; weak, so a dropped session takes it along.
+ */
+const demoTurnStamps = new WeakMap<ThreadSession, DemoTurnStamp>();
+
+/**
+ * What each send carried beside its text, by the user message it made (TASK-20261221-proven-updates,
+ * slice 6 ruling 5) — so the notice's retry re-sends what was sent. Per thread session, in memory
+ * only: an option holds a callback, and nothing of it is stored with the row.
+ */
+const sentOptions = new WeakMap<ThreadSession, Map<number, ChatSendOptions>>();
+
 export function useBuilderChat(threadId: string, options: UseBuilderChatOptions = {}): BuilderChat {
   const { pinnedAppId, onLlmEvent: onLlmEventOption, onTurnStart: onTurnStartOption } = options;
   const mode = useMode();
@@ -618,8 +744,30 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         ...(pinnedAppId !== undefined ? { pinnedAppId } : {}),
         ...(pinnedAppId === undefined && threadAppId !== undefined ? { initialTargetId: threadAppId } : {}),
         onInstall,
+        // AC4: a change to an app that exists is rehearsed before its ONE version is saved.
+        verify: rehearseUpdate,
       }),
     [pinnedAppId, threadId, threadAppId, onInstall],
+  );
+  /**
+   * THE DEMO BRAIN NEVER OVERWRITES AN APP (TASK-20261221-proven-updates AC10). The sink every
+   * direct agent below is built with refuses a demo turn's write to an app that already exists.
+   * "A demo turn" is the brain the turn ACTUALLY runs on — the builder's own per-send `onBrain`
+   * stamp, set at the send below — so the keyless fall-through to the demo script is guarded
+   * exactly like the demo arm. The stamp read is THIS thread session's (`demoTurnStamps`): a send
+   * in another thread starts another session's stamp and leaves this one alone. A first demo
+   * build (no app yet) is unchanged.
+   */
+  const directSink = useMemo(
+    () =>
+      refuseDemoOverwrite(sink, {
+        isDemoTurn: () => demoTurnStamps.get(session)?.demo === true,
+        onRefused: () => {
+          const stamp = demoTurnStamps.get(session);
+          if (stamp !== undefined) stamp.refused = true;
+        },
+      }),
+    [sink, session],
   );
   const hubArtifacts = useMemo(() => createServerArtifactFetch(), []);
 
@@ -643,8 +791,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
     // The webllm/demo arms deliberately pass nothing: the brain OVERRIDES the configured
     // mode entirely (ADR-0015) and always loads its own pinned model, so threading an
     // app model there would imply a routing that cannot happen.
-    if (brain.kind === 'webllm') return createDirectBuilder({ mode: 'webllm', provider, sink, localUrl });
-    if (brain.kind === 'demo') return createDirectBuilder({ mode: 'byok', provider: 'mock', sink, localUrl });
+    if (brain.kind === 'webllm') return createDirectBuilder({ mode: 'webllm', provider, sink: directSink, localUrl });
+    if (brain.kind === 'demo') return createDirectBuilder({ mode: 'byok', provider: 'mock', sink: directSink, localUrl });
     // The platform-pinned host brain (TASK-20260905-host-kit P2 / A5): the builder runs
     // on it exactly as the apps do — the file's mode/provider/keys are not consulted.
     // `appId` still rides along so the app-attached lanes keep their per-app context.
@@ -652,7 +800,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       return createDirectBuilder({
         mode: 'host',
         provider,
-        sink,
+        sink: directSink,
         localUrl,
         ...(attachedAppId !== undefined ? { appId: attachedAppId } : {}),
       });
@@ -679,12 +827,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       : createDirectBuilder({
           mode,
           provider: byokPick?.provider ?? provider,
-          sink,
+          sink: directSink,
           ...(attachedAppId !== undefined ? { appId: attachedAppId } : {}),
           ...(pickedModel !== undefined ? { model: pickedModel } : {}),
           localUrl,
         });
-  }, [brain, mode, provider, model, localUrl, threadId, sink, attachedAppId, builderPick]);
+  }, [brain, mode, provider, model, localUrl, threadId, directSink, attachedAppId, builderPick]);
 
   // AC4: a fresh session over the same user DB re-renders the persisted thread —
   // including artifact cards (from message meta) and the durable app pin. ONCE per
@@ -731,6 +879,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
                 const access = metaToAccessCard(m.meta);
                 const ownAccess = access !== undefined && pinnedApp !== undefined && access.appId === pinnedApp ? access : undefined;
                 const brainKind = metaToBrainKind(m.meta);
+                // AC5: a reply whose change did not land says so after a reload too — strictly re-read.
+                const notice = m.role === 'user' ? undefined : metaToUpdateNotice(m.meta);
                 // PR-5 (D-PR5-20; Gate-5 G5-17): the fetch facts ride the person's own message only, re-worded on read.
                 const fetched = m.role === 'user' ? metaToFetched(m.meta) : undefined;
                 const id = ++messageSeq;
@@ -741,6 +891,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
                   displayText: m.content,
                   ...(fetched !== undefined ? fetchedOnMessage(fetched) : {}),
                   ...(artifact !== undefined ? { artifact } : {}),
+                  ...(notice !== undefined ? { notice } : {}),
                   ...(directive !== undefined && directive.kind === AUTH_WIZARD_DIRECTIVE_KIND ? { directive } : {}),
                   ...(dataWrite !== undefined ? { dataWrite } : {}),
                   ...(authChoice !== undefined ? { authChoice } : {}),
@@ -830,6 +981,11 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       };
       const userId = ++messageSeq;
       const agentId = ++messageSeq;
+      // Ruling 5: what this send carried beside its text is kept with its message, for a retry.
+      if (sendOptions !== undefined) {
+        const kept = sentOptions.get(session) ?? new Map<number, ChatSendOptions>();
+        sentOptions.set(session, kept.set(userId, sendOptions));
+      }
       const isFirstMessage = session.store.get().messages.length === 0;
       setMessages((current) => [
         ...current,
@@ -862,6 +1018,14 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
       const turn: { userDbId?: number; artifact?: ArtifactEvent; installedV1: boolean; brainKind?: AdapterKind; fetched?: ChatFetchFact[] } = {
         installedV1: false,
       };
+      // ONE ALLOWANCE PER USER ACT (AC17): every model call this send makes — a lane's turn and the
+      // builder turn it hands over to alike — draws from this one pool of segments, round trips and
+      // prompt tokens. A retry or a continue is a new send, and so a new act with its own.
+      const allowance = createActAllowance();
+      // AC10: nothing is known about this turn's brain until the builder stamps it. The stamp is
+      // this turn's own object, seated as its session's — the guard reads it through the session.
+      const demoStamp: DemoTurnStamp = { demo: false, refused: false };
+      demoTurnStamps.set(session, demoStamp);
       /** Subscription-mode artifact fetch+write runs detached — awaited before the turn finalizes. */
       let artifactWork: Promise<void> = Promise.resolve();
 
@@ -898,7 +1062,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
          *  - it runs BEFORE the user message is persisted, so the classifier's history
          *    holds strictly prior turns — the same rule the context assembler follows;
          *  - it takes THIS turn's abort signal, so stop and unmount cancel it (F-M4a);
-         *  - it can only return a lane or `clarify`, never throw (F-M4c).
+         *  - it can only return a lane, `clarify` or `unrouted`, never throw (F-M4c).
          *
          * Scope: byok/local with a pinned app. Subscription/webllm/demo keep today's
          * path unchanged — the data tools have no server twin and webllm is tool-free
@@ -947,11 +1111,12 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // offered, and the exchange persists like any other so it survives a reload
         // (F-M4b — the placeholder must never be left spinning).
         /**
-         * A CANCELLED turn is not a clarification (R-M3). The adapters collapse a user
-         * abort into the same `ok:false` a model failure produces, and the router maps
-         * every `ok:false` to the clarify lane — so without this check, pressing stop
-         * persisted a canned assistant reply the model never produced, which then became
-         * real history steering the next turn's classifier.
+         * A CANCELLED turn is not a clarification (R-M3), and not an unrouted build either.
+         * The adapters collapse a user abort into the same `ok:false` a model failure
+         * produces, and the router maps every `ok:false` to `unrouted` (AC9; it used to be
+         * the clarify lane) — so without this check, pressing stop would run a builder turn
+         * the user just cancelled (and once persisted a canned assistant reply the model
+         * never produced, which then became real history steering the next classifier).
          *
          * Checked before the clarify branch rather than inside the router because the
          * router is a pure classification function: whether the user is still waiting for
@@ -963,6 +1128,20 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           setActivity(undefined);
           session.abort = null;
           return;
+        }
+
+        /**
+         * A CLASSIFIER ERROR RUNS UNROUTED (TASK-20261221-proven-updates AC9, amending ADR-0019's
+         * fail-closed rule): the turn takes exactly the path of a turn that had no classifier —
+         * the builder's own set, the full app context — never a canned question. Only genuine
+         * ambiguity (`clarify`, below) asks.
+         */
+        if (route?.lane === 'unrouted') {
+          // Said once, by name. The failed classifier call itself is already the LLM inspector's
+          // first round trip of this turn (its events rode `onLlmEvent` above); this line is where
+          // the router's own word for it shows — and the only trace of `exception`, which has none.
+          console.warn(`chat: the message could not be routed (${route.cause}) — the turn runs as a build, unrouted`);
+          route = undefined;
         }
 
         if (route?.lane === 'clarify') {
@@ -1040,18 +1219,57 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           };
         }
 
-        const { contextBlock: laneBlock, history } =
+        /** The builder's own context: the whole app, for a turn that may change it. */
+        const builderContext = (): ReturnType<typeof buildAppTurnContext> =>
+          // The host caps (T4 AC3): the html rides whole or the builder refuses; the
+          // rest shrinks under the host's 64 KiB. Every other brain keeps the table's caps.
+          buildAppTurnContext(db, contextTarget, threadId, currentBrain().kind === 'host' ? HOST_CONTEXT_CAPS : undefined, {
+            // ADR-0066: the block's tool sentences follow the brain's delivery.
+            toolFree: knowledgeDeliveryFor(currentBrain()) !== 'tool',
+            // AC8 / AC13 (slice 11): only the HUB's turn is refused here for the file's size. A
+            // direct turn always carries the block's parts, and the builder — where the model is
+            // resolved — sends the code whole or the app's map, from that model's limits.
+            ...(serverTurn ? { subscription: true } : {}),
+          });
+        /** This turn's own gather — asked again when the builder rebuilds its block from the database. */
+        const gatherContext = (): ReturnType<typeof buildAppTurnContext> =>
           route === undefined
-            ? // The host caps (T4 AC3): the html rides whole or the builder refuses; the
-              // rest shrinks under the host's 64 KiB. Every other brain keeps today's caps.
-              await buildAppTurnContext(db, contextTarget, threadId, currentBrain().kind === 'host' ? HOST_CONTEXT_CAPS : undefined, {
-                // ADR-0066: the block's tool sentences follow the brain's delivery.
-                toolFree: knowledgeDeliveryFor(currentBrain()) !== 'tool',
-              })
-            : await buildIntentTurnContext(db, contextTarget, route.intent, threadId, door !== undefined ? { shared: door.shared, now: door.now } : undefined);
+            ? builderContext()
+            : buildIntentTurnContext(db, contextTarget, route.intent, threadId, door !== undefined ? { shared: door.shared, now: door.now } : undefined);
+        const turnContext = await gatherContext();
+        const { contextBlock: laneBlock, history } = turnContext;
         // PR-5 (D-PR5-20): what the fetch came to joins the turn's context ONCE, as a host line after the lane's block.
-        const contextBlock = fetchContextLine === undefined ? laneBlock : laneBlock === undefined ? fetchContextLine : `${laneBlock}\n\n${fetchContextLine}`;
+        const laneContext = fetchContextLine === undefined ? laneBlock : laneBlock === undefined ? fetchContextLine : `${laneBlock}\n\n${fetchContextLine}`;
+        /**
+         * WHAT THE HUB IS TOLD OF ITS LAST REPLY (AC5; slice 6, ruling 1). A direct turn replays the
+         * file's history, where the host's note follows the reply it is about. Subscription mode
+         * replays none of it — the hub keeps its own history, which never saw the note — so the note
+         * on the thread's newest reply rides in THIS turn's wire context, after the app's code and
+         * under a line that says which reply it means. Host words only (`historyNoteFor`).
+         */
+        const hubNote = serverTurn && turnContext.lastReplyNote !== undefined ? `${LAST_REPLY_NOTE_HEADING}\n${turnContext.lastReplyNote}` : undefined;
+        const contextBlock = hubNote === undefined ? laneContext : laneContext === undefined ? hubNote : `${laneContext}\n\n${hubNote}`;
         persistUserMessage();
+
+        /**
+         * THE FILE RIDES WHOLE OR THE TURN IS REFUSED BY NAME (TASK-20261221-proven-updates AC8) —
+         * here, before any model call: a context that could not carry the app's code whole carries
+         * none, and a turn sent with it would be asked to rewrite a file it cannot see. The person's
+         * message is kept; the notice names the refusal; nothing was asked of a model.
+         *
+         * SUBSCRIPTION TURNS ONLY since slice 11 (`builderContext` above): the hub is handed one
+         * wire message and cannot read a file in parts. A direct turn's context never carries this
+         * refusal — the builder works a file that is too large for its model through the map, and
+         * answers `APP_HTML_TOO_LARGE` itself, as an error line, only when not even that can be sent.
+         */
+        const refuseUnsent = (refusal: NonNullable<typeof turnContext.refusal>): void => {
+          const notice = noticeForOutcome(unchangedOutcome({ reason: 'refused', attempted: true, existing: true, detail: refusal.message, retryable: false }));
+          patchMessage(agentId, { streaming: false, ...(notice !== undefined ? { notice } : {}) });
+        };
+        if (turnContext.refusal !== undefined) {
+          refuseUnsent(turnContext.refusal);
+          return;
+        }
 
         /**
          * LANE-SCOPED TOOLS (ADR-0019 D9) — the second lock. The data lane gets the two
@@ -1102,6 +1320,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           patchMessage(agentId, { access: card });
           return true;
         };
+        /** Whether a non-feature lane handed this message to the app builder (AC9) — once per user act. */
+        const handOver = { taken: false };
         /**
          * THE EXHAUSTIVE LANE SWITCH (`laneToolsFor`, TASK-20261009 P2): the clarify lane
          * settled above, so what reaches here is a routed lane or no route at all.
@@ -1149,74 +1369,219 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           onProviderFailureCode: (appId, code) => onProviderNetErrorRef.current?.(appId, code),
           onScheduleProposal,
           onAccessProposal,
+          // AC9: ONE hand-over per user act. The lane's model only RINGS — what the builder then
+          // acts on is the person's own message (below), never the words the tool was called with.
+          onAppChangeRequest: () => {
+            if (handOver.taken) return false;
+            handOver.taken = true;
+            return true;
+          },
           ...(door !== undefined ? { shared: door.seat, accessCaller: door.caller } : {}),
         });
 
-        const result = await agent.send(
+        // Subscription mode's half of AC4: the hub's artifacts for an app that already exists
+        // go into ONE draft, committed after `artifactWork`. No app yet → none: the turn creates it.
+        const hubDraft = serverTurn ? await sink.beginDraft?.() : undefined;
+        /**
+         * What the hub TRIED this turn and what became of it, in arrival order (AC5; slice 6, ruling
+         * 1). `called` is every file call its model made, as the hub reports them (`step` events) —
+         * one that failed on the hub sends no artifact and is an attempt all the same. `sent` is
+         * every artifact event, fetched or not. `landed` is how many reached the draft (or, for a
+         * turn that creates the app, the file). The hub's writes are whole files, so the LAST one
+         * sent is the change: `lastLanded` says whether that one made it.
+         */
+        const hub = { called: 0, sent: 0, landed: 0, lastLanded: false };
+        /** The hub's stream carried something to this page: the turn reached the hub (carried item 3). */
+        let hubSpoke = false;
+        const handlers: BuildHandlers = {
+          onDelta: (delta) => {
+            if (serverTurn) hubSpoke = true;
+            setActivity(undefined);
+            session.streamAccum += delta;
+            patchMessage(agentId, (m) => ({ displayText: m.displayText + delta }));
+          },
+          onKnowledge: () => setKnowledgeEpoch(),
+          onArtifact: (artifact) => {
+            if (serverTurn) {
+              hubSpoke = true;
+              // F4 client-authoritative: the hub's artifact store is a transient
+              // cache — pull the HTML and write it into the user DB ourselves.
+              setActivity('saving the app into your snug file…');
+              // Counted HERE, as it is sent: an artifact that cannot be fetched is an attempt all the same.
+              hub.sent += 1;
+              // Chained, not replaced: with a draft the hub's writes must land in arrival order.
+              artifactWork = artifactWork
+                .then(() => hubArtifacts.getHtml(artifact.artifactId))
+                .then(async (html) => {
+                  if (html === undefined) throw new Error('artifact missing from the hub cache');
+                  if (hubDraft !== undefined) {
+                    hubDraft.apply(html, { title: artifact.displayName });
+                  } else {
+                    const written = await sink.write(html, artifact.displayName);
+                    noteArtifact({ artifactId: written.id, displayName: written.displayName, version: written.version });
+                  }
+                  hub.landed += 1;
+                  hub.lastLanded = true;
+                })
+                .catch(() => {
+                  hub.lastLanded = false;
+                  patchMessage(agentId, (m) => ({
+                    error: m.error ?? {
+                      code: 'ARTIFACT_FETCH_FAILED',
+                      message: 'the app was built on the hub but could not be saved into your snug file',
+                      retryable: true,
+                    },
+                  }));
+                })
+                .finally(() => setActivity(undefined));
+            } else {
+              noteArtifact(artifact);
+            }
+          },
+          onActivity: (label) => setActivity(label),
+          // Ruling 4: a label ends with the step it names — taken down only if it is still the one shown.
+          onActivityEnd: (label) => {
+            if (session.store.get().activity === label) setActivity(undefined);
+          },
+          onStep: (step: BuildStep) => {
+            // Subscription mode: the hub's steps are all this page sees of its model's calls.
+            if (serverTurn) hubSpoke = true;
+            if (serverTurn && step.phase === 'start' && isFileTool(step.tool)) hub.called += 1;
+            setSteps((current) => applyStep(current, step));
+          },
+          onLlmEvent,
+          // ADR-0059 rule 3: the builder stamps what this turn RUNS ON from its own
+          // resolved config. Patched live (the tag shows while streaming) and held on
+          // the turn so finalize persists it as row provenance below.
+          onBrain: (kind) => {
+            turn.brainKind = kind;
+            demoStamp.demo = kind === 'demo';
+            patchMessage(agentId, { brainKind: kind });
+          },
+          // TASK-20261009 P1: the builder's set carries `schedule_propose` too — the same
+          // single-seat staging the schedule lane uses.
+          onScheduleProposal,
+          // TASK-20261010-host-broker PR-2: and `access_propose`, staged the same way.
+          onAccessProposal,
+        };
+        let result: BuildResult = await agent.send(
           {
             message: wire,
             ...(contextBlock !== undefined ? { contextBlock } : {}),
             history,
             ...(laneTools !== undefined ? { tools: laneTools } : {}),
+            // AC5: the parts a repair round rebuilds the block from — only where the block is the builder's own.
+            // AC17: and the way to read them AGAIN from the database, for a segment that starts fresh.
+            ...(turnContext.app !== undefined && fetchContextLine === undefined ? { app: turnContext.app, refreshApp: async () => (await gatherContext()).app } : {}),
+            // AC5: the classifier called this a change request — what earns the one follow-up.
+            ...(route?.lane === 'feature' ? { changeRequested: true } : {}),
+            // AC17: the act's one pool.
+            allowance,
           },
-          {
-            onDelta: (delta) => {
-              setActivity(undefined);
-              session.streamAccum += delta;
-              patchMessage(agentId, (m) => ({ displayText: m.displayText + delta }));
-            },
-            onKnowledge: () => setKnowledgeEpoch(),
-            onArtifact: (artifact) => {
-              if (serverTurn) {
-                // F4 client-authoritative: the hub's artifact store is a transient
-                // cache — pull the HTML and write it into the user DB ourselves.
-                setActivity('saving the app into your snug file…');
-                artifactWork = hubArtifacts
-                  .getHtml(artifact.artifactId)
-                  .then(async (html) => {
-                    if (html === undefined) throw new Error('artifact missing from the hub cache');
-                    const written = await sink.write(html, artifact.displayName);
-                    noteArtifact({ artifactId: written.id, displayName: written.displayName, version: written.version });
-                  })
-                  .catch(() => {
-                    patchMessage(agentId, (m) => ({
-                      error: m.error ?? {
-                        code: 'ARTIFACT_FETCH_FAILED',
-                        message: 'the app was built on the hub but could not be saved into your snug file',
-                        retryable: true,
-                      },
-                    }));
-                  })
-                  .finally(() => setActivity(undefined));
-              } else {
-                noteArtifact(artifact);
-              }
-            },
-            onActivity: (label) => setActivity(label),
-            onStep: (step: BuildStep) => setSteps((current) => applyStep(current, step)),
-            onLlmEvent,
-            // ADR-0059 rule 3: the builder stamps what this turn RUNS ON from its own
-            // resolved config. Patched live (the tag shows while streaming) and held on
-            // the turn so finalize persists it as row provenance below.
-            onBrain: (kind) => {
-              turn.brainKind = kind;
-              patchMessage(agentId, { brainKind: kind });
-            },
-            // TASK-20261009 P1: the builder's set carries `schedule_propose` too — the same
-            // single-seat staging the schedule lane uses.
-            onScheduleProposal,
-            // TASK-20261010-host-broker PR-2: and `access_propose`, staged the same way.
-            onAccessProposal,
-          },
+          handlers,
           controller.signal,
         );
+        /**
+         * THE HAND-OVER (AC9): a lane that holds no tool that writes code rang `request_app_change`.
+         * The SAME user act now runs the builder's turn — its own tool set, the whole app in context,
+         * and THE PERSON'S OWN MESSAGE: the words the lane's model passed to the tool are never an
+         * instruction (that turn read the app's data, which is untrusted). It continues the same
+         * agent message, a paragraph below the lane's reply, and the act's outcome is this turn's.
+         */
+        let refusedUnsent = false;
+        if (handOver.taken && result.ok && !controller.signal.aborted) {
+          const full = await builderContext();
+          if (full.refusal !== undefined) {
+            refuseUnsent(full.refusal);
+            refusedUnsent = true;
+          } else {
+            const laneText = result.text !== '' ? result.text : session.streamAccum;
+            if (laneText !== '') handlers.onDelta?.('\n\n');
+            const built = await agent.send(
+              {
+                message: wire,
+                ...(full.contextBlock !== undefined ? { contextBlock: full.contextBlock } : {}),
+                history,
+                ...(full.app !== undefined ? { app: full.app, refreshApp: async () => (await builderContext()).app } : {}),
+                changeRequested: true,
+                // The SAME allowance the lane's turn drew from: the hand-over is one more segment of this act.
+                allowance,
+              },
+              handlers,
+              controller.signal,
+            );
+            result = built.ok ? { ...built, text: [laneText, built.text].filter((part) => part !== '').join('\n\n') } : built;
+          }
+        }
         // The bootstrap pin and artifact meta need the client-authoritative write to
         // have landed (or failed) before the assistant message persists.
         await artifactWork;
+        // WHAT THE ACT DID TO THE APP (AC5). Direct mode states it on the result, on both arms.
+        // Subscription mode's is the draft's ONE commit (AC4), made here: a stopped turn discards
+        // it; a commit the checks hold saves nothing — the hub has already answered, so the reply
+        // stays and the notice sits under it.
+        let outcome: BuildOutcome | undefined = result.outcome;
+        if (serverTurn && controller.signal.aborted) hubDraft?.discard();
+        else if (serverTurn) {
+          // AN ATTEMPT IS WHAT THE HUB TRIED, NOT WHAT COULD BE FETCHED (ruling 1): the reply above
+          // may say "I updated it" over a file call that failed there, or an artifact that never
+          // reached this file. A call that worked is both a step and an artifact — one attempt.
+          const tried: ActTried = { fileCalls: Math.max(hub.called, hub.sent) };
+          /** The hub's last write — the change itself — did not make it into the file's side. */
+          const lastLost = hub.sent > 0 && !hub.lastLanded;
+          /**
+           * …or the hub's turn did not END: its stream dropped, or it failed, after a write had
+           * landed (carried item 2). What landed is kept and proven like any other change, and the
+           * turn says it stopped early — as a direct turn the provider failed mid-way does.
+           */
+          const early = lastLost || !result.ok ? { stoppedEarly: 'failed' as const } : {};
+          const notSaved = (existing: boolean): BuildOutcome =>
+            unchangedOutcome({
+              reason: 'failed',
+              attempted: attemptedChange(tried),
+              existing,
+              // The host's own words (the live error line's): nothing of the hub's answer is in them.
+              detail: `${existing ? 'the new version' : 'the app'} was built on the hub but could not be saved into your snug file`,
+            });
+          if (hubDraft !== undefined) {
+            if (hub.landed > 0) setActivity(CHECKING_UPDATE_ACTIVITY);
+            const committed = await hubDraft.commit({ signal: controller.signal });
+            setActivity(undefined);
+            if (committed.status === 'committed') {
+              noteArtifact({ artifactId: committed.artifact.id, displayName: committed.artifact.displayName, version: committed.artifact.version });
+            }
+            outcome =
+              committed.status === 'unchanged' && lastLost
+                ? notSaved(true)
+                : // A version saved from an EARLIER write, the last one lost: the change is kept and the turn says it stopped early.
+                  outcomeOfCommit(committed, { edits: hub.landed, tried, ...early });
+          } else {
+            // A turn that CREATES the app wrote each artifact as it arrived (no draft): the version
+            // is its last write's — or what the hub sent was not saved — or it sent nothing at all.
+            const written = turn.artifact;
+            outcome =
+              hub.landed > 0 && written?.version !== undefined
+                ? { status: 'changed', appId: written.artifactId, displayName: written.displayName, version: written.version, edits: hub.landed, ...early }
+                : hub.sent > 0
+                  ? notSaved(false)
+                  : unchangedOutcome({ reason: 'no-change', attempted: attemptedChange(tried), existing: false });
+          }
+        }
+        // A turn that tried to change the app and did not says so, by name, with a retry — and a
+        // change kept from a turn that stopped early says that. A demo turn's refusal is its reply.
+        const notice = refusedUnsent || demoStamp.refused ? undefined : noticeForOutcome(outcome);
+        if (notice !== undefined) patchMessage(agentId, { notice });
+        /** Whether this turn's reply went into the file — a stored reply is what a later note is about. */
+        let replyStored = false;
 
         if (result.ok) {
+          /**
+           * AC10: a demo turn whose write was refused says so — the script's own sign-off would
+           * claim a change that was never saved.
+           */
+          const demoRefused = demoStamp.refused;
           // A done event with empty/missing text must not wipe the streamed deltas.
-          const finalText = result.text !== '' ? result.text : session.streamAccum;
+          const finalText = demoRefused ? DEMO_OVERWRITE_REFUSAL : result.text !== '' ? result.text : session.streamAccum;
           // D9: validate BEFORE any UI effect. A malformed claimed directive is
           // dropped with a visible note, never partially rendered and never persisted.
           const scan = finalText !== '' ? scanForRenderDirective(finalText) : null;
@@ -1345,7 +1710,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
 
           patchMessage(agentId, (m) => ({
             streaming: false,
-            displayText: result.text !== '' ? result.text : m.displayText,
+            displayText: demoRefused ? finalText : result.text !== '' ? result.text : m.displayText,
             ...(directive !== undefined ? { directive } : {}),
             ...(connectionCard !== undefined ? { connection: connectionCard } : {}),
             ...(authChoice !== undefined ? { authChoice } : {}),
@@ -1369,6 +1734,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
               stagedSchedule.current !== undefined ||
               stagedAccess.current !== undefined ||
               authChoice !== undefined ||
+              notice !== undefined ||
               turn.brainKind !== undefined
                 ? {
                     ...(turn.artifact !== undefined
@@ -1404,12 +1770,15 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
                     // later settings change must not relabel history, and the demo tag
                     // must survive a reload.
                     ...(turn.brainKind !== undefined ? { brainKind: turn.brainKind } : {}),
+                    // AC5: the reply may claim a change that did not land — what is stored says what happened.
+                    ...(notice !== undefined ? { update: notice } : {}),
                   }
                 : undefined;
             const stored = db.appendChatMessage(threadId, 'assistant', finalText, {
               ...(turn.installedV1 ? { pinned: true } : {}),
               ...(meta !== undefined ? { meta } : {}),
             });
+            replyStored = true;
             // R-M5: hand the card the row it now lives on, so approve/decline can persist
             // their outcome instead of leaving a reload to re-offer an applied change.
             if (stagedProposal.current !== undefined) {
@@ -1453,6 +1822,22 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
             error: { code: result.code, message: result.message, retryable: result.retryable },
           });
         }
+        /**
+         * THE HUB HAS BEEN TOLD (carried item 3). This turn's wire context carried the note on the
+         * thread's last stored reply, its stream reached the hub — the hub answered, or its stream
+         * said something, or dropped once open — and no reply of this turn is in the file. The hub's
+         * own last reply is now one this file never stored, and the note is not about it: the
+         * person's row is marked, and `buildAppTurnContext` stops repeating the note. A turn that
+         * never reached the hub (the network failed; the hub refused the request outright) marks
+         * nothing: the next turn still carries it. Errs toward saying it again, never toward silence.
+         */
+        const hubHeard = serverTurn && (result.ok || hubSpoke || result.code === 'STREAM_DROPPED');
+        if (hubNote !== undefined && hubHeard && !replyStored && turn.userDbId !== undefined) {
+          db.updateChatMessageMeta(turn.userDbId, {
+            ...(turn.fetched !== undefined ? { fetched: turn.fetched } : {}),
+            [HUB_HEARD_META_KEY]: true,
+          } satisfies PersistedMeta);
+        }
       })()
         .catch(() => {
           patchMessage(agentId, {
@@ -1467,6 +1852,32 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         });
     },
     [agent, session, serverTurn, onLlmEventOption, onTurnStartOption, pinnedAppId, sink, hubArtifacts, threadId],
+  );
+
+  const retryUpdate = useCallback(
+    (messageId: number): void => {
+      const all = session.store.get().messages;
+      const at = all.findIndex((message) => message.id === messageId);
+      for (let i = at - 1; i >= 0; i -= 1) {
+        const asked = all[i];
+        if (asked?.role !== 'user') continue;
+        // WHAT WAS SENT (ruling 5): the words, the wire text, and the options that send carried —
+        // its own, never another turn's. A message read back from the file has only its words.
+        send(asked.displayText, asked.wireText, sentOptions.get(session)?.get(asked.id));
+        return;
+      }
+    },
+    [session, send],
+  );
+
+  const continueUpdate = useCallback(
+    (messageId: number): void => {
+      // Only where the notice offers it: a continue under any other message is no act at all.
+      const under = session.store.get().messages.find((message) => message.id === messageId);
+      if (under?.role !== 'agent' || under.notice?.continuable !== true) return;
+      send(CONTINUE_UPDATE_MESSAGE);
+    },
+    [session, send],
   );
 
   /**
@@ -1749,6 +2160,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
     llmInspector,
     send,
     stop,
+    retryUpdate,
+    continueUpdate,
     approveDataWrite,
     declineDataWrite,
     approveAccessWrite,

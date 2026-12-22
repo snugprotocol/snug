@@ -6,8 +6,9 @@
 // `<style>`, exactly one inline module script, a build stamp of the shape
 // `<version> <sha>[-dirty]`, is the only file in `dist/` — the kit's ONLY output directory
 // (K1) — and sits under two caps: the 16 MiB artifact limit and a ceiling measured from the
-// real build (2,219,519 bytes on 2026-09-05 with the starter swap; 3,255,702 without it —
-// the ceiling is what makes a dead swap, or the 6 MB WebLLM engine, red).
+// real build (first 2,219,519 bytes on 2026-09-05 with the starter swap; 3,255,702 without it —
+// the ceiling is what makes a dead swap, or the 6 MB WebLLM engine, red; re-measured since, see
+// `KIT_SIZE_CEILING_BYTES`).
 //
 // STRUCTURAL, NEVER A STRING SWEEP (lesson, TASK-20260905-host-kit): the inlined page
 // legitimately contains dozens of `<script src=` and `https://` strings — React's own DOM
@@ -26,8 +27,26 @@ export const KIT_DIST_DIR = path.join(KIT_HOST_DIR, 'dist');
 export const KIT_FILE_NAME = 'snug-host.html';
 /** The artifact viewer's hard limit. */
 export const KIT_HARD_CAP_BYTES = 16 * 1024 * 1024;
-/** Measured 2,219,519 B (2026-09-05); a starter regression adds ≈ 1.04 MB, WebLLM ≈ 6 MB. */
-export const KIT_SIZE_CEILING_BYTES = 2_750_000;
+/**
+ * A regression tripwire, never a budget: a dead starter swap adds ≈ 1.04 MB and a dead WebLLM stub
+ * ≈ 6 MB, and either must red here.
+ *
+ * Measured 2,885,375 B (2026-12-22, tree 6b75d97, with the start-up check in the page). The rule:
+ * the measured page, rounded up to the next 50,000 (2,900,000), plus 500,000 of room = 3,400,000 —
+ * the first gate's own rule (2,750,000 over a measured 2,219,519 B on 2026-09-05), with the room
+ * still well under the +1.04 MB signal.
+ *
+ * Re-baselined ONCE, by the owner's answer of 2026-12-22 to raise the limit and cut nothing
+ * (TASK-20261221-proven-updates, Q5.1, slice 16). By then the page had filled the first gate's
+ * room (2,755,066 B when that task's first slices landed); what took it from there to this
+ * measurement is, but for about 11 KB of ADR-0083's model list, the proven-update path, which the
+ * kit is the main surface for and now ships: the
+ * framed reply reader, the outcome contract, the app map and workspace tools, the turn harness, the
+ * text workspace, and the rehearsal (the start-up check — out of the page between that task's
+ * slices 5 and 16, which is the cut the owner declined). A page over this number is a question for
+ * the owner, as that one was: find the dead bytes, or re-measure by the rule and say why.
+ */
+export const KIT_SIZE_CEILING_BYTES = 3_400_000;
 export const STAMP_SHAPE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? [0-9a-f]{7,40}(?:-dirty)?$/;
 
 // ---------------------------------------------------------------------------- tokenizer

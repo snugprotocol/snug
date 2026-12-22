@@ -1,8 +1,8 @@
 <!--
 layer: tool
 destination: SYSTEM slot of the app-chat intent classifier mini-turn (ADR-0019 D6); the user's message rides the USER slot inside a delimited block
-blast-radius: which lane every message beside an installed app is routed to — a mis-route sends a data question to the app rewriter, or a rebuild request to a SQL writer; the fail-closed rule is what keeps a bad classification cheap
-source: written for TASK-20260811 (ADR-0019, intent-routed app chat)
+blast-radius: which lane every message beside an installed app is routed to — a mis-route sends a data question to the app rewriter, or a change request to a lane that cannot change the app; an unusable reply runs the turn unrouted (the builder), and a stated clarification asks
+source: written for TASK-20260811 (ADR-0019, intent-routed app chat); the app-change rule rewritten for TASK-20261221-proven-updates (AC9)
 -->
 
 ## Classify the user's message
@@ -68,9 +68,11 @@ Rules that decide the hard cases:
 - When the app has NO connection that could carry the ask, prefer the data lanes or a
   `clarification` over a provider lane — but a message explicitly about a listed
   connection's service stays a provider intent even if the wording is loose.
-- When the message is ambiguous between a data lane and `app_change`, prefer the data lane
-  and ask a `clarification`. Changing data is reversible and gated by the user's approval;
-  rewriting the app is neither.
+- A request to change what the app DOES or SHOWS — a feature, a screen, the layout, a chart,
+  a fix — is `app_change`, even when it talks about the app's data ("show the total under each
+  month", "always list the newest entries first"). The data lanes are for reading or changing
+  the data itself. When you cannot tell whether the user wants their entries changed or the
+  app changed, ask a `clarification`; do not default to a data lane.
 - A TIME or a recurrence plus something to happen then is `schedule`, even when the thing
   to happen reads like a data question or an app run ("every Friday, how much did I
   spend?" is a schedule; the question runs when it fires). A question answered NOW is not a
@@ -111,6 +113,12 @@ A budget app, "the monthly total should be at the top in bold":
 
 ```json
 {"intent":"app_change","confidence":0.95}
+```
+
+A habit app, "show a streak count next to each habit":
+
+```json
+{"intent":"app_change","confidence":0.9}
 ```
 
 A music app connected to Spotify, "which song did I play most last week?":

@@ -80,9 +80,11 @@ Rules that decide the hard cases:
 - When the app has NO connection that could carry the ask, prefer the data lanes or a
   \`clarification\` over a provider lane — but a message explicitly about a listed
   connection's service stays a provider intent even if the wording is loose.
-- When the message is ambiguous between a data lane and \`app_change\`, prefer the data lane
-  and ask a \`clarification\`. Changing data is reversible and gated by the user's approval;
-  rewriting the app is neither.
+- A request to change what the app DOES or SHOWS — a feature, a screen, the layout, a chart,
+  a fix — is \`app_change\`, even when it talks about the app's data ("show the total under each
+  month", "always list the newest entries first"). The data lanes are for reading or changing
+  the data itself. When you cannot tell whether the user wants their entries changed or the
+  app changed, ask a \`clarification\`; do not default to a data lane.
 - A TIME or a recurrence plus something to happen then is \`schedule\`, even when the thing
   to happen reads like a data question or an app run ("every Friday, how much did I
   spend?" is a schedule; the question runs when it fires). A question answered NOW is not a
@@ -123,6 +125,12 @@ A budget app, "the monthly total should be at the top in bold":
 
 \`\`\`json
 {"intent":"app_change","confidence":0.95}
+\`\`\`
+
+A habit app, "show a streak count next to each habit":
+
+\`\`\`json
+{"intent":"app_change","confidence":0.9}
 \`\`\`
 
 A music app connected to Spotify, "which song did I play most last week?":

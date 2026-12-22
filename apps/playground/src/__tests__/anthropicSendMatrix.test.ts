@@ -764,7 +764,11 @@ describe('effortForSend — the one read, by route', () => {
     await createDirectAppTransport({ mode: 'byok', provider: 'openai', appId, needsConfirm: () => false }).send(wire(), { signal: signal() });
     expect(vi.mocked(adapters.openaiAdapter)).toHaveBeenCalledTimes(1);
     const options = vi.mocked(adapters.openaiAdapter).mock.calls[0]![0] as unknown as Record<string, unknown>;
-    expect(Object.keys(options).sort()).toEqual(['apiKey', 'fetch']);
+    // Slice 11 of TASK-20261221-proven-updates (AC12): every adapter is handed its model's output
+    // limit as its one cap — here the default OpenAI model's 16,384, from the adapters' table.
+    // (This line read `['apiKey', 'fetch']` before that slice.) Still no level and no model info.
+    expect(Object.keys(options).sort()).toEqual(['apiKey', 'fetch', 'maxTokens']);
+    expect(options['maxTokens']).toBe(16_384);
     expect(anthropicSpy()).not.toHaveBeenCalled();
     expect(anthropic.modelCalls()).toHaveLength(0);
   });
@@ -813,7 +817,11 @@ describe('a reply’s thinking blocks ride the tool loop and nothing else', () =
   it('the turn’s result carries text only — nothing a thread, an export or a pin could persist', async () => {
     await listReady();
     const { result } = await toolTurn();
-    expect(Object.keys(result as object).sort()).toEqual(['ok', 'text']);
+    // TASK-20261221-proven-updates AC5 (slice 6): the result also states the turn's outcome and its
+    // stop reason — host-written values from closed sets, nothing of the provider's reply.
+    expect(Object.keys(result as object).sort()).toEqual(['ok', 'outcome', 'stopReason', 'text']);
+    expect((result as { outcome: unknown; stopReason: unknown }).stopReason).toBe('end');
+    expect((result as { outcome: { status: string; reason: string } }).outcome).toMatchObject({ status: 'unchanged', reason: 'no-change' });
     expect(JSON.stringify(result)).not.toContain('signature');
     expect(JSON.stringify(result)).not.toContain('providerContent');
   });
@@ -987,6 +995,10 @@ describe('the census — a new caller of a seam that builds a model turn must be
   });
 
   it('`runAgentTurn`: the seats above, and the two helpers that are handed the inferrer’s adapter (the user’s own act)', () => {
-    expect(callers('runAgentTurn')).toEqual(['agent/builder.ts', 'agent/chatRouter.ts', 'agent/runtimeContractSynthesis.ts', 'agent/transport.ts', 'schedule/appAgent.ts']);
+    // Slice 14 (TASK-20261221-proven-updates): the builder's seat makes its calls through the turn
+    // harness — segments over `runAgentTurn` — so the harness is the caller, and the builder is
+    // the harness's ONLY caller. The adapter it is handed is still the one `builder.ts` creates.
+    expect(callers('runAgentTurn')).toEqual(['agent/chatRouter.ts', 'agent/runtimeContractSynthesis.ts', 'agent/transport.ts', 'agent/turnHarness.ts', 'schedule/appAgent.ts']);
+    expect(callers('runBuilderTurn')).toEqual(['agent/builder.ts']);
   });
 });

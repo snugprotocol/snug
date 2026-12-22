@@ -25,16 +25,21 @@ import { installTestUserDb } from './userdbTestHelper.js';
 
 const APP_HTML = '<!doctype html>\n<html><head><title>Tiny Timer</title></head><body>app</body></html>';
 
-function scriptedEngine(reply: string): { engine: WebllmEngineLike; requests: WebllmChatRequest[] } {
+/**
+ * `reply` is the text, or — for a model that answers in the frame its turn was given — a function of
+ * the request. `finish` is the engine's finish reason: `'length'` is a reply its output limit ended.
+ */
+function scriptedEngine(reply: string | ((request: WebllmChatRequest) => string), finish = 'stop'): { engine: WebllmEngineLike; requests: WebllmChatRequest[] } {
   const requests: WebllmChatRequest[] = [];
   const engine: WebllmEngineLike = {
     chat: {
       completions: {
         create(request) {
           requests.push(request);
+          const text = typeof reply === 'function' ? reply(request) : reply;
           async function* generate(): AsyncGenerator<WebllmChunk> {
-            yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: { content: reply }, finish_reason: null }] };
-            yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: {}, finish_reason: 'stop' }] };
+            yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: { content: text }, finish_reason: null }] };
+            yield { model: WEBLLM_DEFAULT_MODEL, choices: [{ delta: {}, finish_reason: finish }] };
           }
           return Promise.resolve(generate());
         },
@@ -132,8 +137,16 @@ describe('createDirectBuilder in webllm mode (AC6)', () => {
     expect(requests[0]).not.toHaveProperty('tools');
   });
 
-  it('a reply containing a complete single-file app lands in the sink and fires onArtifact', async () => {
-    const { engine } = scriptedEngine(`writing your app now.\n\`\`\`html\n${APP_HTML}\n\`\`\`\ndone!`);
+  // TASK-20261221-proven-updates (AC7, slice 6): the app is sent in the turn's Reply frame — the
+  // per-turn block of the system text teaches it, with the call's own token — and is read by the
+  // frame alone. (A page in a plain ```html fence is no longer installed: it earns one retry, in
+  // the frame — pinned in toolFreeOutcome.test.ts.)
+  it('a reply containing a complete single-file app, in the turn’s frame, lands in the sink and fires onArtifact', async () => {
+    const { engine } = scriptedEngine((request) => {
+      const system = String(request.messages[0]?.content ?? '');
+      const token = /^END (\S+) \d+$/m.exec(system.slice(system.lastIndexOf('## Reply frame')))?.[1] ?? 'no-frame-given';
+      return `writing your app now.\n<<<<<<< DOCUMENT ${token}\n${APP_HTML}\n>>>>>>> DOCUMENT ${token}\nEND ${token} 1\ndone!`;
+    });
     setWebllmEngineLoaderForTests(() => Promise.resolve(engine));
     const { sink, writes } = recordingSink();
     const artifacts: { artifactId: string; displayName: string; version?: number }[] = [];
@@ -146,6 +159,40 @@ describe('createDirectBuilder in webllm mode (AC6)', () => {
     expect(result.ok).toBe(true);
     expect(writes).toEqual([{ html: APP_HTML, title: 'Tiny Timer' }]);
     expect(artifacts).toEqual([{ artifactId: 'app-webllm-test', displayName: 'Tiny Timer', version: 1 }]);
+  });
+
+  // TASK-20261221-proven-updates, slice 6 fix 1 (ruling 6): ONLY A NATURAL STOP INSTALLS — and the
+  // in-browser model's cut is now reported as one. A reply its output limit ended can read as whole
+  // (here it IS a whole framed page: a cut inside the END line's digits leaves this text), so the
+  // text cannot be what decides.
+  it('a reply the model’s output limit ended is NEVER installed, however whole it reads — and it is named cut off', async () => {
+    const framed = (request: WebllmChatRequest): string => {
+      const system = String(request.messages[0]?.content ?? '');
+      const token = /^END (\S+) \d+$/m.exec(system.slice(system.lastIndexOf('## Reply frame')))?.[1] ?? 'no-frame-given';
+      return `<<<<<<< DOCUMENT ${token}\n${APP_HTML}\n>>>>>>> DOCUMENT ${token}\nEND ${token} 1`;
+    };
+    const { engine, requests } = scriptedEngine(framed, 'length');
+    setWebllmEngineLoaderForTests(() => Promise.resolve(engine));
+    const { sink, writes } = recordingSink();
+    const artifacts: unknown[] = [];
+    const agent = createDirectBuilder({ mode: 'webllm', provider: 'mock', sink, needsConfirm: () => false });
+    const result = await agent.send('build me a timer', { onArtifact: (artifact) => artifacts.push(artifact) }, new AbortController().signal);
+
+    expect(writes).toEqual([]);
+    expect(artifacts).toEqual([]);
+    expect(requests).toHaveLength(1); // a cut reply earns no second call in this slice
+    expect(result).toMatchObject({ ok: true, stopReason: 'max_tokens', outcome: { status: 'unchanged', reason: 'cut-off', attempted: true, retryable: true } });
+    if (!result.ok || result.outcome?.status !== 'unchanged') throw new Error('unreachable');
+    expect(result.outcome.message).toBe('no app was saved — the reply was cut off by the output limit');
+
+    // The same reply on a natural stop IS the app: the stop reason alone made the difference.
+    resetWebllmEngineForTests();
+    const natural = scriptedEngine(framed);
+    setWebllmEngineLoaderForTests(() => Promise.resolve(natural.engine));
+    const second = recordingSink();
+    const landed = await createDirectBuilder({ mode: 'webllm', provider: 'mock', sink: second.sink, needsConfirm: () => false }).send('build me a timer', {}, new AbortController().signal);
+    expect(second.writes).toEqual([{ html: APP_HTML, title: 'Tiny Timer' }]);
+    expect(landed).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'changed', version: 1 } });
   });
 
   it('a plain chat reply writes NO artifact', async () => {

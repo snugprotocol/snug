@@ -30,6 +30,7 @@ import { initSync, signOut } from './state/sync.js';
 import { toggleTheme, useTheme } from './state/theme.js';
 import { bootUserDb, recoverFresh, retryUserDbBoot, useUserDbStatus } from './state/userdb.js';
 import { ConnectionWizardNote } from './connections/ConnectionWizardNote.js';
+import { RehearsalHost } from './run/RehearsalHost.js';
 import { ScheduledRunHost } from './schedule/ScheduledRunHost.js';
 import { ConnectionWizardSheet } from './connections/ConnectionWizardSheet.js';
 import { OAuthCallbackPage } from './connections/OAuthCallbackPage.js';
@@ -376,6 +377,11 @@ export function App(): ReactElement {
           because a scheduled run happens on whatever route the user is on, and the queue
           outlives every view. 1×1 and visibility:hidden, never display:none (rAF stalls). */}
       <ScheduledRunHost />
+      {/* The update check's hidden frame (TASK-20261221-proven-updates AC1): ONE hidden
+          `SnugAppFrame` in which a chat's new version is rehearsed before it replaces the
+          running app — app-level because a chat beside an app lives on more than one route,
+          and its turn outlives the view (ADR-0062). Never the app's live host. */}
+      <RehearsalHost />
       {/* Desktop .snug open-with confirm (W2b): app-level for the same reason as the
           wizard — an OS open event can arrive on any route. Renders nothing on web. */}
       <OpenUserFileConfirmDialog />

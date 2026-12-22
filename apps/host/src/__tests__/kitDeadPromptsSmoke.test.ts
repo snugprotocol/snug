@@ -45,6 +45,20 @@ const TOOL_PROMPTS = [
   'artifact-edit',
   'schedule-propose',
   'access-propose',
+  // TASK-20261221-proven-updates (AC9): kit-dead like the other lane tools' prompts (its only reader
+  // rides the swapped laneTools), kept in the store as they are.
+  'request-app-change',
+  // TASK-20261221-proven-updates (AC14–AC20): the app workspace's five. `app-workspace-text` and
+  // `builder-handoff` are what the kit's own tool-free brain is given on a large app (slice 12);
+  // the two tool descriptions and `app-workspace` ride with the builder's tooled set, like `artifact-edit`.
+  'app-read',
+  'app-search',
+  'app-workspace',
+  'app-workspace-text',
+  'builder-handoff',
+  // TASK-20261221-proven-updates (AC5): the one extra message of a turn whose change did not land —
+  // sent to the kit's own tool-free brain when the turn's frame could not read its reply.
+  'builder-follow-up',
 ] as const satisfies readonly knowledge.ToolPromptName[];
 
 describe('the kit runs on the cut store', () => {

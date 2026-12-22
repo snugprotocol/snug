@@ -76,6 +76,66 @@ export interface AdapterRequest {
    * be a silent truncation regression (AC-F1-4).
    */
   maxOutputTokens?: number;
+  /**
+   * Ask for the TOTAL prompt size of this request in `usage.promptTokens`
+   * (TASK-20261221-proven-updates S9). Opt-in because it is the only thing here that can touch
+   * a request body: Chat Completions reports usage on a stream only when asked
+   * (`stream_options.include_usage`), and that field is sent to `api.openai.com` alone — other
+   * OpenAI-compatible servers may reject it. Omitted means today's body and today's `usage`.
+   */
+  reportUsage?: boolean;
+  /**
+   * Where the STABLE part of `system` ends, in UTF-16 code units — a refinement of `cache`,
+   * never a second switch: without `cache: true` it does nothing (ADR-0012, amended by
+   * TASK-20261221-proven-updates). With both, the Anthropic adapter sends `system` as two
+   * cached blocks split here (the prefix every turn shares, then the per-turn rest) and puts a
+   * third breakpoint on the newest tool result. Adapters without cache control ignore it.
+   *
+   * A caller sets it ONCE for a whole tool loop: replayed thinking blocks are valid only while
+   * `system`, `tools` and every earlier message are unchanged, so how `system` is delivered
+   * must not differ between two requests of one conversation.
+   */
+  cachePrefixChars?: number;
+}
+
+/** Which provider limit was met: the model's context window, or its output cap. */
+export type LimitKind = 'context' | 'output';
+
+/**
+ * A provider limit that REFUSED a request, read from the provider's own error. `max` is the
+ * limit in tokens, and present only when the provider named a number.
+ */
+export interface LimitHit {
+  kind: LimitKind;
+  max?: number;
+}
+
+/**
+ * A provider limit that CUT a reply short, where that changes what may be done with it: the
+ * reply holds tool calls, or the limit was the context window. (Text alone cut by the output
+ * cap is `stopReason: 'max_tokens'` and nothing more, as it always was.)
+ *
+ * What `runAgentTurn` does with one (task file, ruling 12):
+ * - a call was cut (`cutCall`, or `completeCalls` short of the list), or `kind` is `'context'`
+ *   — the loop ENDS. The reply is never sent back to the model: with thinking blocks replayed,
+ *   an assistant message missing its cut `tool_use` is a 400, so is a `tool_use` left without a
+ *   result, and past the context window the next request meets the same wall. The whole calls
+ *   run first; what follows is the caller's decision.
+ * - `kind` is `'output'` and every call is whole — a tool round like any other: the calls run,
+ *   the message goes back whole with their results, and the loop goes on.
+ *
+ * Which calls are whole is one rule for every adapter (`cut-call.ts`).
+ */
+export interface Truncation {
+  kind: LimitKind;
+  /**
+   * How many entries of `toolCalls`, counted from the front, arrived whole and may run. Any
+   * entry after them is the call the limit cut, or follows it — its `input` is whatever
+   * parsed, usually `{}` — and must never be dispatched.
+   */
+  completeCalls: number;
+  /** The first call that did not arrive whole, when there is one. */
+  cutCall?: { id: string; name: string };
 }
 
 /** Errors as data — never thrown across the adapter boundary. */
@@ -90,6 +150,13 @@ export interface AdapterError {
    * instead of showing an empty reply.
    */
   partialText?: string;
+  /**
+   * Set when the provider refused the request for its size: the context window, or an output
+   * cap above what the model allows. Classified per adapter from structured fields and from
+   * text that has already been scrubbed; code, message and `retryable` are what they would
+   * have been without it. Absent on every other error.
+   */
+  limit?: LimitHit;
 }
 
 /**
@@ -106,6 +173,14 @@ export interface TokenUsage {
   cacheCreationTokens?: number;
   /** Tokens served from the cache this request (paid at ~0.1x). */
   cacheReadTokens?: number;
+  /**
+   * The TOTAL prompt size of this request, cached or not — what a context budget compares
+   * against. Present only when the request asked (`reportUsage`) and the provider reported an
+   * input count. Anthropic: `input_tokens` + cache creation + cache read (its `input_tokens`
+   * is only what followed the last breakpoint); Chat Completions and Responses: the one
+   * prompt count they report, which already holds the cached tokens.
+   */
+  promptTokens?: number;
 }
 
 export type AdapterResult =
@@ -114,7 +189,8 @@ export type AdapterResult =
       text: string;
       toolCalls: ToolCall[];
       /**
-       * Why generation stopped. `max_tokens` means the OUTPUT CAP cut the reply off —
+       * Why generation stopped. `max_tokens` means a limit cut the reply off — the OUTPUT CAP,
+       * or on the Claude route the context window (`truncated.kind` tells the two apart) —
        * the text is incomplete through no fault of the model, so callers must never
        * treat it as model non-compliance (TASK-20260812: a truncated JSON reply was
        * indistinguishable from a non-JSON one and charged a parse-failure strike).
@@ -128,10 +204,13 @@ export type AdapterResult =
        */
       model?: string;
       /**
-       * The reply's own blocks, set only when it asked for tools — the loop sends them back
-       * with the results (see `ProviderContent`). Absent on a final reply.
+       * The reply's own blocks, set only when it asked for tools and the loop will send it back
+       * with the results (see `ProviderContent`). Absent on a final reply, and on a reply a
+       * limit cut that is never sent back (see `Truncation`).
        */
       providerContent?: ProviderContent;
+      /** A limit cut this reply short — see `Truncation`. `stopReason` is then `max_tokens`. */
+      truncated?: Truncation;
     }
   | AdapterError;
 

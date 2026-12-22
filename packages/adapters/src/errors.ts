@@ -6,7 +6,8 @@
 import { ERROR_CODES, jwtShapeInText } from '@snugprotocol/protocol';
 
 import { CHATGPT_ERROR_CODES, type ChatgptErrorCode } from './bearer-source.js';
-import type { AdapterError } from './types.js';
+import { tryParseJsonRecord } from './sse.js';
+import type { AdapterError, LimitHit } from './types.js';
 
 /** A connection that ended before a terminal event — retryable by contract. */
 export const STREAM_DROPPED_CODE = 'STREAM_DROPPED';
@@ -196,4 +197,150 @@ export function anthropicKeyFailure(status: number): AdapterError | undefined {
   if (status === 401) return anthropicErrorResult(ANTHROPIC_ERROR_CODES.KEY_REJECTED, false);
   if (status === 403) return anthropicErrorResult(ANTHROPIC_ERROR_CODES.KEY_NOT_PERMITTED, false);
   return undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Chat Completions route (TASK-20261221-proven-updates S20; closes R-129)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The named results of the Chat Completions route — the OpenAI key, a local model, the hub
+ * server and the kit's runner all build that one adapter. Strings on the wire that apps
+ * classify as `HOST_ERROR` honouring `retryable` (R5) — no protocol change. Two pairs, because
+ * the route serves two kinds of endpoint and a sentence must be true of the one that answered:
+ * `KEY_*` are `api.openai.com`'s 401 and 403; `ENDPOINT_*` are any other server's — a local
+ * model, a proxy, the kit's runner — which may expect no key at all and has no OpenAI account
+ * to check. Pinned by value in the adapter test — surfaces may have learned them.
+ */
+export const CHAT_COMPLETIONS_ERROR_CODES = {
+  KEY_REJECTED: 'OPENAI_KEY_REJECTED',
+  KEY_NOT_PERMITTED: 'OPENAI_KEY_NOT_PERMITTED',
+  ENDPOINT_UNAUTHORIZED: 'MODEL_ENDPOINT_UNAUTHORIZED',
+  ENDPOINT_FORBIDDEN: 'MODEL_ENDPOINT_FORBIDDEN',
+} as const;
+
+export type ChatCompletionsErrorCode = (typeof CHAT_COMPLETIONS_ERROR_CODES)[keyof typeof CHAT_COMPLETIONS_ERROR_CODES];
+
+/**
+ * One fixed sentence per named code — the ONLY prose these results carry. The provider's 401
+ * repeats the bearer it was sent (measured on `api.openai.com`, 2026-10-23), sometimes masked
+ * to its first characters and its last four, which no value scrub can recognise — so no
+ * provider text is forwarded at all (the ChatGPT-plan and Claude-key rule, C1). A person reads
+ * what happened and what to check, never a fragment of a key. OpenAI answers 401 for a key it
+ * does not know AND for one without the permission a request needs, and 403 for a key or a
+ * region it does not serve: the sentences say no more than that.
+ */
+export const CHAT_COMPLETIONS_ERROR_SENTENCES: Record<ChatCompletionsErrorCode, string> = {
+  [CHAT_COMPLETIONS_ERROR_CODES.KEY_REJECTED]: 'OpenAI refused this API key — check it in Settings, and its permissions in your OpenAI account.',
+  [CHAT_COMPLETIONS_ERROR_CODES.KEY_NOT_PERMITTED]:
+    "OpenAI refused this request (HTTP 403) — it does that for a key or a region it doesn't allow. Check the key's access in your OpenAI account.",
+  [CHAT_COMPLETIONS_ERROR_CODES.ENDPOINT_UNAUTHORIZED]:
+    "The model endpoint refused this request as not authorized (HTTP 401) — it may expect a key this request didn't carry, or doesn't accept the one it did.",
+  [CHAT_COMPLETIONS_ERROR_CODES.ENDPOINT_FORBIDDEN]:
+    'The model endpoint refused this request (HTTP 403) — it may not allow requests from this page (for Ollama: set OLLAMA_ORIGINS).',
+};
+
+/**
+ * A 401 or a 403 from a Chat Completions endpoint, named — neither retryable, neither carrying
+ * a word of the provider's: the caller leaves the body unread. `openai` is whether the endpoint
+ * is `api.openai.com` itself (the caller's exact-hostname check). Any other status is not about
+ * the credential: `undefined`.
+ */
+export function chatCompletionsAuthFailure(status: number, openai: boolean): AdapterError | undefined {
+  if (status !== 401 && status !== 403) return undefined;
+  const codes = CHAT_COMPLETIONS_ERROR_CODES;
+  const code = status === 401 ? (openai ? codes.KEY_REJECTED : codes.ENDPOINT_UNAUTHORIZED) : openai ? codes.KEY_NOT_PERMITTED : codes.ENDPOINT_FORBIDDEN;
+  return { ok: false, code, message: CHAT_COMPLETIONS_ERROR_SENTENCES[code], retryable: false };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Limit classification (TASK-20261221-proven-updates S9, AC18)
+// ---------------------------------------------------------------------------------------------
+//
+// A provider's own "too large" answer, read into `AdapterError.limit`. Two rules hold for every
+// function here (C1):
+// 1. It reads STRUCTURED fields (the status, `error.type`, `error.code`, a numeric field) or
+//    text its caller has ALREADY scrubbed — never a raw provider string.
+// 2. It produces a kind and, at most, a number. No text leaves it, so it cannot carry a
+//    credential into a message; the error's code, message and `retryable` are its caller's.
+//
+// Only the shapes named below are classified. Anything else answers `undefined` and the error
+// stays exactly what it was. Which of these shapes are documented and which are assumed is
+// recorded beside each; an assumed shape that turns out wrong is an unclassified error.
+
+/** At most twelve digits: a token count, never a number long enough to lose precision. */
+const COUNT = '(\\d{1,12})';
+
+/**
+ * Anthropic, HTTP 400 `invalid_request_error`. Documented (context-windows page, read
+ * 2026-12-21): the words "prompt is too long". ASSUMED, from the errors commonly seen: the
+ * `: N tokens > M maximum` tail, and the two other forms.
+ */
+const ANTHROPIC_PROMPT_TOO_LONG = new RegExp(`^prompt is too long(?:: \\d{1,12} tokens > ${COUNT} maximum)?`);
+const ANTHROPIC_INPUT_PLUS_OUTPUT = new RegExp(`^input length and \`max_tokens\` exceed context limit: \\d{1,12} \\+ \\d{1,12} > ${COUNT}`);
+const ANTHROPIC_MAX_TOKENS = new RegExp(`^max_tokens: \\d{1,12} > ${COUNT}, which is the maximum allowed number of output tokens`);
+
+/** OpenAI-compatible, HTTP 400 — every shape here is ASSUMED (the error-codes guide shows no body). */
+const OPENAI_CONTEXT_LENGTH = new RegExp(`maximum context length is ${COUNT} tokens`);
+const OPENAI_MAX_TOKENS = new RegExp(`^max(?:_completion)?_tokens is too large: \\d{1,12}\\. This model supports at most ${COUNT} completion tokens`);
+/** The code OpenAI's APIs are seen to answer for input over the window. */
+const CONTEXT_LENGTH_EXCEEDED = 'context_length_exceeded';
+/** llama.cpp's server: `error.type`, with the window in the numeric `error.n_ctx`. */
+const LLAMA_CONTEXT_SIZE = 'exceed_context_size_error';
+
+function tokenCount(value: unknown): number | undefined {
+  const count = typeof value === 'string' ? Number(value) : value;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}
+
+function limitHit(kind: LimitHit['kind'], max: unknown): LimitHit {
+  const count = tokenCount(max);
+  return count === undefined ? { kind } : { kind, max: count };
+}
+
+/** `error` with `limit` set when there is one; the SAME object when there is not. */
+export function withLimit(error: AdapterError, limit: LimitHit | undefined): AdapterError {
+  return limit === undefined ? error : { ...error, limit };
+}
+
+/**
+ * An Anthropic HTTP error. `type` is the body's structured `error.type`; `scrubbed` is the
+ * adapter's scrubbed `error.message` — the text the result's message is built from, after the
+ * key scrub and the cap. A 413 counts only as the documented `request_too_large` ("Request
+ * exceeds the maximum allowed number of bytes"): its limit is in bytes, so it names no `max`,
+ * and a 413 from anything in between that does not say so is not classified.
+ */
+export function anthropicLimit(status: number, type: string | undefined, scrubbed: string): LimitHit | undefined {
+  if (status === 413) return type === 'request_too_large' ? { kind: 'context' } : undefined;
+  if (status !== 400) return undefined;
+  const tooLong = ANTHROPIC_PROMPT_TOO_LONG.exec(scrubbed) ?? ANTHROPIC_INPUT_PLUS_OUTPUT.exec(scrubbed);
+  if (tooLong !== null) return limitHit('context', tooLong[1]);
+  const maxTokens = ANTHROPIC_MAX_TOKENS.exec(scrubbed);
+  return maxTokens === null ? undefined : limitHit('output', maxTokens[1]);
+}
+
+/**
+ * A Chat Completions HTTP error from OpenAI or an OpenAI-compatible server. The body is parsed
+ * here for its structured fields; `error.message` is read only through `scrub`, and only for
+ * a number.
+ */
+export function chatCompletionsLimit(status: number, body: string, scrub: (text: string) => string): LimitHit | undefined {
+  if (status !== 400) return undefined;
+  const raw = tryParseJsonRecord(body)?.error;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const error = raw as Record<string, unknown>;
+  if (error.type === LLAMA_CONTEXT_SIZE) return limitHit('context', typeof error.n_ctx === 'number' ? error.n_ctx : undefined);
+  const message = typeof error.message === 'string' ? scrub(error.message) : '';
+  const context = OPENAI_CONTEXT_LENGTH.exec(message);
+  if (error.code === CONTEXT_LENGTH_EXCEEDED || context !== null) return limitHit('context', context?.[1]);
+  const maxTokens = OPENAI_MAX_TOKENS.exec(message);
+  return maxTokens === null ? undefined : limitHit('output', maxTokens[1]);
+}
+
+/**
+ * A Responses failure by its `code` alone — pre-stream (HTTP 400) or in the stream
+ * (`response.failed`, `error`). The message this route sends names no number.
+ */
+export function responsesLimit(code: unknown): LimitHit | undefined {
+  return code === CONTEXT_LENGTH_EXCEEDED ? { kind: 'context' } : undefined;
 }

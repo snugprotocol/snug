@@ -43,11 +43,31 @@ prompts/
 ├── tools/                           ← tool + parameter descriptions
 │   ├── app-builder.md
 │   ├── app-doc-write.md
+│   ├── app-read.md                  ← the app WORKSPACE (TASK-20261221-proven-updates, AC14–AC20): how a brain works on an
+│   ├── app-search.md                   app too large to send whole. `app-read` / `app-search` are the two tool descriptions
+│   ├── app-workspace.md                (a bounded read, a LITERAL search — this app's code and nothing else); `app-workspace`
+│   ├── app-workspace-text.md           is the per-turn instruction for a tooled brain and `app-workspace-text` its sibling for
+│   │                                   a tool-free one (names no tool; teaches only the read-request grammar — the format of
+│   │                                   the change itself is the turn's own text). Both carry the app map in an <app_map> data
+│   │                                   block ({{{appMap}}}); the text one also {{{readFence}}} / {{{maxRequests}}}, the code
+│   │                                   the brain asked to see so far in <code_read> ({{{reads}}}) and {{{roundsLeft}}}
+│   ├── builder-follow-up.md         ← the ONE extra message a turn is sent when it ended without changing the app although a
+│   │                                   change was asked for (AC5): "make that change now, or say why not"; {{{lastError}}} (what
+│   │                                   the host found) alone inside its data block, left out when empty; names no tool
+│   ├── builder-handoff.md           ← the note a fresh context is seeded with when a change continues past a handoff (AC5,
+│   │                                   AC17, AC18): ONE `[cause]` paragraph of four (budget · overflow · cut · held), then
+│   │                                   {{{history}}} {{{request}}} {{{plan}}} {{{changes}}} {{{effects}}} {{{appMap}}}
+│   │                                   {{{reads}}} {{{lastError}}}, each alone inside its own data block ({{{appMap}}} is passed
+│   │                                   empty today — the per-turn block carries the map); names no tool.
+│   │                                   Filled by the playground (`fillWorkspacePrompt` in `agent/workspaceTools.ts`), which
+│   │                                   defangs every block tag and leaves an empty block out
 │   ├── artifact-write.md
 │   ├── auth-spec-inferrer.md        ← D8 inference prompt, v3 hints (few-shot outputs contract-tested; retired by P4)
 │   ├── connection-requirement-inferrer.md  ← Dynamic Auth v2: FULL-requirement inference (few-shot outputs contract-tested)
 │   ├── data-propose-write-scheduled.md  ← the scheduled agent's own data_propose_write: one statement, values written in (D-PR4-16)
 │   ├── fetch-connection.md          ← the scheduled agent's GET-only, host-pinned look-up (ADR-0076 §9, D-PR4-13)
+│   ├── request-app-change.md        ← the hand-over tool on the data, provider and answer lanes (ADR-0082 §7): a change
+│   │                                   request routed away from the builder is handed to it, once per act
 │   └── schema-apply.md
 ├── skills/                          ← skill-builder prompts (workstream B)
 │   ├── skill-creator/               ← VENDORED Anthropic skill-creator — verbatim, commit-pinned,
@@ -134,6 +154,25 @@ tests assert sources contain placeholders rather than literals:
 | `{{maxParseFailures}}` | `LIMITS.MAX_PARSE_FAILURES` |
 | `{{rawExcerptChars}}` | `LIMITS.RAW_EXCERPT_CHARS` |
 | `{{frameType:<key>}}` | a `FRAME_TYPES` literal, e.g. `{{frameType:appMessage}}` |
+
+**Untrusted text rides inside a named block.** A prompt that carries text the host did not
+write — the app's code or map, a tool's output, the user's words — puts each such placeholder
+alone on its own line inside a tag pair (`<app_map>`, `<user_request>`, …) and says, in the
+prompt, that the block is data. Whoever fills it replaces a `<` that would open or close ANY of
+the prompt's blocks, so a value can neither end its block nor forge another.
+
+**A block is a paragraph, and so is its lead-in.** In a prompt the playground fills
+(`fillWorkspacePrompt`: `app-workspace`, `app-workspace-text`, `builder-handoff`, `builder-follow-up`) a data block
+is a paragraph of its own — the tag, the placeholder, the closing tag — and the paragraph
+directly above it says what the block holds. When there is nothing to put in a slot, both are
+left out: an empty slot renders nothing, never a heading over "(none)". So a lead-in carries no
+placeholder and nothing the rest of the prompt needs, and two blocks never share one.
+
+**A `[key] ` paragraph is kept for that key alone.** Where the host must say ONE of several
+things — why a handoff happened — each wording is a paragraph that opens with its key in square
+brackets (`[cut] Why: …`). The filler keeps the paragraph whose key the caller names, without
+the key, and drops the others; a key with no paragraph is an error. The wordings stay here, in
+the store, and the caller passes only the key.
 
 **Runtime placeholders are triple-brace.** `{{{userName}}}`-style placeholders (see
 `templates/user-identity.md`, `ui/build-app-prompt.md`) are IGNORED by the strict renderer

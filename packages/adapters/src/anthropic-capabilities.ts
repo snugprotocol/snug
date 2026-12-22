@@ -7,6 +7,7 @@
 // forced `tool_choice` each 400 on some current model (plan F4), so none of them is ever
 // produced here. Decisions are made per capability SHAPE, never per model id.
 
+import { modelLimits } from './model-limits.js';
 import { isModelId } from './model-id.js';
 
 /** One model from `GET /v1/models`, reduced to what Snug reads. */
@@ -101,7 +102,10 @@ export function parseAnthropicModel(raw: unknown): AnthropicModel | undefined {
  */
 export function anthropicRequestParams(model?: AnthropicModel, effort?: string): AnthropicRequestParams {
   if (model === undefined) return {};
-  const cap = model.maxTokens !== undefined ? { maxTokensCap: model.maxTokens } : {};
+  // The model's output limit has ONE reader, `modelLimits` — the same answer a caller that
+  // budgets a turn gets for this model from this list (TASK-20261221-proven-updates S9).
+  const outputLimit = modelLimits('anthropic', model.id, [model]).outputTokens;
+  const cap = outputLimit !== undefined ? { maxTokensCap: outputLimit } : {};
   if (effort === undefined || !model.levels.includes(effort)) return cap;
   return {
     ...(model.adaptive ? { thinking: { type: 'adaptive' as const } } : {}),

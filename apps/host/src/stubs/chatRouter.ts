@@ -3,8 +3,8 @@
 // classifier prompt, the protocol's intent schema and the lane map. Every kit binding pins the
 // HOST brain (composed `tools: false`) or the DEMO brain, and the REAL `classifierApplies`
 // already skips the classifier under the host brain — so no kit turn is ever routed, and the
-// router's bytes were dead in the page. This stub keeps the names and the two constants
-// (`useBuilderChat.ts` reads them), answers "no classifier" for EVERY brain, and names the fact
+// router's bytes were dead in the page. This stub keeps the names (`useBuilderChat.ts` reads
+// the two functions and the types) and the two constants, answers "no classifier" for EVERY brain, and names the fact
 // if a route is ever asked for. The types mirror the real module's for the stub's own
 // compilation only: the swap is the bundler's, not the compiler's, so tsc still checks the
 // playground's importers against the real module.
@@ -24,12 +24,16 @@ export type ChatRoute =
   | { lane: 'provider'; intent: ChatIntent }
   | { lane: 'schedule'; intent: ChatIntent }
   | { lane: 'answer'; intent: ChatIntent }
-  | { lane: 'clarify'; question: string; intent?: ChatIntent };
+  | { lane: 'clarify'; question: string; intent?: ChatIntent }
+  | { lane: 'unrouted'; cause: UnroutedCause };
 
-/** A route that runs a turn — everything but the router's own `clarify` posture. */
-export type RoutedLane = Exclude<ChatRoute, { lane: 'clarify' }>;
+/** Why a turn went unrouted (TASK-20261221-proven-updates AC9) — mirrored; the kit never routes. */
+export type UnroutedCause = 'provider_error' | 'unparseable' | 'exception';
 
-/** The real router's clarifying reply, kept verbatim. */
+/** A route that runs a lane's turn — everything but the router's own `clarify` and `unrouted` postures. */
+export type RoutedLane = Exclude<ChatRoute, { lane: 'clarify' } | { lane: 'unrouted' }>;
+
+/** The real router's clarifying reply (below the confidence floor), kept verbatim. */
 export const DEFAULT_CLARIFY_QUESTION =
   'I can work with this app’s data (answer questions about it, or add and correct entries) or change the app itself. Which would you like?';
 

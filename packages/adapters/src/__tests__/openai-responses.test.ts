@@ -1084,6 +1084,30 @@ describe('pre-stream HTTP statuses (D3, AC7, AC10)', () => {
     expect(result).toMatchObject({ ok: false, code: 'NETWORK_ERROR', retryable: true });
   });
 
+  it('a fetch that throws text quoting the bearer → NETWORK_ERROR with the bearer redacted (a transport quotes a header value it refuses)', async () => {
+    const { result } = await run(() => {
+      throw new TypeError(`Headers.append: "Bearer ${TOKEN_A}" is an invalid header value.`);
+    });
+    expect(result).toEqual({ ok: false, code: 'NETWORK_ERROR', message: 'Headers.append: "Bearer ***" is an invalid header value.', retryable: true });
+    expect(JSON.stringify(result)).not.toContain('SECRETBEARER');
+  });
+
+  it('a fetch that throws a long text: the bearer is redacted BEFORE the cap, and the message is capped', async () => {
+    const { result } = await run(() => {
+      throw new TypeError(`${'x'.repeat(190)}${TOKEN_A} tail`);
+    });
+    expect(result).toMatchObject({ ok: false, code: 'NETWORK_ERROR', retryable: true });
+    expect(JSON.stringify(result)).not.toContain('SECRETBEARER');
+    expect(result.ok === false && result.message.length).toBeLessThanOrEqual(200);
+  });
+
+  it('a fetch that throws no words → the fixed network sentence', async () => {
+    const { result } = await run(() => {
+      throw { not: 'an error' };
+    });
+    expect(result).toEqual({ ok: false, code: 'NETWORK_ERROR', message: 'network request failed', retryable: true });
+  });
+
   it('an abort via request.signal mid-stream → CANCELLED, not retryable', async () => {
     const controller = new AbortController();
     const { result } = await run(

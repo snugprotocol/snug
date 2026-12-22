@@ -124,8 +124,16 @@ const stubFetch = (respond: (body: Record<string, unknown>) => Response | Promis
   return calls;
 };
 
+/**
+ * The page's bearer for its runner — made up: 32 hex characters, hex as the real one is (the
+ * runner mints 64). It was the single letter `t` until TASK-20261221-proven-updates S20: the
+ * brain adapter now scrubs the bearer it sends out of every failure message (C1; R-129), and a
+ * one-letter bearer struck every `t` from the runner's own sentence that the D4 row reads.
+ */
+const RUNNER_BEARER = '5e1fa9c07b3d48e2a6f09d1c7b43e85a';
+
 const compose = (over: Partial<LocalStatus> = {}, using: LocalClient = client): SnugPlatform =>
-  composeLocalPlatform(using, status(over), undefined, undefined, 't').platform;
+  composeLocalPlatform(using, status(over), undefined, undefined, RUNNER_BEARER).platform;
 
 beforeEach(() => {
   // The composition's default choice store is over `localStorage`, which jsdom keeps for the file.
@@ -978,6 +986,37 @@ describe('D4 — when no brain is ready, the demo brain answers', () => {
       // The page did not out-vote the runner: the pin is still the user's, and what the
       // re-check learns decides the next think.
       expect(seat.state.get().choice).toBe('codex');
+    });
+
+    // TASK-20261221-proven-updates S20 (C1; R-129): the page's bearer for its runner rides the
+    // brain adapter's request, and what answers may repeat it. The adapter's message is what an
+    // app frame and the chat read, so none of the bearer may be in it — whatever the status.
+    it('an answer that repeats the page’s bearer never puts it in the result: a 401 / 403 is the endpoint’s named refusal, any other status is scrubbed', async () => {
+      const held = (result: Think): string[] => {
+        const all = JSON.stringify(result);
+        return Array.from({ length: RUNNER_BEARER.length - 5 }, (_, at) => RUNNER_BEARER.slice(at, at + 6)).filter((fragment) => all.includes(fragment));
+      };
+      const sent: (string | null)[] = [];
+      const answerWith = async (respond: () => Response): Promise<Think> => {
+        vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+          sent.push(new Headers(init?.headers).get('authorization'));
+          return respond();
+        });
+        return adapterOf(compose(READY)).complete(think);
+      };
+      const unauthorized = await answerWith(() => new Response(`{"error":{"message":"unknown bearer ${RUNNER_BEARER}"}}`, { status: 401 }));
+      expect(unauthorized).toMatchObject({ ok: false, code: 'MODEL_ENDPOINT_UNAUTHORIZED' });
+      expect(unauthorized.message).not.toContain('unknown bearer');
+      expect(held(unauthorized)).toEqual([]);
+      const forbidden = await answerWith(() => new Response(`{"error":{"message":"forbidden for ${RUNNER_BEARER.slice(0, 12)}…"}}`, { status: 403 }));
+      expect(forbidden).toMatchObject({ ok: false, code: 'MODEL_ENDPOINT_FORBIDDEN' });
+      expect(held(forbidden)).toEqual([]);
+      const whole = await answerWith(() => refusal(502, `the brain exited; the request carried Bearer ${RUNNER_BEARER}`));
+      expect(whole.message).toBe('HTTP 502: {"error":{"message":"the brain exited; the request carried Bearer ***"}}');
+      const part = await answerWith(() => refusal(502, `the brain exited; the request carried ${RUNNER_BEARER.slice(0, 12)}…`));
+      expect(part.message).toBe('HTTP 502');
+      // Positive control: the bearer DID ride every request.
+      expect(sent).toEqual(Array.from({ length: 4 }, () => `Bearer ${RUNNER_BEARER}`));
     });
 
     it('a network failure on the think asks too — the runner’s shim itself may be what went away', async () => {

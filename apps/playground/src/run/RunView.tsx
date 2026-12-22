@@ -5,7 +5,7 @@
 //
 // This module is the heavy chunk (runner + sql.js driver) — it loads lazily.
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactElement } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 
@@ -31,7 +31,8 @@ import {
   openConnectionWizardForApp,
   openConnectionWizardForNetError,
 } from '../state/connectionWizard.js';
-import { useLibraryRevision } from '../platform/signals.js';
+import { libraryRevisionStore, useLibraryRevision } from '../platform/signals.js';
+import { appVersionRevision, subscribeAppVersionRevisions } from '../state/appVersionChanged.js';
 import { useStore } from '../state/store.js';
 import { getAppMeta, recordAppMeta, useAppMetaMap } from '../state/appMeta.js';
 import { userLibrary } from '../state/library.js';
@@ -97,6 +98,30 @@ type HtmlState = { phase: 'loading' } | { phase: 'ready'; html: string } | { pha
 // must stay: `inspector.inFlight` drives the app-frame "thinking" pulse and
 // `inspector.sawDbOp` records that the app uses its database. Only its rendering was dropped.
 type RailTab = 'chat' | 'inspector' | 'docs' | 'versions';
+
+/**
+ * The frame feed plus the one fact no frame can carry: the app frame that owed the replies is GONE.
+ * A think's `inFlight` only falls on the reply the host posts, and a destroyed host posts nothing
+ * (`packages/runner/src/host.ts` `post()`), so a frame remounted mid-think would leave the count
+ * above zero for the rest of the view's life — the pulse stuck on, and every later "swap when the
+ * app is idle" waiting on a reply nobody will send (TASK-20261221-proven-updates AC6). The count is
+ * the LIVE frame's: it ends with it.
+ */
+type FrameFeedAction = Parameters<typeof inspectorReduce>[1] | 'frame-gone';
+
+function frameFeedReduce(state: InspectorState, action: FrameFeedAction): InspectorState {
+  if (action === 'frame-gone') return state.inFlight === 0 ? state : { ...state, inFlight: 0 };
+  return inspectorReduce(state, action);
+}
+
+/**
+ * Lives exactly as long as the app frame it is rendered beside (same key, same branch), whatever
+ * ends that frame — a swap, a revert, a reload, a provider switch, the html being re-read.
+ */
+function FrameLifetime({ onGone }: { onGone: () => void }): null {
+  useEffect(() => onGone, [onGone]);
+  return null;
+}
 
 /**
  * Tab chrome (AC12): a decorative glyph plus the ORIGINAL label as the accessible
@@ -187,7 +212,8 @@ export default function RunView(): ReactElement {
 
   const [htmlState, setHtmlState] = useState<HtmlState>({ phase: 'loading' });
   const [reveal, dispatchReveal] = useReducer(revealReduce, initialRevealState as RevealState);
-  const [inspector, dispatchFrame] = useReducer(inspectorReduce, initialInspectorState as InspectorState);
+  const [inspector, dispatchFrame] = useReducer(frameFeedReduce, initialInspectorState as InspectorState);
+  const onFrameGone = useCallback((): void => dispatchFrame('frame-gone'), []);
   const [exhausted, setExhausted] = useState(false);
   const [navigatedAway, setNavigatedAway] = useState(false);
   const [frameEpoch, setFrameEpoch] = useState(0);
@@ -219,7 +245,7 @@ export default function RunView(): ReactElement {
   // either/or media block — mobileThinkBreakpoint.test.ts byte-pins both.
   const isMobile = useMediaQuery('(max-width: 1000px)');
   const controlsRef = useRef<RunnerHost | null>(null);
-  /** Bumped when a chat edit or revert lands a new version — reloads html + frame. */
+  /** Bumped when this view brings a new version in (an own edit, a revert, an update taken) — reloads html + frame. */
   const [contentEpoch, setContentEpoch] = useState(0);
   // Threads (AC19/AC20). The MAIN thread is the app's real conversation — usually the
   // builder thread that produced it (`thr-<uuid>` with app_id set), not the synthetic
@@ -281,14 +307,6 @@ export default function RunView(): ReactElement {
       cancelled = true;
     };
   }, [id, chat.busy, threadId]);
-
-  // A chat edit for this app landed a new version → reload the code and remount.
-  useEffect(() => {
-    if (chat.lastArtifact?.artifactId === id && chat.lastArtifact.version !== undefined) {
-      setContentEpoch((epoch) => epoch + 1);
-      setFrameEpoch((epoch) => epoch + 1);
-    }
-  }, [chat.lastArtifact, id]);
 
   // Linked-device history-sync state for the header indicator (ADR-0037 §4).
   const [sidecarSync, setSidecarSync] = useState<SidecarSyncState | undefined>(undefined);
@@ -625,8 +643,14 @@ export default function RunView(): ReactElement {
     };
   }, [id, navigate]);
 
+  /**
+   * The signals as they stood when the mounted html was READ: a version change after this is one
+   * the frame has not seen; one before it is already on screen (see the reconcile below).
+   */
+  const loadedAt = useRef<{ version: number; library: number }>({ version: 0, library: 0 });
   useEffect(() => {
     let cancelled = false;
+    loadedAt.current = { version: appVersionRevision(id)?.revision ?? 0, library: libraryRevisionStore.get() };
     setHtmlState({ phase: 'loading' });
     setReadySeen(false);
     setAnnounceTimedOut(false);
@@ -668,30 +692,46 @@ export default function RunView(): ReactElement {
   }, [id, contentEpoch]);
 
   /**
-   * THE VERSION CAN CHANGE UNDERNEATH THIS VIEW (K6). On the local runner the agent hands a
-   * new version in while the user is inside the app: an unedited copy takes it at once, in
-   * the file — and the frame on screen is still the old html. The host bumps
-   * `libraryRevision`; this re-reads the app's code and, when it is no longer what is
-   * mounted, OFFERS the reload. It never swaps the frame itself: what the user was doing in
-   * the app is theirs until they say so.
+   * THE VERSION CAN CHANGE UNDERNEATH THIS VIEW (K6; TASK-20261221-proven-updates AC6). The frame
+   * follows the FILE, not a thread: an edit written by any thread of this app (a builder thread
+   * still running after the user navigated here — ADR-0062), a hand-in from the agent, an update
+   * taken in the header. Two signals say "re-read the app's code": the version fan-out every writer
+   * calls (`onAppVersionChanged` — a per-app counter with the change's source) and the host's
+   * `libraryRevision` (an agent hand-in). When what the file holds is no longer what is mounted:
    *
-   * Compared against the html this view LOADED, so a version this view brought in itself (a
-   * chat edit, a revert, an update taken from the header — all `contentEpoch`) is never
-   * announced as the agent's: by the time it is mounted it is what the file holds.
+   * - the newest change since the mounted html was read is the user's OWN (a chat edit, from any
+   *   thread): it is what they asked for, so the frame swaps on its own — when the app is idle
+   *   (below), with an "update ready — apply now" strip while it waits;
+   * - otherwise the swap is OFFERED and never taken underneath the user (ADR-0045): what they were
+   *   doing in the app is theirs until they say so. Only the host's library signal offers it — a
+   *   non-own version changed without one (a starter or agent update taken in this view's header)
+   *   is this view's own act, about to be brought in by its `onUpdated`, and is never announced as
+   *   someone else's.
+   *
+   * Compared against the html this view LOADED, so a version this view brought in itself (all
+   * `contentEpoch`) is never announced: by the time it is mounted it is what the file holds.
    */
   const libraryRevision = useLibraryRevision();
+  const versionChange = useSyncExternalStore(subscribeAppVersionRevisions, () => appVersionRevision(id), () => appVersionRevision(id));
   const mountedHtml = htmlState.phase === 'ready' ? htmlState.html : undefined;
   const [agentUpdated, setAgentUpdated] = useState(false);
+  const [ownUpdateReady, setOwnUpdateReady] = useState(false);
   useEffect(() => {
     if (isUnownedId(id) || mountedHtml === undefined) {
       setAgentUpdated(false);
+      setOwnUpdateReady(false);
       return;
     }
     let cancelled = false;
     userLibrary()
       .getHtml(id)
       .then((html) => {
-        if (!cancelled) setAgentUpdated(html !== undefined && html !== mountedHtml);
+        if (cancelled) return;
+        const changed = html !== undefined && html !== mountedHtml;
+        const since = loadedAt.current;
+        const ownSinceLoad = versionChange !== undefined && versionChange.revision > since.version && versionChange.source === 'own';
+        setOwnUpdateReady(changed && ownSinceLoad);
+        setAgentUpdated(changed && !ownSinceLoad && libraryRevision !== since.library);
       })
       .catch(() => {
         /* a read that fails offers nothing; the next bump reads again */
@@ -699,21 +739,70 @@ export default function RunView(): ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [id, libraryRevision, mountedHtml]);
-  /**
-   * The reload the user asked for lands when the app is IDLE: a frame remounted while a
-   * think is in flight drops the reply it was promised (the host's `post()` to a destroyed
-   * frame goes nowhere), and a chat turn still editing this app is about to write a version
-   * of its own. So the click ARMS it and this takes it the moment nothing is in flight.
-   */
+  }, [id, libraryRevision, versionChange, mountedHtml]);
+  /** The user clicked the offered reload; it is taken when the app is idle (below). */
   const [reloadArmed, setReloadArmed] = useState(false);
-  const idle = inspector.inFlight === 0 && !chat.busy;
-  useEffect(() => {
-    if (!reloadArmed || !idle) return;
+  /**
+   * Take what the file holds now: re-read the code and remount the frame on it — ONCE. The html on
+   * screen is dropped in the same batch as the epochs, so the new key never mounts the old code
+   * first (a second boot of the version being replaced). And whatever reload was armed is this
+   * one: the frame is about to show what the file holds, so there is nothing left to reload for.
+   */
+  const reloadFromFile = useCallback((): void => {
     setReloadArmed(false);
+    setHtmlState({ phase: 'loading' });
     setContentEpoch((epoch) => epoch + 1);
     setFrameEpoch((epoch) => epoch + 1);
-  }, [reloadArmed, idle]);
+  }, []);
+  /**
+   * THE FILE CAN GAIN THE APP while this view says "not found": a first build written under an id
+   * that had no row (a stale link, or an app deleted elsewhere whose rail chat is still usable),
+   * or a hand-in that installs it. Nothing is on screen to protect, so this is never an offer —
+   * the same signals re-read the file, and what it now holds is mounted. A first build's install
+   * rings the version fan-out too (`agent/artifactSink.ts`); the rail chat's turn settling is kept
+   * as one more moment to re-read: the file is still what is followed, never the turn's reply.
+   */
+  const appMissing = htmlState.phase === 'missing' && !isUnownedId(id);
+  useEffect(() => {
+    if (!appMissing) return;
+    let cancelled = false;
+    userLibrary()
+      .getHtml(id)
+      .then((html) => {
+        if (!cancelled && html !== undefined) reloadFromFile();
+      })
+      .catch(() => {
+        /* still not there; the next signal reads again */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, appMissing, libraryRevision, versionChange, chat.busy, reloadFromFile]);
+  /**
+   * The user's own change swaps the moment no THINK is in flight: a frame remounted mid-think
+   * drops the reply it was promised (the host's `post()` to a destroyed frame goes nowhere). A chat
+   * turn still running is no reason to wait — that turn is what wrote the version.
+   */
+  const appIdle = inspector.inFlight === 0;
+  useEffect(() => {
+    if (!ownUpdateReady || !appIdle) return;
+    setOwnUpdateReady(false);
+    reloadFromFile();
+  }, [ownUpdateReady, appIdle, reloadFromFile]);
+  const applyOwnUpdateNow = useCallback((): void => {
+    setOwnUpdateReady(false);
+    reloadFromFile();
+  }, [reloadFromFile]);
+  /**
+   * The OFFERED reload lands when the app is IDLE: no think in flight (as above), and no chat turn
+   * still editing this app — it is about to write a version of its own. So the click ARMS it and
+   * this takes it the moment nothing is in flight. (An own swap that lands first spends it.)
+   */
+  const idle = appIdle && !chat.busy;
+  useEffect(() => {
+    if (!reloadArmed || !idle) return;
+    reloadFromFile();
+  }, [reloadArmed, idle, reloadFromFile]);
 
   // Capability reveal has a floor: host-ready seen but no announce after the grace
   // period → show the library name in plain style instead of shimmering forever.
@@ -870,10 +959,7 @@ export default function RunView(): ReactElement {
         <VersionsPanel
           appId={id}
           refreshToken={contentEpoch}
-          onReverted={() => {
-            setContentEpoch((epoch) => epoch + 1);
-            setFrameEpoch((epoch) => epoch + 1);
-          }}
+          onReverted={reloadFromFile}
         />
       ) : (
         <>
@@ -938,6 +1024,8 @@ export default function RunView(): ReactElement {
             onSelectCardOption={chat.selectCardOption}
             onResolveSchedule={chat.resolveSchedule}
             onResolveAccess={chat.resolveAccess}
+            onRetryUpdate={chat.retryUpdate}
+            onContinueUpdate={chat.continueUpdate}
             onApproveAccessWrite={chat.approveAccessWrite}
             onDeclineAccessWrite={chat.declineAccessWrite}
           />
@@ -1330,6 +1418,21 @@ export default function RunView(): ReactElement {
             </div>
           </div>
         ) : null}
+        {ownUpdateReady && !appIdle ? (
+          // AC6: the user's own change is saved and waits only for the app's think to land. The
+          // same strip family and place as the offer above; "apply now" takes it at once.
+          <div className="connection-note is-strip" role="status" data-testid="own-update-ready">
+            <div className="connection-note-lead">
+              <p className="connection-note-title">update ready</p>
+              <p className="connection-note-body">your change is saved. it goes live when the app finishes thinking — or apply it now.</p>
+            </div>
+            <div className="connection-note-actions">
+              <Button variant="primary" data-testid="own-update-apply" onClick={applyOwnUpdateNow}>
+                apply now
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {/* TASK-20261009 P3: "<app> suggests: …" — the same strip family, ranked after the update note; never a modal. */}
         {!isUnownedId(id) && allows('schedule') ? <SuggestionStrip appId={id} /> : null}
         {/* TASK-20261010-cross-app-access AC18: "<app> wants to read another app's data" — the same strip family; never a modal. */}
@@ -1351,32 +1454,38 @@ export default function RunView(): ReactElement {
               <EmptyState glyph="◌" {...missingAppCopy(htmlState.reason)} action={<Link to="/" className="btn">back to your apps</Link>} />
             </div>
           ) : (
-            <SnugAppFrame
+            // Keyed as ONE unit: the lifetime marker ends exactly when this frame does, and tells
+            // the feed its in-flight thinks went with it (see `frameFeedReduce`).
+            <Fragment
               // provider is part of the identity: a BYOK provider switch must remount
               // the frame so the mount-captured transport can't go stale (Gate-5).
               key={`${id}:${mode}:${provider}:${frameEpoch}:${aiArmed ? 'ai' : 'preview'}`}
-              html={htmlState.html}
-              transport={frameRuntime.transport}
-              budgetKey={`app:${id}`}
-              {...(streaming !== undefined ? { streaming } : {})}
-              {...frameRuntime.frameProps}
-              openUrl={openUrlHandler}
-              theme={theme}
-              title={meta?.displayName ?? 'Snug app'}
-              controlsRef={controlsRef}
-              onAnnounce={onAnnounce}
-              // The live frame's app-events reach two readers: the registry (TASK-20261009 A3 —
-              // a scheduled run delivered to THIS open app reads its `schedule-result` there,
-              // keyed by the host-assigned id and stamped with THIS frame generation, ADR-0077 §6)
-              // and the suggestion consumer (P3).
-              onAppEvent={(event, data) => {
-                publishAppEvent(id, event, data, frameEpoch);
-                onAppEvent(event, data);
-              }}
-              onFrame={onFrame}
-              onBudgetExhausted={() => setExhausted(true)}
-              onNavigatedAway={() => setNavigatedAway(true)}
-            />
+            >
+              <FrameLifetime onGone={onFrameGone} />
+              <SnugAppFrame
+                html={htmlState.html}
+                transport={frameRuntime.transport}
+                budgetKey={`app:${id}`}
+                {...(streaming !== undefined ? { streaming } : {})}
+                {...frameRuntime.frameProps}
+                openUrl={openUrlHandler}
+                theme={theme}
+                title={meta?.displayName ?? 'Snug app'}
+                controlsRef={controlsRef}
+                onAnnounce={onAnnounce}
+                // The live frame's app-events reach two readers: the registry (TASK-20261009 A3 —
+                // a scheduled run delivered to THIS open app reads its `schedule-result` there,
+                // keyed by the host-assigned id and stamped with THIS frame generation, ADR-0077 §6)
+                // and the suggestion consumer (P3).
+                onAppEvent={(event, data) => {
+                  publishAppEvent(id, event, data, frameEpoch);
+                  onAppEvent(event, data);
+                }}
+                onFrame={onFrame}
+                onBudgetExhausted={() => setExhausted(true)}
+                onNavigatedAway={() => setNavigatedAway(true)}
+              />
+            </Fragment>
           )}
           {exhausted && !navigatedAway ? (
             <div className="run-overlay">
@@ -1484,6 +1593,10 @@ interface RailChatProps {
   onResolveSchedule?: ResolveScheduleCard;
   /** The brain's ask card's resolve path (TASK-20261010-host-broker PR-2) — threaded through to `ChatLog`. */
   onResolveAccess?: ResolveAccessCard;
+  /** The not-changed notice's retry (TASK-20261221-proven-updates AC5) — the hook's `retryUpdate`. */
+  onRetryUpdate?: (messageId: number) => void;
+  /** The stopped-early notice's continue (TASK-20261221-proven-updates AC22) — the hook's `continueUpdate`. */
+  onContinueUpdate?: (messageId: number) => void;
   /** The chat's cross-app card's acts (TASK-20261010-host-broker PR-5, D-PR5-14) — threaded through to `ChatLog`. */
   onApproveAccessWrite?: ChatLogProps['onApproveAccessWrite'];
   onDeclineAccessWrite?: ChatLogProps['onDeclineAccessWrite'];
@@ -1512,6 +1625,8 @@ export function RailChat({
   onSelectCardOption,
   onResolveSchedule,
   onResolveAccess,
+  onRetryUpdate,
+  onContinueUpdate,
   onApproveAccessWrite,
   onDeclineAccessWrite,
 }: RailChatProps): ReactElement {
@@ -1566,6 +1681,8 @@ export function RailChat({
           {...(onSelectCardOption !== undefined ? { onSelectCardOption } : {})}
           {...(onResolveSchedule !== undefined ? { onResolveSchedule } : {})}
           {...(onResolveAccess !== undefined ? { onResolveAccess } : {})}
+          {...(onRetryUpdate !== undefined ? { onRetryUpdate } : {})}
+          {...(onContinueUpdate !== undefined ? { onContinueUpdate } : {})}
           {...(onApproveAccessWrite !== undefined ? { onApproveAccessWrite } : {})}
           {...(onDeclineAccessWrite !== undefined ? { onDeclineAccessWrite } : {})}
           phase="edit"

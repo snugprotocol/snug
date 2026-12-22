@@ -498,7 +498,9 @@ describe('PR-4 Gate-5 A2 — every version save reaches the fan-out (a source sc
 
   it('the source each one names: the builder and the versions panel are the user’s own edit; a starter update is the starter’s', () => {
     const sourceOf = (rel: string): string[] => [...strip(readFileSync(path.join(APPS, rel), 'utf8')).matchAll(/onAppVersionChanged\s*\([^)]*?'(own|starter|shared|agent)'/g)].map((match) => match[1]!);
-    expect(sourceOf('playground/src/agent/artifactSink.ts')).toEqual(['own']);
+    // The sink saves in three places since the turn draft (TASK-20261221-proven-updates AC4): a
+    // direct write that versions, a first write that installs, and the draft's one commit.
+    expect(sourceOf('playground/src/agent/artifactSink.ts')).toEqual(['own', 'own', 'own']);
     expect(new Set(sourceOf('playground/src/run/VersionsPanel.tsx'))).toEqual(new Set(['own']));
     expect(sourceOf('playground/src/starter/starterUpdate.ts')).toEqual(['starter']);
   });

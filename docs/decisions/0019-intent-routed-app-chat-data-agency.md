@@ -1,6 +1,6 @@
 # 0019 — App chat is intent-routed; data agency is scratch-isolated reads + human-approved writes
 
-- **Status:** accepted (owner approved the plan 2026-08-11; implemented across P0–P4)
+- **Status:** accepted (owner approved the plan 2026-08-11; implemented across P0–P4) — amended by [0082](0082-proven-updates.md), 2026-12-22: §1's "unparseable … fails closed to a clarifying reply" now holds for genuine low confidence only; a classifier ERROR (provider error, unparseable reply, exception) runs the turn unrouted with the full builder set, and the data, provider and answer lanes may hand a change request to the builder once per act (`request_app_change`)
 - **Date:** 2026-08-11
 - **Task:** TASK-20260811-lean-runtime-data-chat
 

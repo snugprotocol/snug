@@ -27,7 +27,9 @@ export interface LocalAdapterOptions {
  * which is right for current hosted models but far above what a local 7B-class model can
  * emit — and some OpenAI-compatible servers reject a cap larger than the model's context
  * with a 400, which would fail every local turn. A modest default keeps local mode working;
- * override per call when the local model genuinely supports more.
+ * override per call when the local model genuinely supports more — `maxTokens` is the only
+ * way to raise it, and the value to pass is one the user DECLARED for their model
+ * (`modelLimits('local', model, declared).outputTokens`), never a guess or a probe.
  */
 export const LOCAL_DEFAULT_MAX_TOKENS = 8192;
 
@@ -39,6 +41,9 @@ const SETUP_HINT =
 export function localAdapter(options: LocalAdapterOptions = {}): AgentAdapter {
   const inner = openaiAdapter({
     apiKey: options.apiKey ?? 'local',
+    // The word above is this adapter's own, not a credential; a key the caller GAVE (the kit
+    // hands over its runner's token) is one, and is scrubbed from every failure as any bearer.
+    ...(options.apiKey === undefined ? { placeholderKey: true } : {}),
     baseUrl: options.baseUrl ?? LOCAL_DEFAULT_BASE_URL,
     ...(options.model !== undefined ? { model: options.model } : {}),
     maxTokens: options.maxTokens ?? LOCAL_DEFAULT_MAX_TOKENS,

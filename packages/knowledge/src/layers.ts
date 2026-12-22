@@ -248,7 +248,19 @@ export type ToolPromptName =
   /** TASK-20261010-host-broker PR-4 (ADR-0076 §9): the scheduled agent's GET-only, host-pinned look-up through an approved connection. */
   | 'fetch-connection'
   /** TASK-20261010-host-broker PR-4 Gate 5 (D-PR4-16, JOBS-F2): the scheduled agent's own `data_propose_write` — one statement, values written in; the chat keeps `data-propose-write`. */
-  | 'data-propose-write-scheduled';
+  | 'data-propose-write-scheduled'
+  /** TASK-20261221-proven-updates (AC9): a non-feature chat lane's hand-over of a change request to the app builder. */
+  | 'request-app-change'
+  /** TASK-20261221-proven-updates (AC14, AC15): the workspace's bounded read and literal search of the app's own file. */
+  | 'app-read'
+  | 'app-search'
+  /** TASK-20261221-proven-updates (AC14, AC20): the per-turn workspace instruction — for a tooled brain, and its text sibling for a tool-free one. Each carries the app map in a data block. */
+  | 'app-workspace'
+  | 'app-workspace-text'
+  /** TASK-20261221-proven-updates (AC17): the host-written note a fresh context is seeded with when a change continues past a handoff. */
+  | 'builder-handoff'
+  /** TASK-20261221-proven-updates (AC5): the ONE extra message a turn is sent when it ended without changing the app although a change was asked for. */
+  | 'builder-follow-up';
 
 export function getToolPrompt(name: ToolPromptName): string {
   return renderedFile(`tools/${name}.md`);

@@ -18,14 +18,20 @@ import {
   isAbortError,
   networkErrorResult,
   redactThenCap,
+  responsesLimit,
   streamDroppedResult,
+  thrownMessage,
+  withLimit,
 } from './errors.js';
+import { outputCeiling } from './model-limits.js';
 import {
   applyResponsesEvent,
   buildResponsesBody,
   emptyStreamState,
+  errorCodeOf,
   errorDetailOf,
   toolCallsOf,
+  truncationOf,
   usageOf,
   wireModelOf,
   type ResponsesStreamState,
@@ -65,8 +71,9 @@ export function openaiResponsesAdapter(options: OpenAiResponsesAdapterOptions): 
   return {
     async complete(request: AdapterRequest): Promise<AdapterResult> {
       const { system, messages, tools, signal, onDelta, maxOutputTokens } = request;
+      const reportTotal = request.reportUsage === true;
       // The per-turn cap NARROWS the construction ceiling and can never widen it (ADR-0018 D4).
-      const turnMaxTokens = maxOutputTokens === undefined ? maxTokens : Math.min(maxOutputTokens, maxTokens);
+      const turnMaxTokens = outputCeiling(maxTokens, undefined, maxOutputTokens);
       const ceilingChars = turnMaxTokens * CHARS_PER_TOKEN;
       const body = JSON.stringify(buildResponsesBody({ model, system, messages, tools, effort }));
 
@@ -90,8 +97,13 @@ export function openaiResponsesAdapter(options: OpenAiResponsesAdapterOptions): 
             signal: controller.signal,
           });
         } catch (err) {
-          const result = isAbortError(err) || controller.signal.aborted ? cancelledResult() : networkErrorResult(err);
-          return { kind: 'settled', result };
+          if (isAbortError(err) || controller.signal.aborted) return { kind: 'settled', result: cancelledResult() };
+          // A transport's own text can carry the bearer (an invalid-header error quotes the value):
+          // redacted then capped like every other detail on this route, as its two sibling routes
+          // do — and a thrown value with no words reads as any other network failure.
+          const failure = networkErrorResult(undefined);
+          const message = redactThenCap(thrownMessage(err) ?? '', bearer.redact) || failure.message;
+          return { kind: 'settled', result: { ...failure, message } };
         }
         if (response.status === 401) return { kind: 'unauthorized' };
         if (!response.ok) return { kind: 'settled', result: await preStreamError(response, bearer) };
@@ -123,7 +135,7 @@ export function openaiResponsesAdapter(options: OpenAiResponsesAdapterOptions): 
           if (isAbortError(err) || controller.signal.aborted) return cancelledResult();
           return withPartial(streamDroppedResult(), state.text);
         }
-        return ceilingHit ? ceilingResult(state) : settle(state, bearer);
+        return ceilingHit ? ceilingResult(state) : settle(state, bearer, reportTotal);
       };
 
       try {
@@ -149,21 +161,26 @@ export function openaiResponsesAdapter(options: OpenAiResponsesAdapterOptions): 
   };
 }
 
-/** The ceiling cut the reply: the same `max_tokens` contract a provider cap gives the bridge, with the partial text. */
+/**
+ * The ceiling cut the reply: the same `max_tokens` contract a provider cap gives the bridge, with
+ * the partial text. It IS this route's output limit, so a call it cut is flagged as one
+ * (`truncated`, kind `output`) and never runs.
+ */
 function ceilingResult(state: ResponsesStreamState): AdapterResult {
-  return { ok: true, text: state.text, toolCalls: toolCallsOf(state), stopReason: 'max_tokens' };
+  const truncated = truncationOf(state);
+  return { ok: true, text: state.text, toolCalls: toolCallsOf(state), stopReason: 'max_tokens', ...(truncated !== undefined ? { truncated } : {}) };
 }
 
 /** The terminal event decides the result; only `response.completed` is plain success. */
-function settle(state: ResponsesStreamState, bearer: BearerSource): AdapterResult {
+function settle(state: ResponsesStreamState, bearer: BearerSource, reportTotal: boolean): AdapterResult {
   const { terminal } = state;
   if (terminal === undefined) return withPartial(streamDroppedResult(), state.text);
   switch (terminal.kind) {
     case 'completed':
-      return okResult(state, terminal.response, toolCallsOf(state).length > 0 ? 'tool_use' : 'end');
+      return okResult(state, terminal.response, toolCallsOf(state).length > 0 ? 'tool_use' : 'end', reportTotal);
     case 'incomplete':
       return terminal.reason === 'max_output_tokens'
-        ? okResult(state, terminal.response, 'max_tokens')
+        ? okResult(state, terminal.response, 'max_tokens', reportTotal)
         : withPartial(hostError(`response incomplete: ${redactThenCap(terminal.reason, bearer.redact)}`), state.text);
     case 'failed': {
       if (terminal.code === USAGE_LIMIT_CODE) return chatgptErrorResult(CHATGPT_ERROR_CODES.USAGE_LIMIT, false, state.text);
@@ -171,7 +188,9 @@ function settle(state: ResponsesStreamState, bearer: BearerSource): AdapterResul
         return chatgptErrorResult(CHATGPT_ERROR_CODES.USAGE_UNAVAILABLE, true, state.text);
       }
       const detail = [terminal.code, terminal.message].filter((part) => part !== '').join(': ');
-      return withPartial(hostError(redactThenCap(detail === '' ? 'response failed' : detail, bearer.redact)), state.text);
+      // Classified by the structured `code` alone; the message is the redacted, capped one as before.
+      const error = hostError(redactThenCap(detail === '' ? 'response failed' : detail, bearer.redact));
+      return withLimit(withPartial(error, state.text), responsesLimit(terminal.code));
     }
   }
 }
@@ -180,9 +199,11 @@ function okResult(
   state: ResponsesStreamState,
   response: Record<string, unknown>,
   stopReason: 'end' | 'tool_use' | 'max_tokens',
+  reportTotal: boolean,
 ): AdapterResult {
-  const usage = usageOf(response);
+  const usage = usageOf(response, reportTotal);
   const wireModel = wireModelOf(response);
+  const truncated = stopReason === 'max_tokens' ? truncationOf(state) : undefined;
   return {
     ok: true,
     text: state.text,
@@ -190,6 +211,7 @@ function okResult(
     stopReason,
     ...(usage !== undefined ? { usage } : {}),
     ...(wireModel !== undefined ? { model: wireModel } : {}),
+    ...(truncated !== undefined ? { truncated } : {}),
   };
 }
 
@@ -206,8 +228,12 @@ async function preStreamError(response: Response, bearer: BearerSource): Promise
       return chatgptErrorResult(CHATGPT_ERROR_CODES.USAGE_LIMIT, false);
     case 503:
       return chatgptErrorResult(CHATGPT_ERROR_CODES.USAGE_UNAVAILABLE, true);
-    default:
-      return httpErrorResult(response.status, redactThenCap(errorDetailOf(await safeText(response)), bearer.redact));
+    default: {
+      const body = await safeText(response);
+      const error = httpErrorResult(response.status, redactThenCap(errorDetailOf(body), bearer.redact));
+      // A 400 whose structured `error.code` names the context window; nothing else is classified.
+      return response.status === 400 ? withLimit(error, responsesLimit(errorCodeOf(body))) : error;
+    }
   }
 }
 

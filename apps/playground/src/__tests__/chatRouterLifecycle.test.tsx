@@ -10,8 +10,9 @@
  *  (b) SETTLEMENT + PERSISTENCE — the clarify path settles the already-rendered streaming
  *      placeholder AND persists the exchange. A stage that returns early without doing
  *      both leaves a forever-spinner that also vanishes on reload.
- *  (c) ERROR LANE — a thrown classifier error routes to clarify, never to the outer
- *      TURN_FAILED catch, so a routing bug never masquerades as a model failure.
+ *  (c) ERROR LANE — a classifier error (thrown, failed, unparseable) runs the turn UNROUTED —
+ *      the builder path every classifier-less brain takes (TASK-20261221-proven-updates AC9) —
+ *      never the outer TURN_FAILED catch and never a canned question.
  *
  * These are asserted at the HOOK because that is where the obligations live.
  */
@@ -21,8 +22,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_CLARIFY_QUESTION } from '../agent/chatRouter.js';
 import { stopThread } from '../agent/threadSessions.js';
-import { useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
+import { DEMO_OVERWRITE_REFUSAL, useBuilderChat, type BuilderChat } from '../agent/useBuilderChat.js';
 import { modeStore } from '../state/mode.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
@@ -41,7 +43,7 @@ let db: Awaited<ReturnType<typeof installTestUserDb>>;
 let appId: string;
 
 /** What the stubbed classifier adapter should do on its next call. */
-let classifierBehavior: 'clarify' | 'throw' | 'hang' | 'provider_read' | 'provider_write' = 'clarify';
+let classifierBehavior: 'clarify' | 'throw' | 'garbage' | 'hang' | 'provider_read' | 'provider_write' = 'clarify';
 let sawSignal: AbortSignal | undefined;
 
 /**
@@ -70,6 +72,7 @@ vi.mock('../agent/inferrerAdapter.js', () => {
         complete: async (request: { signal?: AbortSignal }) => {
           sawSignal = request.signal;
           if (classifierBehavior === 'throw') throw new Error('classifier exploded');
+          if (classifierBehavior === 'garbage') return { ok: true as const, text: 'not json at all', toolCalls: [], stopReason: 'end' as const };
           if (classifierBehavior === 'hang') {
             return await new Promise((_resolve, reject) => {
               request.signal?.addEventListener('abort', () => reject(new Error('aborted')));
@@ -300,18 +303,80 @@ describe('TASK-20260815 — a provider route WIRES the provider tools with the r
   });
 });
 
-describe('F-M4c — a thrown classifier error routes to clarify, not to TURN_FAILED', () => {
-  it('shows a clarifying reply rather than a turn-failure error', async () => {
-    classifierBehavior = 'throw';
+/**
+ * DELIBERATE CHANGE (TASK-20261221-proven-updates AC9): this block pinned "a thrown classifier
+ * error shows a CLARIFYING reply". ADR-0019's fail-closed rule is amended — an error is not
+ * ambiguity — so the turn now runs unrouted: the builder turn every classifier-less brain runs.
+ * Here that builder runs on the demo brain (byok, no key), beside an app that exists, so its
+ * write is refused by AC10 and the reply says so: proof the builder turn ran, not a question.
+ */
+describe('F-M4c / AC9 — a classifier error runs the turn unrouted, not TURN_FAILED and not a canned question', () => {
+  async function settleUntil(condition: () => boolean, label: string): Promise<void> {
+    for (let i = 0; i < 400 && !condition(); i += 1) await settle();
+    if (!condition()) throw new Error(`did not settle: ${label}`);
+  }
+
+  for (const behavior of ['throw', 'garbage'] as const) {
+    it(`a ${behavior === 'throw' ? 'thrown' : 'unparseable'} classification runs the builder turn`, async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      classifierBehavior = behavior;
+      const { chat } = renderChat();
+
+      act(() => chat().send('how much did I spend?'));
+      await settleUntil(() => !chat().busy && db.listChatMessages(THREAD).some((m) => m.role === 'assistant'), 'turn settled');
+
+      const agentMessage = chat().messages.find((message) => message.role === 'agent');
+      expect(agentMessage?.error, 'a routing failure must not render as a model failure').toBeUndefined();
+      expect(agentMessage?.displayText, 'never the canned question').not.toBe(DEFAULT_CLARIFY_QUESTION);
+      // The builder ran — its own per-send stamp is on the message — and, on the demo brain beside an existing app, refused by name.
+      expect(agentMessage?.brainKind).toBe('demo');
+      expect(agentMessage?.displayText).toBe(DEMO_OVERWRITE_REFUSAL);
+      expect(agentMessage?.streaming).toBeFalsy();
+      expect(chat().busy).toBe(false);
+      const persisted = db.listChatMessages(THREAD);
+      expect(persisted.map((message) => message.role)).toEqual(['user', 'assistant']);
+      expect(persisted[1]?.content).not.toBe(DEFAULT_CLARIFY_QUESTION);
+    });
+
+    /**
+     * Verify finding (slice 3): the router names WHY a turn went unrouted, and the hook dropped
+     * the name. The failed classifier call is already the LLM inspector's first round trip (its
+     * events ride `onLlmEvent`), with the builder's after it; the cause itself is said once, on
+     * the console line the hook writes — the place `exception`, which has no round trip, shows.
+     */
+    it(`a ${behavior === 'throw' ? 'thrown' : 'unparseable'} classification is not quiet: the cause is named, and the failed call stays in the inspector`, async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      classifierBehavior = behavior;
+      const { chat } = renderChat();
+
+      act(() => chat().send('how much did I spend?'));
+      await settleUntil(() => !chat().busy && db.listChatMessages(THREAD).some((m) => m.role === 'assistant'), 'turn settled');
+
+      const cause = behavior === 'throw' ? 'provider_error' : 'unparseable';
+      const named = warn.mock.calls.filter((call) => typeof call[0] === 'string' && /could not be routed/.test(call[0]));
+      expect(named, 'one line per unrouted turn').toHaveLength(1);
+      expect(named[0]?.[0]).toContain(`(${cause})`);
+
+      const [classifierTrip, ...builderTrips] = chat().llmInspector.entries;
+      expect(classifierTrip?.system).toMatch(/Classify the user's message/);
+      if (behavior === 'throw') {
+        expect(classifierTrip?.isError).toBe(true);
+        expect(classifierTrip?.message).toMatch(/classifier exploded/);
+      } else {
+        expect(classifierTrip?.text).toBe('not json at all');
+      }
+      expect(builderTrips.length, 'the builder turn’s round trips follow it').toBeGreaterThan(0);
+    });
+  }
+
+  it('a ROUTED turn and a clarification write no such line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    classifierBehavior = 'clarify';
     const { chat } = renderChat();
 
-    act(() => chat().send('how much did I spend?'));
-    await settle();
+    act(() => chat().send('drop the gym habit'));
+    await settleUntil(() => !chat().busy && db.listChatMessages(THREAD).some((m) => m.role === 'assistant'), 'turn settled');
 
-    const agentMessage = chat().messages.find((message) => message.role === 'agent');
-    expect(agentMessage?.error, 'a routing failure must not render as a model failure').toBeUndefined();
-    expect(agentMessage?.displayText).toMatch(/data|app/i);
-    expect(agentMessage?.streaming).toBeFalsy();
-    expect(chat().busy).toBe(false);
+    expect(warn.mock.calls.filter((call) => typeof call[0] === 'string' && /could not be routed/.test(call[0]))).toEqual([]);
   });
 });

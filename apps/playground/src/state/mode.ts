@@ -19,6 +19,7 @@
 import { LOCAL_DEFAULT_BASE_URL, isModelId } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 
+import { BUDGET_TABLE } from '../agent/contextBudget.js';
 import { allows, getPlatform } from '../platform/platform.js';
 // NOTE: a cycle like `appModel.ts`'s below (anthropicModels.ts reads this module's stores), safe for
 // the same reason — `anthropicKeyChanged` is a hoisted function declaration, called only from inside
@@ -44,6 +45,9 @@ const SETTING_PROVIDER = 'provider';
 const SETTING_MODEL = 'model';
 const SETTING_LOCAL_URL = 'localUrl';
 const SETTING_NEEDS_CONFIRM = 'needsEndpointConfirm';
+/** TASK-20261221-proven-updates S13: what a person DECLARED about their local model — two rows, both or neither. */
+const SETTING_LOCAL_CONTEXT_TOKENS = 'localContextTokens';
+const SETTING_LOCAL_MAX_OUTPUT_TOKENS = 'localMaxOutputTokens';
 /**
  * TASK-20260821 (AC9): the user's EXPLICIT default-provider pick. Absence means the
  * default DERIVES from key presence (anthropic > openai > demo brain). The legacy
@@ -115,6 +119,106 @@ export const providerModelsStore = createStore<Partial<Record<KeyedProvider, str
 export const modelStore = createStore<string | undefined>(undefined);
 export const localUrlStore = createStore<string>(LOCAL_DEFAULT_BASE_URL);
 export const endpointsNeedConfirmStore = createStore<boolean>(false);
+
+/**
+ * The limits a person DECLARED for their local model, in tokens (TASK-20261221-proven-updates S13,
+ * AC12): its context window and its maximum output. Absent = Snug's cautious defaults, exactly.
+ * Always a VALID pair (`validateLocalLimitsInput`'s rule) — the setter and the hydrate both hold it.
+ * Read by the budget only through `declaredLocalLimits()` → `knownLimitsFor`.
+ */
+export interface LocalLimits {
+  contextTokens: number;
+  maxOutputTokens: number;
+}
+export const localLimitsStore = createStore<LocalLimits | undefined>(undefined);
+
+/** The result of checking what was typed in the two limit fields (C5: the boundary where it is typed). */
+export interface LocalLimitsInput {
+  /** The valid pair, or undefined when nothing is declared or anything is wrong. */
+  declared: LocalLimits | undefined;
+  windowError?: string;
+  outputError?: string;
+}
+
+/** Digits only (so no sign, fraction, exponent, separator or hex), a safe integer, above zero. */
+function parseTokenCount(text: string): number | undefined {
+  if (!/^\d{1,16}$/.test(text)) return undefined;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Validate the two typed fields. Both empty = nothing declared (no error). One filled and the other
+ * empty is refused on the empty one — a declaration is a pair. The output limit cannot exceed the
+ * window. Plain sentences, each naming its field; nothing is declared while anything is wrong.
+ */
+export function validateLocalLimitsInput(windowText: string, outputText: string): LocalLimitsInput {
+  const w = windowText.trim();
+  const o = outputText.trim();
+  if (w === '' && o === '') return { declared: undefined };
+  const result: { windowError?: string; outputError?: string } = {};
+  const contextTokens = w === '' ? undefined : parseTokenCount(w);
+  const maxOutputTokens = o === '' ? undefined : parseTokenCount(o);
+  if (w === '') result.windowError = 'enter the context window too, or clear both fields.';
+  else if (contextTokens === undefined) result.windowError = 'the context window must be a whole number of tokens above zero, digits only (for example 32768).';
+  if (o === '') result.outputError = 'enter the max output too, or clear both fields.';
+  else if (maxOutputTokens === undefined) result.outputError = 'the max output must be a whole number of tokens above zero, digits only (for example 4096).';
+  if (contextTokens !== undefined && maxOutputTokens !== undefined) {
+    if (maxOutputTokens > contextTokens) {
+      result.outputError = 'the max output cannot be more than the context window.';
+    } else {
+      return { declared: { contextTokens, maxOutputTokens } };
+    }
+  }
+  return { declared: undefined, ...result };
+}
+
+/** One stored row, parsed: a safe integer above zero, or nothing (C5 — parse, never cast). */
+function storedTokenCount(row: unknown): number | undefined {
+  return typeof row === 'number' && Number.isSafeInteger(row) && row > 0 ? row : undefined;
+}
+
+/** Two values — two rows, or a setter's two fields — made a pair only when each is a token count and the output fits the window. */
+function pairOf(contextTokens: unknown, maxOutputTokens: unknown): LocalLimits | undefined {
+  const c = storedTokenCount(contextTokens);
+  const m = storedTokenCount(maxOutputTokens);
+  return c !== undefined && m !== undefined && m <= c ? { contextTokens: c, maxOutputTokens: m } : undefined;
+}
+
+/**
+ * What must be left of the window, once the reply's room is set aside, for the builder to change an
+ * existing app — the budget table's own row (`workingRoomTokens`), MEASURED in slice 19 on the
+ * browser proof's two apps: with this much left each is changed in one conversation; the builder's
+ * own instructions and tools take about `BUILDER_OWN_TOKENS` of it whatever the app. Under it
+ * Settings CAUTIONS; it never refuses the numbers — the builder refuses a turn that does not fit,
+ * by name. (Slice 13 had 9,000 here: the size of the builder's first request alone, with no room
+ * for a conversation — the browser proof showed a window that passed it and could change nothing.)
+ */
+export const LOCAL_WORKING_ROOM_TOKENS = BUDGET_TABLE.workingRoomTokens.value;
+
+/** About what the builder's own instructions and tool definitions take of any window (the budget table's `builderOwnTokens`). */
+export const BUILDER_OWN_TOKENS = BUDGET_TABLE.builderOwnTokens.value;
+
+/** What a pair leaves for a request: the budget's own arithmetic (`contextBudgetFor`'s reply reserve) — the max output set aside, never more than half the window, rounded down as the budget rounds it. */
+const roomLeftBy = (limits: LocalLimits): number => limits.contextTokens - Math.min(limits.maxOutputTokens, Math.floor((limits.contextTokens * BUDGET_TABLE.replyReservePct.value) / 100));
+
+/**
+ * True when a pair leaves the builder too little room to work on an existing app (a caution only).
+ * The budget's own arithmetic, against the budget's own row.
+ */
+export function leavesTooLittleRoom(limits: LocalLimits): boolean {
+  return roomLeftBy(limits) < LOCAL_WORKING_ROOM_TOKENS;
+}
+
+/**
+ * The smallest context window that is NOT cautioned with this max output — what Settings says
+ * beside the two fields, so the number a person reads is the caution's own boundary.
+ */
+export function smallestWorkableWindow(maxOutputTokens: number): number {
+  // The reply's reserve is the max output while that is at most half the window; past that, half
+  // of it rounded down — which a window of twice the room less one already leaves the room beside.
+  return Math.min(LOCAL_WORKING_ROOM_TOKENS + maxOutputTokens, 2 * LOCAL_WORKING_ROOM_TOKENS - 1);
+}
 /**
  * The ChatGPT plan's default model and thinking level — its own rows, never the keyed providers'
  * and never the global `model` row (that one names an Ollama or hub model; handing it to the plan
@@ -283,6 +387,11 @@ export function hydrateSettings(db: UserDb): void {
   const localUrl = db.getSetting(SETTING_LOCAL_URL);
   localUrlStore.set(typeof localUrl === 'string' && localUrl !== '' ? localUrl : LOCAL_DEFAULT_BASE_URL);
   endpointsNeedConfirmStore.set(db.getSetting(SETTING_NEEDS_CONFIRM) === true);
+  // The declared local limits cross the file boundary here too: a pair that is not two safe integers
+  // above zero (output within the window) is dropped, never a store value. An imported pair is HELD by
+  // the endpoint-confirm flag just set: `declaredLocalLimits()` answers nothing until it is cleared.
+  // Two rows, each parsed as a number on its own; both or neither.
+  localLimitsStore.set(pairOf(db.getSetting(SETTING_LOCAL_CONTEXT_TOKENS), db.getSetting(SETTING_LOCAL_MAX_OUTPUT_TOKENS)));
   // The plan's rows cross the file boundary here too: a model id from a foreign file passes the
   // same shape check the setter applies (C5), or it is dropped — never a store value the adapter
   // would then put in a request body.
@@ -421,6 +530,37 @@ export function setLocalUrl(url: string): void {
   const trimmed = url.trim();
   localUrlStore.set(trimmed === '' ? LOCAL_DEFAULT_BASE_URL : trimmed);
   writeSetting(SETTING_LOCAL_URL, trimmed);
+}
+
+/**
+ * Declare (or, with `undefined`, clear) the local model's limits. An invalid pair declares nothing —
+ * the form checks it where it is typed (`validateLocalLimitsInput`); this is the last line.
+ */
+export function setLocalLimits(limits: LocalLimits | undefined): void {
+  const valid = limits === undefined ? undefined : pairOf(limits.contextTokens, limits.maxOutputTokens);
+  localLimitsStore.set(valid);
+  if (valid === undefined) {
+    void getUserDb().then((db) => {
+      db.deleteSetting(SETTING_LOCAL_CONTEXT_TOKENS);
+      db.deleteSetting(SETTING_LOCAL_MAX_OUTPUT_TOKENS);
+    });
+    return;
+  }
+  writeSetting(SETTING_LOCAL_CONTEXT_TOKENS, valid.contextTokens);
+  writeSetting(SETTING_LOCAL_MAX_OUTPUT_TOKENS, valid.maxOutputTokens);
+}
+
+/**
+ * The declared limits the BUDGET may use: none while the F15 endpoint-confirm gate is armed. Numbers
+ * that arrived in an imported file are the file's, not the person's, until they confirm the file's
+ * endpoint — the same guard, not a second one (it also keeps the local brain itself refused).
+ */
+export function declaredLocalLimits(): LocalLimits | undefined {
+  return endpointsNeedConfirm() ? undefined : localLimitsStore.get();
+}
+
+export function useLocalLimits(): LocalLimits | undefined {
+  return useStore(localLimitsStore);
 }
 
 /** Store (or clear, on empty input) the BYOK key for one provider — snug_secrets only. */

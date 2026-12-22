@@ -6,10 +6,10 @@
 // F15 guard: after an import/first-pull, byok/local turns are refused until the user
 // re-confirms endpoint settings — an imported DB is executable config.
 
-import { createHttpTransport, runAgentTurn, type AgentTurnEvent } from '@snugprotocol/adapters';
+import { createHttpTransport, echoesKey, runAgentTurn, type AgentTurnEvent } from '@snugprotocol/adapters';
 import { buildHostSystemPrompt, renderRuntimeContract, SYSTEM_BLOCK_SEPARATOR, type HostPlatform } from '@snugprotocol/knowledge';
 import { ERROR_CODES, parseAppRequest, type RuntimeContract } from '@snugprotocol/protocol';
-import type { AgentTransport } from '@snugprotocol/runner';
+import type { AgentTransport, TransportResult } from '@snugprotocol/runner';
 
 import { getPlatform } from '../platform/platform.js';
 import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
@@ -24,6 +24,7 @@ import {
 import { effortForSend } from '../state/effort.js';
 import { getUserDb } from '../state/userdb.js';
 import { currentBrain } from '../state/webllm.js';
+import { failureForApp, failureForThrow, type TransportFailure } from '../schedule/scrub.js';
 import { createTurnAdapter, type DirectMode } from './adapter.js';
 import { guardWireForApp } from './pseudonymizeEgress.js';
 
@@ -33,6 +34,42 @@ import { guardWireForApp } from './pseudonymizeEgress.js';
  * (`schedule/appAgent.ts`), which builds its adapter outside this transport, says it from here.
  */
 export const ENDPOINTS_UNCONFIRMED = 'endpoint settings came from an imported or synced file — confirm them in Settings before running';
+
+/**
+ * THE ONE DOOR an answer leaves this seam by on its way to an APP (C1; TASK-20261221-proven-updates
+ * S20, R-129). What a failed think says is an adapter's free text — a provider's error body, a
+ * thrown fetch's words, a hub's sentence — and the runner posts it into the app's sandboxed
+ * frame. A provider repeats the key it was sent, so no adapter's text is trusted here, whichever
+ * adapter it is:
+ *
+ * - every failure is rebuilt and scrubbed by the playground's one reply-side wall
+ *   (`schedule/scrub.ts` `failureForApp`: a bounded part of the reason read, shapes redacted,
+ *   withheld whole when it still looks like a credential, at most what the frame keeps
+ *   forwarded; a `code` only when it is one; four fields and no more);
+ * - where THIS seam handed the adapter a key (`key`), a message that still holds it — whole, or
+ *   any run of its characters the adapters' own rule counts as an echo (`echoesKey`: six) — is
+ *   withheld whole, and a code that holds it is not a code. A shape list knows shapes; this
+ *   knows the value, so a key of no known shape and a masked echo's visible start are caught
+ *   too. It is asked of exactly what the wall reads, so it is bounded as the wall is.
+ *
+ * The app still reads a reason: it shows this message to its user (the authoring guide's rule
+ * for `HOST_ERROR`), so a scrubbed excerpt is kept rather than replaced by fixed words — the
+ * statuses that are ABOUT the credential (401, 403) carry no provider text on any route to begin
+ * with. A success passes as it is. Every `return` of both producers below goes through here, and
+ * no failure is built anywhere else in this file (`appFailureScrub.test.ts` holds it to that).
+ *
+ * A THROW LEAVES BY IT TOO (S20 fix 1). Errors are data on this seam, but the seam's own code
+ * can still throw — the key reader, the adapter factory, a caller's hook — and what is thrown
+ * may quote what was being held. The runner would post a thrown transport's message into the
+ * frame as it stands. So every `send` in this file is one `try`, and its `catch` binds NOTHING
+ * (what is not bound cannot be forwarded) and answers through this door with the fixed failure
+ * `failureForThrow` builds from the think's signal alone: a cancellation when the think was
+ * aborted — as an abort reads on every other path — otherwise a retryable host error.
+ */
+function answerForApp(answer: TransportResult | Pick<TransportFailure, 'code' | 'message' | 'retryable'>, key?: string): TransportResult {
+  if ('ok' in answer && answer.ok) return answer;
+  return failureForApp(answer, key === undefined ? undefined : (text) => echoesKey(text, key));
+}
 
 export function createServerAppTransport(model?: string, appId?: string): AgentTransport {
   // App-path requests are self-contained envelopes — no threadId, no history.
@@ -49,11 +86,15 @@ export function createServerAppTransport(model?: string, appId?: string): AgentT
   // Per send, fail closed (see guardWireForApp).
   return {
     async send(wire, options) {
-      const guarded = await guardWireForApp(appId, wire);
-      if (!guarded.ok) {
-        return { ok: false, code: guarded.code, message: guarded.message, retryable: guarded.retryable };
+      try {
+        const guarded = await guardWireForApp(appId, wire);
+        if (!guarded.ok) return answerForApp(guarded);
+        // The hub's words are an adapter's words at one remove: the same door (the hub's own key
+        // is not this page's to know, so the shape scrub is the wall here).
+        return answerForApp(await inner.send(guarded.wire, options));
+      } catch {
+        return answerForApp(failureForThrow(options.signal));
       }
-      return inner.send(guarded.wire, options);
     },
   };
 }
@@ -164,87 +205,83 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
   });
   return {
     async send(wire, { signal, onDelta }) {
-      // F15 guards the FILE's endpoints; a platform-pinned host brain never reads them
-      // (TASK-20260905-host-kit P3 — otherwise an imported file kills every turn in the kit).
-      if (options.mode !== 'host' && needsConfirm()) {
-        return {
-          ok: false,
-          code: ERROR_CODES.CONSENT_REQUIRED,
-          message: ENDPOINTS_UNCONFIRMED,
-          retryable: false,
-        };
+      try {
+        // F15 guards the FILE's endpoints; a platform-pinned host brain never reads them
+        // (TASK-20260905-host-kit P3 — otherwise an imported file kills every turn in the kit).
+        if (options.mode !== 'host' && needsConfirm()) {
+          return answerForApp({ code: ERROR_CODES.CONSENT_REQUIRED, message: ENDPOINTS_UNCONFIRMED, retryable: false });
+        }
+        // R-9 EGRESS SCRUB (TASK-20260820), guarded at the LEAF producer so any caller of
+        // this export is bound — not only the RunView wrapper (Gate-5 review, altitude
+        // finding 5). Per send, like the brain and contract reads below and for the same
+        // stale-capture reason: a sidecar connection approved while RunView is mounted
+        // must bind the very next send. Fails closed — a refusal, never a raw wire.
+        const guarded = await guardWireForApp(options.appId, wire);
+        if (!guarded.ok) return answerForApp(guarded);
+        const outbound = guarded.wire;
+        // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
+        // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
+        // default (ADR-0078 §8) and, on a Claude key, no level at all. Read BEFORE the key: on a Claude
+        // key this can wait (bounded) for the account's model list, and a key replaced or removed in
+        // Settings meanwhile must not be the one this turn goes out on.
+        const effort = await effortForSend({ mode: options.mode, provider: options.provider }, options.model, options.unattended === true);
+        // local talks to an unauthenticated endpoint; webllm runs IN the page; the host
+        // brain is the host's own; the ChatGPT plan is a signed-in session the keeper holds —
+        // none reads a provider key (webllm, host and chatgpt must not touch snug_secrets at all).
+        // The key is the LAST thing read before the adapter is built.
+        const key =
+          options.mode === 'local' || options.mode === 'webllm' || options.mode === 'host' || options.mode === 'chatgpt'
+            ? undefined
+            : await readKey(options.provider);
+        const adapter = createTurnAdapter(
+          {
+            mode: options.mode,
+            provider: options.provider,
+            ...(key !== undefined ? { key } : {}),
+            ...(options.model !== undefined ? { model: options.model } : {}),
+            ...(options.localUrl !== undefined ? { localUrl: options.localUrl } : {}),
+            ...(effort !== undefined ? { effort } : {}),
+          },
+          'app',
+        );
+        // PER SEND, never at creation (fold F-M1, and the same rule the brain/settings
+        // stores follow for the reason recorded in the 2026-08-06 adversarial review):
+        // RunView memoizes this transport, so a contract captured at construction would be
+        // frozen for the life of the view — an edit or revert would keep serving the old
+        // one. The contract is appended as a system SUFFIX after the stable layers, per
+        // ADR-0012's end-of-system rule.
+        const contract = options.appId === undefined ? undefined : await readContract(options.appId);
+        const system = contract === undefined ? baseSystem : `${baseSystem}${SYSTEM_BLOCK_SEPARATOR}${renderRuntimeContract(contract)}`;
+        // Owner rule (TASK-20260812 AC1): a request carrying a responseSchema is NEVER
+        // bound by the contract's maxOutputTokens — a structured reply cut off mid-JSON
+        // is unparseable, and the bridge would blame the model for the host's cap. The
+        // wire self-describes, so the seam that applies the cap decides here.
+        const parsedWire = parseAppRequest(outbound);
+        const schemaBound = parsedWire.ok && parsedWire.envelope.responseSchema !== undefined;
+        const result = await runAgentTurn({
+          adapter,
+          system,
+          messages: [{ role: 'user', content: outbound }],
+          // Contract-driven output bound (D4). OPT-IN: absent leaves today's default
+          // exactly, so a contract-less legacy app is never silently truncated.
+          ...(!schemaBound && contract?.maxOutputTokens !== undefined
+            ? { maxOutputTokens: contract.maxOutputTokens }
+            : {}),
+          signal,
+          ...(onDelta !== undefined ? { onDelta } : {}),
+          // The app-frame LLM feed. Every event is forwarded — an app turn offers no
+          // tools, so in practice this is the start/complete pair, which is exactly what
+          // makes the call visible WHILE it runs rather than only after (AC8).
+          // Forwarding nothing at all was the original bug.
+          ...(options.onLlmEvent !== undefined ? { onEvent: options.onLlmEvent } : {}),
+        });
+        // A failure leaves by the door with the key this send handed the adapter, so that key
+        // cannot come back through it. On success stopReason rides along so the runner bridge can
+        // tell a cap-truncated reply from model non-compliance (TASK-20260812 AC3).
+        return answerForApp(result.ok ? { ok: true, text: result.text, stopReason: result.stopReason } : result, key);
+      } catch {
+        return answerForApp(failureForThrow(signal));
       }
-      // R-9 EGRESS SCRUB (TASK-20260820), guarded at the LEAF producer so any caller of
-      // this export is bound — not only the RunView wrapper (Gate-5 review, altitude
-      // finding 5). Per send, like the brain and contract reads below and for the same
-      // stale-capture reason: a sidecar connection approved while RunView is mounted
-      // must bind the very next send. Fails closed — a refusal, never a raw wire.
-      const guarded = await guardWireForApp(options.appId, wire);
-      if (!guarded.ok) {
-        return { ok: false, code: guarded.code, message: guarded.message, retryable: guarded.retryable };
-      }
-      const outbound = guarded.wire;
-      // The brain's thinking level, PER SEND like the model (a level changed mid-session reaches the
-      // next turn) — the ONE read, by route (state/effort.ts). Unattended turns take the plan model's
-      // default (ADR-0078 §8) and, on a Claude key, no level at all. Read BEFORE the key: on a Claude
-      // key this can wait (bounded) for the account's model list, and a key replaced or removed in
-      // Settings meanwhile must not be the one this turn goes out on.
-      const effort = await effortForSend({ mode: options.mode, provider: options.provider }, options.model, options.unattended === true);
-      // local talks to an unauthenticated endpoint; webllm runs IN the page; the host
-      // brain is the host's own; the ChatGPT plan is a signed-in session the keeper holds —
-      // none reads a provider key (webllm, host and chatgpt must not touch snug_secrets at all).
-      // The key is the LAST thing read before the adapter is built.
-      const key =
-        options.mode === 'local' || options.mode === 'webllm' || options.mode === 'host' || options.mode === 'chatgpt'
-          ? undefined
-          : await readKey(options.provider);
-      const adapter = createTurnAdapter(
-        {
-          mode: options.mode,
-          provider: options.provider,
-          ...(key !== undefined ? { key } : {}),
-          ...(options.model !== undefined ? { model: options.model } : {}),
-          ...(options.localUrl !== undefined ? { localUrl: options.localUrl } : {}),
-          ...(effort !== undefined ? { effort } : {}),
-        },
-        'app',
-      );
-      // PER SEND, never at creation (fold F-M1, and the same rule the brain/settings
-      // stores follow for the reason recorded in the 2026-08-06 adversarial review):
-      // RunView memoizes this transport, so a contract captured at construction would be
-      // frozen for the life of the view — an edit or revert would keep serving the old
-      // one. The contract is appended as a system SUFFIX after the stable layers, per
-      // ADR-0012's end-of-system rule.
-      const contract = options.appId === undefined ? undefined : await readContract(options.appId);
-      const system = contract === undefined ? baseSystem : `${baseSystem}${SYSTEM_BLOCK_SEPARATOR}${renderRuntimeContract(contract)}`;
-      // Owner rule (TASK-20260812 AC1): a request carrying a responseSchema is NEVER
-      // bound by the contract's maxOutputTokens — a structured reply cut off mid-JSON
-      // is unparseable, and the bridge would blame the model for the host's cap. The
-      // wire self-describes, so the seam that applies the cap decides here.
-      const parsedWire = parseAppRequest(outbound);
-      const schemaBound = parsedWire.ok && parsedWire.envelope.responseSchema !== undefined;
-      const result = await runAgentTurn({
-        adapter,
-        system,
-        messages: [{ role: 'user', content: outbound }],
-        // Contract-driven output bound (D4). OPT-IN: absent leaves today's default
-        // exactly, so a contract-less legacy app is never silently truncated.
-        ...(!schemaBound && contract?.maxOutputTokens !== undefined
-          ? { maxOutputTokens: contract.maxOutputTokens }
-          : {}),
-        signal,
-        ...(onDelta !== undefined ? { onDelta } : {}),
-        // The app-frame LLM feed. Every event is forwarded — an app turn offers no
-        // tools, so in practice this is the start/complete pair, which is exactly what
-        // makes the call visible WHILE it runs rather than only after (AC8).
-        // Forwarding nothing at all was the original bug.
-        ...(options.onLlmEvent !== undefined ? { onEvent: options.onLlmEvent } : {}),
-      });
-      return result.ok
-        ? // stopReason rides along so the runner bridge can tell a cap-truncated reply
-          // from model non-compliance (TASK-20260812 AC3).
-          { ok: true, text: result.text, stopReason: result.stopReason }
-        : { ok: false, code: result.code, message: result.message, retryable: result.retryable };
     },
   };
 }
@@ -268,12 +305,19 @@ export function createDirectAppTransport(options: DirectTransportOptions): Agent
  */
 export function createAppTransport(mode: PlaygroundMode, provider: ByokProvider, transportOptions: AppTransportOptions = {}): AgentTransport {
   return {
-    send(wire, options) {
-      transportOptions.onTurnStart?.();
-      // The R-9 egress scrub deliberately does NOT live here: it guards inside BOTH leaf
-      // producers (`createDirectAppTransport`, `createServerAppTransport`), so a caller
-      // reaching a lower export is bound too (Gate-5 review, altitude finding 5).
-      return resolveAppTransport(mode, provider, transportOptions).send(wire, options);
+    async send(wire, options) {
+      try {
+        transportOptions.onTurnStart?.();
+        // The R-9 egress scrub deliberately does NOT live here: it guards inside BOTH leaf
+        // producers (`createDirectAppTransport`, `createServerAppTransport`), so a caller
+        // reaching a lower export is bound too (Gate-5 review, altitude finding 5).
+        //
+        // Awaited HERE, inside the try: the hook above and the per-send decision below are this
+        // seam's own code too, and a throw from either leaves by the door like any other.
+        return await resolveAppTransport(mode, provider, transportOptions).send(wire, options);
+      } catch {
+        return answerForApp(failureForThrow(options.signal));
+      }
     },
   };
 }

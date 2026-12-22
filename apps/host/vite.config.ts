@@ -26,6 +26,13 @@
 // ADR-0078 §1), and no kit platform carries one — `availableModes()` never offers it, a stored
 // `chatgpt` mode is coerced away, and the keeper's only reachable answers are its no-seat ones,
 // which the stubs give inertly (no loud throw: boot and the scheduler DO reach them).
+// NOT SWAPPED, and it must stay that way: the update check — `run/rehearse` and its hidden frame
+// `run/RehearsalHost`. A kit turn changes apps, so the check is REACHED; with it swapped out
+// (TASK-20261221-proven-updates slice 5, to stay under the page's size limit) the kit shipped
+// updates with no start-up check. The owner chose to raise the limit and cut nothing (Q5.1,
+// 2026-12-22; slice 16), so the page carries the real modules: `kitDeadLanes.test.ts` §10 pins the
+// table without them, and `kitRehearsal.test.tsx` runs a held and an installed update on this
+// file's own table.
 // The knowledge package's content module is rewritten without the prompt files nothing
 // shipped reads — everything under `skills/` and the store's `README.md` (`dropPromptFiles`,
 // whose dead-rule guard fails the build the same way; TASK-20261010-host-broker PR-3,

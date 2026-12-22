@@ -7,6 +7,7 @@ Part of the [lessons index](../lessons.md).
 - **Port the hardening, not the bugs; strictness is never a flag.** Carry the DB invariants and host-freeze, and the PKCE, refresh and scrubbing, from the source systems (C1). (2026-07-31)
 - **When a delivery surface gets a new reader (app to LLM, UI to log, local to synced), re-derive what each scrub protects and scrub at the new reader's altitude.** The executor's body scrub let a device echo its LAN address only because delivery ended in the iframe. (2026-08-15)
 - **An allowlist of shapes is not an allowlist of values; only a value scrub against a named candidate set bounds content.** A capped "recognized envelope field" still forwards `error_description` holding a token. Say whether a bound limits volume, shape or content. (2026-08-20)
+- **A scrub added to one route is owed to every sibling route's same exit: list the exits (HTTP error, stream error, thrown fetch) per route and tick each.** The Chat Completions and Claude-key routes scrubbed a thrown fetch's text; the ChatGPT-plan route forwarded it raw until the whole-diff review (ADR-0082). (2026-12-22)
 - **Scrub on both sides of any step that decodes, and fix it inside the decoding function.** `JSON.parse` in the extractor decoded `\u` escapes after the caller's scrub and rebuilt the secret. (2026-08-20)
 - **Classify with the canonical parser and its owner's normalization, never a re-spelled grammar; a filter on a foreign file judges by the value its reader accepts, on the parsed key.** A `snug-connection://` regex missed spellings the executor served; `{outcome: null}` survived import. Single-home vocabularies (`chat-cards.ts`). (2026-08-20, 2026-10-12)
 - **When redacting data someone downstream parses, enumerate its structural fields first and exempt them, pinned with real shapes.** The digit rule rewrote real `crypto.randomUUID()` request ids; each carve-out is a disclosed residual. (2026-08-20)
@@ -24,6 +25,10 @@ Part of the [lessons index](../lessons.md).
 - **Where an approval's signal is one number, refuse operations it cannot describe; absent local state is never consent.** `sqlite3_changes()` is 0 for DDL and sticky; trust needs a provenance-bearing caller (`trustedOrigin`). (2026-08-11)
 - **A "does X reference Y" check over template data matches the token (`{{...field...}}`), never a substring.** `hue-application-key` matched `application_key`. (2026-08-14)
 - **A preview of a bundle the user did not author gets a consent-gate transport (`CONSENT_REQUIRED`) until "run with AI", with the frame keyed on that flag.** RunView. (2026-09-04)
+
+### Untrusted model output
+
+- **When a reader of model output keeps failing review on new disguises, stop recognising and make the sender declare: a per-call token on every marker line and a count on the end line, any mismatch refused whole.** The tool-free reply reader failed five verifications on wrapped, embedded and cut markers before the counted frame (ADR-0082). (2026-12-21)
 
 ### Sandbox, IPC and frames (C2)
 
