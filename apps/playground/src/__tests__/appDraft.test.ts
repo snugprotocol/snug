@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAppTargetSink, type AppDraft, type UpdateVerdict, type VerifyUpdate } from '../agent/artifactSink.js';
 import { DEMO_OVERWRITE_REFUSAL, refuseDemoOverwrite } from '../agent/useBuilderChat.js';
-import { appVersionRevision } from '../state/appVersionChanged.js';
+import { appVersionRevision, subscribeAppVersionRevisions } from '../state/appVersionChanged.js';
 import { installTestUserDb } from './userdbTestHelper.js';
 
 const page = (body: string, head = ''): string =>
@@ -83,8 +83,10 @@ describe('one request, one version', () => {
     expect(db.getAppHtml(appId)).toBe(V1); // the file is untouched while the turn runs
     expect(versions(db, appId)).toEqual([1]);
 
-    const before = appVersionRevision(appId)?.revision ?? 0;
+    const bumps = vi.fn();
+    const stop = subscribeAppVersionRevisions(bumps);
     const result = await draft.commit();
+    stop();
 
     expect(result).toMatchObject({ status: 'committed', proof: 'boots', artifact: { id: appId, displayName: 'Counter', version: 2 } });
     expect(versions(db, appId)).toEqual([2, 1]);
@@ -94,7 +96,8 @@ describe('one request, one version', () => {
     expect(verify).toHaveBeenCalledTimes(1);
     expect(verify.mock.calls[0]![0]).toMatchObject({ appId, candidateHtml: draft.html(), baselineHtml: V1 });
     // ONE fan-out bump, as the user's own change.
-    expect(appVersionRevision(appId)).toMatchObject({ revision: before + 1, source: 'own' });
+    expect(bumps).toHaveBeenCalledTimes(1);
+    expect(appVersionRevision(appId)?.source).toBe('own');
   });
 
   it('a turn that applied nothing commits nothing and rehearses nothing', async () => {

@@ -13,7 +13,7 @@ import { byokProviderPinFor, resolveModelForApp } from '../state/appModel.js';
 import { endpointsNeedConfirm, getByokKey, type ByokProvider } from '../state/mode.js';
 import { chatgptEffortFor } from '../state/chatgptPlan.js';
 import { adapterKindFor, createTurnAdapter, routeOf, type AdapterKind, type DirectMode } from './adapter.js';
-import type { ArtifactSink } from './artifactSink.js';
+import type { ArtifactSink, DraftHold } from './artifactSink.js';
 import { buildByokTools, type ByokToolHooks } from './tools.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
 import { PROMPT_TOO_LARGE_CODE, fitHostTurn, promptTooLargeMessage } from './promptBudget.js';
@@ -106,7 +106,15 @@ export interface BuildHandlers {
 }
 
 export type BuildResult =
-  | { ok: true; text: string }
+  | {
+      ok: true;
+      text: string;
+      /**
+       * The turn changed an app's draft and the commit did not install it (TASK-20261221-proven-
+       * updates AC4): nothing was saved, and this says why, by name. Direct mode only.
+       */
+      held?: DraftHold;
+    }
   | { ok: false; code: string; message: string; retryable: boolean };
 
 export interface BuilderAgent {
@@ -311,20 +319,29 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       };
       handlers.onBrain?.(adapterKindFor(routeOf(adapterConfig)));
       const adapter = createTurnAdapter(adapterConfig, 'chat');
+      // ONE REQUEST, ONE PROVEN VERSION (AC4): an app that exists before the turn is changed on a
+      // draft, opened here — after the brain is stamped, before any tool can run — and committed
+      // once below. No app yet → no draft: that turn writes as before. A lane's own tool set
+      // writes no file, so it opens none.
+      const draft = toolFree || toolOverride === undefined ? await options.sink.beginDraft?.() : undefined;
       // Tool-free in webllm mode: `runAgentTurn` treats an empty list as JSON-only
       // mode and offers the adapter NO tools (which would refuse them anyway).
       const tools: AgentTool[] = toolFree
         ? []
         : toolOverride !== undefined
         ? toolOverride
-        : buildByokTools(options.sink, {
-            onArtifact: (artifact) =>
-              handlers.onArtifact?.({ artifactId: artifact.id, displayName: artifact.displayName, version: artifact.version }),
-            onSchemaApplied: () => handlers.onKnowledge?.(),
-            onDocWritten: () => handlers.onKnowledge?.(),
-            ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: handlers.onScheduleProposal } : {}),
-            ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: handlers.onAccessProposal } : {}),
-          });
+        : buildByokTools(
+            options.sink,
+            {
+              onArtifact: (artifact) =>
+                handlers.onArtifact?.({ artifactId: artifact.id, displayName: artifact.displayName, version: artifact.version }),
+              onSchemaApplied: () => handlers.onKnowledge?.(),
+              onDocWritten: () => handlers.onKnowledge?.(),
+              ...(handlers.onScheduleProposal !== undefined ? { onScheduleProposal: handlers.onScheduleProposal } : {}),
+              ...(handlers.onAccessProposal !== undefined ? { onAccessProposal: handlers.onAccessProposal } : {}),
+            },
+            draft !== undefined ? { draft } : {},
+          );
       const activityLabels: Record<string, string> = {
         artifact_write: 'writing the app file…',
         schema_apply: 'designing the app’s database…',
@@ -380,13 +397,18 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           handlers.onLlmEvent?.(event);
         },
       });
-      if (signal.aborted) return cancelled();
+      if (signal.aborted) {
+        draft?.discard(); // a stopped turn installs nothing
+        return cancelled();
+      }
       if (result.ok && toolFree) {
         // The webllm "artifact_write": a complete single-file document in the reply
         // is the app (see appHtml.ts). A failed sink write must not destroy the reply
         // text — the user keeps the code in chat, and the next build can retry.
         const extracted = extractAppHtml(result.text);
-        if (extracted !== undefined) {
+        if (extracted !== undefined && draft !== undefined) {
+          draft.apply(extracted.html, { title: extracted.title });
+        } else if (extracted !== undefined) {
           try {
             const written = await options.sink.write(extracted.html, extracted.title);
             handlers.onArtifact?.({
@@ -399,8 +421,16 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           }
         }
       }
+      // The commit: static checks, the start-up check, then ONE version — the artifact card fires
+      // from here and nowhere else. A turn the provider failed mid-way still commits what its
+      // draft holds (before the draft, those edits were already versions); its error is the turn's.
+      const committed = draft !== undefined ? await draft.commit({ signal }) : undefined;
+      if (committed?.status === 'committed') {
+        const { id, displayName, version } = committed.artifact;
+        handlers.onArtifact?.({ artifactId: id, displayName, version });
+      }
       return result.ok
-        ? { ok: true, text: result.text }
+        ? { ok: true, text: result.text, ...(committed?.status === 'held' ? { held: committed.hold } : {}) }
         : { ok: false, code: result.code, message: result.message, retryable: result.retryable };
     },
   };

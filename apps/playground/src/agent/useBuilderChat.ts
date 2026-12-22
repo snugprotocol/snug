@@ -72,13 +72,14 @@ import { useLocalUrl, useMode, useModel, useProvider } from '../state/mode.js';
 import { currentBrain, resolveTurnMode, useBrain } from '../state/webllm.js';
 import { getUserDb } from '../state/userdb.js';
 import { initialLlmInspectorState, llmInspectorReduce, type LlmInspectorState } from '../run/llmInspector.js';
+import { rehearseUpdate } from '../run/rehearse.js';
 import { patchSession, peekThreadSession, stopThread, useThreadSession, type ThreadSession } from './threadSessions.js';
 import { buildAppTurnContext } from './appContext.js';
 import { buildIntentTurnContext } from './intentContext.js';
 import { classifierApplies, routeChatMessage, type ChatRoute, type RoutedLane } from './chatRouter.js';
 import { HOST_CONTEXT_CAPS } from './promptBudget.js';
 import type { PendingWriteProposal } from './dataTools.js';
-import { createAppTargetSink, type ArtifactSink } from './artifactSink.js';
+import { createAppTargetSink, type ArtifactSink, type DraftHold } from './artifactSink.js';
 import { needsSynthesizedContract } from './runtimeContractSynthesis.js';
 import { finalizeConnectionDeclaration } from './connectionPipeline.js';
 import { knowledgeDeliveryFor } from './knowledgeDelivery.js';
@@ -569,6 +570,9 @@ function metaToArtifact(meta: unknown): ArtifactEvent | undefined {
 export const DEMO_OVERWRITE_REFUSAL =
   'the demo brain only builds new apps — it never changes one that already exists, so this app was not changed. connect a brain to change it.';
 
+/** The message-level code of a change the commit did not install (AC4) — slice 6 replaces this line with its notice. */
+export const APP_UPDATE_HELD_CODE = 'APP_UPDATE_HELD';
+
 export interface DemoOverwriteGuard {
   /** Whether the turn now writing runs on the demo brain — the builder's own per-send stamp. */
   isDemoTurn: () => boolean;
@@ -602,6 +606,23 @@ export function refuseDemoOverwrite(sink: ArtifactSink, guard: DemoOverwriteGuar
         }
       }
       return sink.write(html, title);
+    },
+    // The turn draft (AC4) is a second way to change an app that exists — a draft is only ever
+    // opened on one — so the same refusal stands at its door: a demo turn applies nothing to it.
+    // Asked per apply, not when the draft opens: the builder stamps the brain around that moment.
+    async beginDraft() {
+      const draft = await sink.beginDraft?.();
+      if (draft === undefined) return undefined;
+      return {
+        ...draft,
+        apply(next, step) {
+          if (guard.isDemoTurn()) {
+            guard.onRefused?.();
+            throw new Error(DEMO_OVERWRITE_REFUSAL);
+          }
+          draft.apply(next, step);
+        },
+      };
     },
   };
 }
@@ -677,6 +698,8 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         ...(pinnedAppId !== undefined ? { pinnedAppId } : {}),
         ...(pinnedAppId === undefined && threadAppId !== undefined ? { initialTargetId: threadAppId } : {}),
         onInstall,
+        // AC4: a change to an app that exists is rehearsed before its ONE version is saved.
+        verify: rehearseUpdate,
       }),
     [pinnedAppId, threadId, threadAppId, onInstall],
   );
@@ -1250,6 +1273,10 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
           ...(door !== undefined ? { shared: door.seat, accessCaller: door.caller } : {}),
         });
 
+        // Subscription mode's half of AC4: the hub's artifacts for an app that already exists
+        // go into ONE draft, committed after `artifactWork`. No app yet → none: the turn creates it.
+        const hubDraft = serverTurn ? await sink.beginDraft?.() : undefined;
+        let held: DraftHold | undefined;
         const result = await agent.send(
           {
             message: wire,
@@ -1269,10 +1296,15 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
                 // F4 client-authoritative: the hub's artifact store is a transient
                 // cache — pull the HTML and write it into the user DB ourselves.
                 setActivity('saving the app into your snug file…');
-                artifactWork = hubArtifacts
-                  .getHtml(artifact.artifactId)
+                // Chained, not replaced: with a draft the hub's writes must land in arrival order.
+                artifactWork = artifactWork
+                  .then(() => hubArtifacts.getHtml(artifact.artifactId))
                   .then(async (html) => {
                     if (html === undefined) throw new Error('artifact missing from the hub cache');
+                    if (hubDraft !== undefined) {
+                      hubDraft.apply(html, { title: artifact.displayName });
+                      return;
+                    }
                     const written = await sink.write(html, artifact.displayName);
                     noteArtifact({ artifactId: written.id, displayName: written.displayName, version: written.version });
                   })
@@ -1312,6 +1344,21 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         // The bootstrap pin and artifact meta need the client-authoritative write to
         // have landed (or failed) before the assistant message persists.
         await artifactWork;
+        // The draft's ONE commit (AC4). A stopped turn discards it; a commit the checks hold saves
+        // nothing and is reported on the turn — the hub has already answered, so the reply stays
+        // and the reason sits under it. Direct mode's hold arrives on `result`, committed there.
+        if (hubDraft !== undefined && controller.signal.aborted) hubDraft.discard();
+        else if (hubDraft !== undefined) {
+          const committed = await hubDraft.commit({ signal: controller.signal });
+          if (committed.status === 'committed') {
+            noteArtifact({ artifactId: committed.artifact.id, displayName: committed.artifact.displayName, version: committed.artifact.version });
+          } else if (committed.status === 'held') held = committed.hold;
+        }
+        if (result.ok && result.held !== undefined) held = result.held;
+        if (held !== undefined && held.kind !== 'stopped') {
+          const { message } = held;
+          patchMessage(agentId, (m) => ({ error: m.error ?? { code: APP_UPDATE_HELD_CODE, message, retryable: true } }));
+        }
 
         if (result.ok) {
           /**

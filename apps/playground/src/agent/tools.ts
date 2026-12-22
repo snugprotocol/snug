@@ -25,7 +25,7 @@ import { accessAsksOff } from '../access/consent.js';
 import { allows } from '../platform/platform.js';
 import { getUserDb } from '../state/userdb.js';
 import { buildAccessProposeTool, type OnAccessProposal } from './accessProposeTool.js';
-import type { ArtifactSink, ArtifactWriteResult } from './artifactSink.js';
+import type { AppDraft, ArtifactSink, ArtifactWriteResult } from './artifactSink.js';
 import { applyEdits, describeEditFailure, type MatchLevel } from './edits.js';
 import { buildScheduleProposeTool, type OnScheduleProposal } from './scheduleProposeTool.js';
 
@@ -63,7 +63,18 @@ export interface ByokToolHooks {
 export interface BuildByokToolsOptions {
   /** Injectable for tests; defaults to the page user DB. */
   getDb?: () => Promise<UserDb>;
+  /**
+   * This turn's draft (TASK-20261221-proven-updates AC4), opened by the builder BEFORE the turn
+   * for an app that already exists. With one, `artifact_write`, `artifact_edit` and
+   * `runtime_contract_write` land on it — the file is untouched and no artifact card fires until
+   * the builder commits it when the turn ends. Absent — a turn that creates the app — each call
+   * writes a version as before.
+   */
+  draft?: AppDraft;
 }
+
+/** What a draft-mode result tells the model: where the change is, and when it becomes the running app. */
+const DRAFT_NOTE = 'not live yet: the app is updated once, when this turn finishes, after a start-up check';
 
 const TOLERANT_WORDS: Record<Exclude<MatchLevel, 'exact'>, string> = {
   'line-endings': 'ignoring line endings and trailing spaces',
@@ -82,6 +93,7 @@ export function buildByokTools(
   options: BuildByokToolsOptions = {},
 ): AgentTool[] {
   const getDb = options.getDb ?? getUserDb;
+  const draft = options.draft;
   return [
     {
       def: {
@@ -116,6 +128,10 @@ export function buildByokTools(
           return 'Error: "content" must be a non-empty string containing the entire file body.';
         }
         const title = typeof input.title === 'string' ? input.title : undefined;
+        if (draft !== undefined) {
+          draft.apply(input.content, title !== undefined ? { title } : {});
+          return `Saved to this turn's draft of "${draft.displayName}" at /artifacts/${draft.appId} — ${DRAFT_NOTE}.`;
+        }
         const artifact = await sink.write(input.content, title);
         hooks.onArtifact(artifact);
         return artifact.version === 1
@@ -158,9 +174,13 @@ export function buildByokTools(
           edits.push({ oldString, newString });
         }
 
-        const db = await getDb();
-        const appId = await sink.ensureTargetId();
-        const current = db.getApp(appId) === undefined ? undefined : db.getAppHtml(appId);
+        // The draft IS the file for this turn: a later edit must see the earlier ones.
+        let current = draft?.html();
+        if (draft === undefined) {
+          const db = await getDb();
+          const appId = await sink.ensureTargetId();
+          current = db.getApp(appId) === undefined ? undefined : db.getAppHtml(appId);
+        }
         if (current === undefined) {
           return 'Error: this app has no file to edit yet — write the whole file first.';
         }
@@ -171,11 +191,16 @@ export function buildByokTools(
         const applied = applyEdits(current, edits);
         if (!applied.ok) return describeEditFailure(applied, edits, 'tool');
 
+        if (draft !== undefined) {
+          // The edits ride along as the draft's ledger: a base that moves is replayed from them.
+          draft.apply(applied.html, { edits });
+          return `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} to this turn's draft of "${draft.displayName}" — ${DRAFT_NOTE}.`;
+        }
         // The SAME sink path artifact_write uses, so the result is a version like any
         // other: same pinning, same reload, same contract copy-forward.
         const artifact = await sink.write(applied.html);
         hooks.onArtifact(artifact);
-        return `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} — "${artifact.displayName}" is now version ${artifact.version}.`;
+        return `Applied ${edits.length} edit(s)${tolerantNote(applied.levels)} — saved "${artifact.displayName}" (version ${artifact.version}).`;
       },
     },
     {
@@ -269,6 +294,12 @@ export function buildByokTools(
             .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
             .join('; ');
           return `Error: the runtime contract was rejected — ${issues}`;
+        }
+        if (draft !== undefined) {
+          // The contract follows the COMMIT (AC4): written now it would describe code that may
+          // never be installed, on the version the turn started from.
+          draft.stageContract(parsed.data);
+          return 'Staged the runtime contract — it is saved with the new version of the app when this turn finishes.';
         }
         const db = await getDb();
         const appId = await sink.ensureTargetId();
