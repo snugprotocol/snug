@@ -263,6 +263,7 @@ describe('holdsPage — a page, or only the words that name one', () => {
     expect(holdsPage('<!doctype html </html>')).toBe(false); // a doctype that is never ended before the close
     expect(holdsPage('<!doctype html </html>\n<html>')).toBe(false); // …whatever follows the close
     expect(holdsPage('</html>\n<!DOCTYPE html>\n<html>')).toBe(false); // the page opens after the last close
+    expect(holdsPage('<p>x</p></html>\n<!DOCTYPE html')).toBe(false); // …and a doctype there that is never ended is not read at all
   });
 
   it('a mention does not hide a page — before it or after it — and a doctype with markup straight after it is one even inside a sentence', () => {
@@ -277,7 +278,7 @@ describe('holdsPage — a page, or only the words that name one', () => {
     expect(holdsPage(`<!doctype${' '.repeat(1_000_000)}`)).toBe(false);
     expect(holdsPage(`<!doctype html>${'</html '.repeat(150_000)}`)).toBe(false);
     expect(holdsPage(`${'<!doctype html> '.repeat(60_000)}</html>`)).toBe(false); // each ended, none followed by markup
-    expect(holdsPage(`${'<!doctype html '.repeat(60_000)}></html>`)).toBe(false); // all ended by ONE `>`: it is read once
+    expect(holdsPage(`${'<!doctype html '.repeat(200_000)}></html>`)).toBe(false); // all ended by ONE `>`, three megabytes on: it is looked for once, not once for each
     expect(holdsPage(`${'<!doctype html '.repeat(60_000)}</html>`)).toBe(false); // none ended before the close
     expect(holdsPage(`<!doctype html>${' '.repeat(1_000_000)}x</html>`)).toBe(false);
     expect(holdsPage(`<!doctype html>${' '.repeat(1_000_000)}<html></html>`)).toBe(true);
