@@ -1590,7 +1590,9 @@ describe('WEBLLM_BUILD_SUFFIX — the cached text defers to the frame (rulings 7
 });
 
 describe('both readers are linear', () => {
-  it('1 MB replies — whole, cut, damaged, hostile — are read in tens of milliseconds, with a token and without', () => {
+  // (The timeout is the runner's, for a loaded machine: 55 replies of a megabyte each are
+  // read five times over. The assertion is the gate below, row by row.)
+  it('1 MB replies — whole, cut, damaged, hostile — are read in tens of milliseconds, with a token and without', { timeout: 60_000 }, () => {
     const line = `  const row${'x'.repeat(80)} = 1;\n`;
     const filler = line.repeat(Math.ceil(1_000_000 / line.length));
     const bigPage = CURRENT.replace('    let count = 0;', `    let count = 0;\n${filler}`);
