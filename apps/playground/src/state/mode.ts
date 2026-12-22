@@ -19,6 +19,7 @@
 import { LOCAL_DEFAULT_BASE_URL, isModelId } from '@snugprotocol/adapters';
 import type { UserDb } from '@snugprotocol/db';
 
+import { BUDGET_TABLE } from '../agent/contextBudget.js';
 import { allows, getPlatform } from '../platform/platform.js';
 // NOTE: a cycle like `appModel.ts`'s below (anthropicModels.ts reads this module's stores), safe for
 // the same reason — `anthropicKeyChanged` is a hoisted function declaration, called only from inside
@@ -192,9 +193,14 @@ function pairOf(contextTokens: unknown, maxOutputTokens: unknown): LocalLimits |
  */
 export const LOCAL_WORKING_ROOM_TOKENS = 9000;
 
-/** True when a pair leaves the builder too little room to work on an existing app (a caution only). */
+/**
+ * True when a pair leaves the builder too little room to work on an existing app (a caution only).
+ * The budget's own arithmetic (`contextBudgetFor`'s reply reserve): the declared max output is set
+ * aside, but never more than half the window, rounded down as the budget rounds it.
+ */
 export function leavesTooLittleRoom(limits: LocalLimits): boolean {
-  return limits.contextTokens - limits.maxOutputTokens < LOCAL_WORKING_ROOM_TOKENS;
+  const mostReserved = Math.floor((limits.contextTokens * BUDGET_TABLE.replyReservePct.value) / 100);
+  return limits.contextTokens - Math.min(limits.maxOutputTokens, mostReserved) < LOCAL_WORKING_ROOM_TOKENS;
 }
 /**
  * The ChatGPT plan's default model and thinking level — its own rows, never the keyed providers'

@@ -760,6 +760,10 @@ function LocalLimitsFields(): ReactElement {
   const draftValid = draft.declared !== undefined || draftIsEmpty;
   const unsaved = !draftValid || draft.declared?.contextTokens !== stored?.contextTokens || draft.declared?.maxOutputTokens !== stored?.maxOutputTokens;
   const result = touched ? draft : undefined;
+  // The caution describes the typed numbers when they make a valid pair, and otherwise the pair in use
+  // (none while an import awaits confirmation: the defaults are in use, and they leave room).
+  const inUsePair = held ? undefined : stored;
+  const cautioned = draft.declared ?? inUsePair;
 
   const commit = (): void => {
     if (!draftValid) return; // nothing stored or used changes; the line says why
@@ -826,22 +830,23 @@ function LocalLimitsFields(): ReactElement {
         {localLimitsInUse(stored, held)}
         {unsaved ? ` ${draftValid ? 'What is typed above is not saved yet — it is saved when you leave the field or press Enter.' : `What is typed above is not saved yet: ${draft.windowError ?? draft.outputError ?? ''}`}` : null}
       </span>
-      {draft.declared !== undefined && leavesTooLittleRoom(draft.declared) ? (
+      {cautioned !== undefined && leavesTooLittleRoom(cautioned) ? (
         <span className="hint" role="status" data-testid="local-limits-caution">
-          with these numbers Snug cannot work on an existing app: the window less the max output leaves under about{' '}
-          {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens. a larger window or a smaller max output gives it room.
+          with {draft.declared !== undefined ? 'these numbers' : 'the numbers in use'} Snug cannot work on an existing app: it sets aside the max
+          output for its reply, but never more than half the window, and that leaves under about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens.
+          a larger window gives it room, or a max output small enough to leave that much.
         </span>
       ) : null}
       <span className="hint" id="local-context-window-hint">
         your local model’s context window is the most text it reads at once, and its max output is the most it writes in one reply; both are
         in tokens, and your server’s settings or the model’s card list them (in Ollama, num_ctx is the window). these two numbers apply to
         every local model this file uses — the one chosen in Settings and any you pick for a single app — and they stay when you change the
-        model; if you use more than one, declare the smallest. leave both empty and Snug stays cautious: it assumes a{' '}
+        model; if you use more than one, declare the smallest of each. leave both empty and Snug stays cautious: it assumes a{' '}
         {formatTokens(LOCAL_UNDECLARED_WINDOW_TOKENS)}-token window, asks for at most {formatTokens(LOCAL_UNDECLARED_OUTPUT_TOKENS)} tokens back,
         and works on an existing app through a map instead of sending its code whole. declare them and Snug uses what you say, so a small app
-        is sent whole again and a bigger model gets bigger shares. the window less the max output should leave at least about{' '}
-        {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens, or Snug cannot work on an existing app. a number is saved when you leave its field or
-        press Enter.
+        is sent whole again and a bigger model gets bigger shares. Snug sets aside the max output for its reply, but never more than half the
+        window; what is left should be at least about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens, or Snug cannot work on an existing app.
+        a number is saved when you leave its field or press Enter and the two make a valid pair.
       </span>
     </div>
   );
@@ -856,7 +861,7 @@ const formatTokens = (n: number): string => n.toLocaleString('en-US');
 /** The one line that says which limits the local brain USES — from the store and the confirm flag, never the draft. */
 function localLimitsInUse(stored: LocalLimits | undefined, held: boolean): string {
   const defaults = `Snug’s cautious defaults — ${formatTokens(LOCAL_UNDECLARED_WINDOW_TOKENS)} window / ${formatTokens(LOCAL_UNDECLARED_OUTPUT_TOKENS)} max output.`;
-  if (stored !== undefined && held) return `In use: ${defaults} The numbers in these fields came with an imported file and are not used until you confirm its settings above.`;
+  if (stored !== undefined && held) return `In use: ${defaults} The numbers in these fields are not used until you confirm the imported file’s settings above.`;
   if (stored !== undefined) return `In use: ${formatTokens(stored.contextTokens)} window / ${formatTokens(stored.maxOutputTokens)} max output.`;
   return `In use: ${defaults}`;
 }
