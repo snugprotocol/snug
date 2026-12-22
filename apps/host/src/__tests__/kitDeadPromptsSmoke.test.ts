@@ -48,6 +48,14 @@ const TOOL_PROMPTS = [
   // TASK-20261221-proven-updates (AC9): kit-dead like the other lane tools' prompts (its only reader
   // rides the swapped laneTools), kept in the store as they are.
   'request-app-change',
+  // TASK-20261221-proven-updates (AC14–AC20): the app workspace's five. `app-workspace-text` and
+  // `builder-handoff` are what the kit's own tool-free brain is given on a large app (slice 12);
+  // the two tool descriptions and `app-workspace` ride with the builder's tooled set, like `artifact-edit`.
+  'app-read',
+  'app-search',
+  'app-workspace',
+  'app-workspace-text',
+  'builder-handoff',
 ] as const satisfies readonly knowledge.ToolPromptName[];
 
 describe('the kit runs on the cut store', () => {

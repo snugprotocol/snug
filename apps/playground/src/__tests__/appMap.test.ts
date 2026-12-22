@@ -243,6 +243,13 @@ describe('embedded data is an opaque, sized span (AC16, binding list)', () => {
   it('an object that holds code is not data', () => {
     const line = `const handlers = {${Array.from({ length: 300 }, (_, i) => `h${i}:function(){return ${i}}`).join(',')}};`;
     expect(buildAppMap(`<script>\n${line}\n</script>`).opaque).toEqual([]);
+    // Nor is one whose values are names: that is a table of references, not of data.
+    const lookup = `const lookup = {${Array.from({ length: 400 }, (_, i) => `k${i}:handler${i}`).join(',')}};`;
+    expect(lookup.length).toBeGreaterThan(APP_MAP_LIMITS.jsonMinChars);
+    expect(buildAppMap(`<script>\n${lookup}\n</script>`).opaque).toEqual([]);
+    // The same shape with values that ARE data is.
+    const table = `const table = {${Array.from({ length: 400 }, (_, i) => `k${i}:"v${i}"`).join(',')}};`;
+    expect(buildAppMap(`<script>\n${table}\n</script>`).opaque.map((data) => data.kind)).toEqual(['json']);
   });
 });
 

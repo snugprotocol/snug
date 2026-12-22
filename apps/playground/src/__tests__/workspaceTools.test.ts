@@ -465,7 +465,8 @@ describe('app_search — literal, with context (AC14)', () => {
   });
 
   it('ignoreCase matches any case — and still points at the right place after non-ASCII text', async () => {
-    const html = 'İstanbul ΣΑΣ ß\nconst label = "Save Changes";\n';
+    // Forty letters that grow when lowered: a search over a naively lowered copy would point forty characters late.
+    const html = `${'İ'.repeat(40)} ΣΑΣ ß\nconst label = "Save Changes";\nthree\nfour\nfive\nsix\nseven\neight\n`;
     const { search } = tools(html);
     expect(await search({ pattern: 'save changes' })).toContain('0 matches');
     const { body } = parts(await search({ pattern: 'save changes', ignoreCase: true, contextLines: 0 }));
