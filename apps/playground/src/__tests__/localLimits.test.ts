@@ -136,6 +136,24 @@ describe('setLocalLimits — the store, and the row in the file', () => {
       expect(localLimitsStore.get()).toBeUndefined();
     }
   });
+
+  it('the hydrate reads TWO rows, each a number — a whole pair in one row is not a declaration (ruling 5)', async () => {
+    const db = await installTestUserDb();
+    const pairInOneRow = { contextTokens: 65_536, maxOutputTokens: 16_384 };
+    // The pair in the window row, no output row: before ruling 5 this hydrated as declared.
+    db.setSetting('localContextTokens', pairInOneRow);
+    db.deleteSetting('localMaxOutputTokens');
+    hydrateSettings(db);
+    expect(localLimitsStore.get()).toBeUndefined();
+    // The pair in the window row beside a valid output row: still not a number in the window row.
+    db.setSetting('localMaxOutputTokens', 16_384);
+    hydrateSettings(db);
+    expect(localLimitsStore.get()).toBeUndefined();
+    // Two numbers, as the app writes them: declared.
+    db.setSetting('localContextTokens', 65_536);
+    hydrateSettings(db);
+    expect(localLimitsStore.get()).toEqual(pairInOneRow);
+  });
 });
 
 describe('the budget: absent is today, byte for byte', () => {
