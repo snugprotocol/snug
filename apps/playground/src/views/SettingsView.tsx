@@ -25,8 +25,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
 
-import { ANTHROPIC_ERROR_CODES, popularModelsFor } from '@snugprotocol/adapters';
+import { ANTHROPIC_ERROR_CODES, modelLimits, popularModelsFor } from '@snugprotocol/adapters';
 
+import { BUDGET_TABLE } from '../agent/contextBudget.js';
 import { anthropicModelView, anthropicModelsStore, refreshAnthropicModels, useAnthropicModels } from '../state/anthropicModels.js';
 import {
   availableModes,
@@ -34,7 +35,12 @@ import {
   getByokKey,
   setAnthropicEffort,
   setByokKey,
+  leavesTooLittleRoom,
+  setLocalLimits,
   setLocalUrl,
+  useLocalLimits,
+  LOCAL_WORKING_ROOM_TOKENS,
+  validateLocalLimitsInput,
   setMode,
   setModel,
   setProvider,
@@ -52,6 +58,7 @@ import {
   MODE_LABELS,
   type ByokProvider,
   type KeyedProvider,
+  type LocalLimits,
 } from '../state/mode.js';
 import { useOllama } from '../state/ollama.js';
 import { ProtectSetupFlow } from '../vault/ProtectSetupFlow.js';
@@ -210,6 +217,7 @@ export function SettingsView(): ReactElement {
                   )}
                   <LocalEndpointBand url={localUrl} />
                 </div>
+                <LocalLimitsFields />
                 {/* The old standalone model card's LOCAL half, moved in-section
                     (TASK-20260821 AC11): same ids, same states, same hints. */}
                 <div className="field settings-row">
@@ -718,6 +726,144 @@ function ClaudeKeyModelRows(): ReactElement {
       ) : null}
     </>
   );
+}
+
+/**
+ * THE DECLARED LOCAL LIMITS (TASK-20261221-proven-updates S13, AC12). Snug cannot know a local
+ * model's context window or output limit, and such servers cut input that is too long without a
+ * word, so the builder is cautious until a person declares the two numbers. One pair for the file:
+ * it applies to every local model the file uses, and the hint says so.
+ *
+ * The two fields hold a DRAFT. It is checked as it is typed (`validateLocalLimitsInput`), but it is
+ * only written when the person leaves a field or presses Enter, and only when it is a valid pair
+ * (both empty = withdraw). An invalid or half-filled draft changes nothing stored or used, so a valid
+ * declaration is never lost to a wrong character, and no half-typed number reaches a request. The
+ * line under the fields says what is IN USE — read from the store, never from the draft — and that
+ * the draft is not saved yet while it differs.
+ */
+function LocalLimitsFields(): ReactElement {
+  const stored = useLocalLimits();
+  const held = useEndpointsNeedConfirm();
+  const [windowText, setWindowText] = useState(stored === undefined ? '' : String(stored.contextTokens));
+  const [outputText, setOutputText] = useState(stored === undefined ? '' : String(stored.maxOutputTokens));
+  const [touched, setTouched] = useState(false);
+
+  // The stored pair changed (a commit, a file import, a sync pull): the fields show it as stored.
+  useEffect(() => {
+    setWindowText(stored === undefined ? '' : String(stored.contextTokens));
+    setOutputText(stored === undefined ? '' : String(stored.maxOutputTokens));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a change of the stored pair resyncs the drafts
+  }, [stored?.contextTokens, stored?.maxOutputTokens]);
+
+  const draft = validateLocalLimitsInput(windowText, outputText);
+  const draftIsEmpty = windowText.trim() === '' && outputText.trim() === '';
+  const draftValid = draft.declared !== undefined || draftIsEmpty;
+  const unsaved = !draftValid || draft.declared?.contextTokens !== stored?.contextTokens || draft.declared?.maxOutputTokens !== stored?.maxOutputTokens;
+  const result = touched ? draft : undefined;
+  // The caution describes the typed numbers when they make a valid pair, and otherwise the pair in use
+  // (none while an import awaits confirmation: the defaults are in use, and they leave room).
+  const inUsePair = held ? undefined : stored;
+  const cautioned = draft.declared ?? inUsePair;
+
+  const commit = (): void => {
+    if (!draftValid) return; // nothing stored or used changes; the line says why
+    if (unsaved) setLocalLimits(draft.declared);
+    // The fields show the number as stored: no padding, no leading zeros.
+    setWindowText(draft.declared === undefined ? '' : String(draft.declared.contextTokens));
+    setOutputText(draft.declared === undefined ? '' : String(draft.declared.maxOutputTokens));
+  };
+  const onKeyDown = (event: { key: string }): void => {
+    if (event.key === 'Enter') commit();
+  };
+
+  return (
+    <div className="field settings-row" data-testid="local-limits">
+      <div>
+        <label htmlFor="local-context-window">context window (tokens)</label>
+        <input
+          id="local-context-window"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={windowText}
+          onChange={(event) => {
+            setWindowText(event.target.value);
+            setTouched(true);
+          }}
+          onBlur={commit}
+          onKeyDown={onKeyDown}
+          placeholder="32768"
+          aria-invalid={result?.windowError !== undefined}
+          aria-describedby={result?.windowError !== undefined ? 'local-context-window-hint local-context-window-error' : 'local-context-window-hint'}
+        />
+        {result?.windowError !== undefined ? (
+          <span className="error-note" id="local-context-window-error" role="alert">
+            {result.windowError}
+          </span>
+        ) : null}
+      </div>
+      <div>
+        <label htmlFor="local-max-output">max output (tokens)</label>
+        <input
+          id="local-max-output"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={outputText}
+          onChange={(event) => {
+            setOutputText(event.target.value);
+            setTouched(true);
+          }}
+          onBlur={commit}
+          onKeyDown={onKeyDown}
+          placeholder="8192"
+          aria-invalid={result?.outputError !== undefined}
+          aria-describedby={result?.outputError !== undefined ? 'local-context-window-hint local-max-output-error' : 'local-context-window-hint'}
+        />
+        {result?.outputError !== undefined ? (
+          <span className="error-note" id="local-max-output-error" role="alert">
+            {result.outputError}
+          </span>
+        ) : null}
+      </div>
+      <span className="hint" role="status" data-testid="local-limits-in-use">
+        {localLimitsInUse(stored, held)}
+        {unsaved ? ` ${draftValid ? 'What is typed above is not saved yet — it is saved when you leave the field or press Enter.' : `What is typed above is not saved yet: ${draft.windowError ?? draft.outputError ?? ''}`}` : null}
+      </span>
+      {cautioned !== undefined && leavesTooLittleRoom(cautioned) ? (
+        <span className="hint" role="status" data-testid="local-limits-caution">
+          with {draft.declared !== undefined ? 'these numbers' : 'the numbers in use'} Snug cannot work on an existing app: it sets aside the max
+          output for its reply, but never more than half the window, and that leaves under about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens.
+          a larger window gives it room, or a max output small enough to leave that much.
+        </span>
+      ) : null}
+      <span className="hint" id="local-context-window-hint">
+        your local model’s context window is the most text it reads at once, and its max output is the most it writes in one reply; both are
+        in tokens, and your server’s settings or the model’s card list them (in Ollama, num_ctx is the window). these two numbers apply to
+        every local model this file uses — the one chosen in Settings and any you pick for a single app — and they stay when you change the
+        model; if you use more than one, declare the smallest of each. leave both empty and Snug stays cautious: it assumes a{' '}
+        {formatTokens(LOCAL_UNDECLARED_WINDOW_TOKENS)}-token window, asks for at most {formatTokens(LOCAL_UNDECLARED_OUTPUT_TOKENS)} tokens back,
+        and works on an existing app through a map instead of sending its code whole. declare them and Snug uses what you say, so a small app
+        is sent whole again and a bigger model gets bigger shares. Snug sets aside the max output for its reply, but never more than half the
+        window; what is left should be at least about {formatTokens(LOCAL_WORKING_ROOM_TOKENS)} tokens, or Snug cannot work on an existing app.
+        a number is saved when you leave its field or press Enter and the two make a valid pair.
+      </span>
+    </div>
+  );
+}
+
+/** Snug's cautious local defaults, by their numbers: the budget's assumed window and the local brain's output cap. */
+const LOCAL_UNDECLARED_WINDOW_TOKENS = BUDGET_TABLE.localUndeclaredWindowTokens.value;
+const LOCAL_UNDECLARED_OUTPUT_TOKENS = modelLimits('local', '').outputTokens ?? 8192;
+
+const formatTokens = (n: number): string => n.toLocaleString('en-US');
+
+/** The one line that says which limits the local brain USES — from the store and the confirm flag, never the draft. */
+function localLimitsInUse(stored: LocalLimits | undefined, held: boolean): string {
+  const defaults = `Snug’s cautious defaults — ${formatTokens(LOCAL_UNDECLARED_WINDOW_TOKENS)} window / ${formatTokens(LOCAL_UNDECLARED_OUTPUT_TOKENS)} max output.`;
+  if (stored !== undefined && held) return `In use: ${defaults} The numbers in these fields are not used until you confirm the imported file’s settings above.`;
+  if (stored !== undefined) return `In use: ${formatTokens(stored.contextTokens)} window / ${formatTokens(stored.maxOutputTokens)} max output.`;
+  return `In use: ${defaults}`;
 }
 
 /**
