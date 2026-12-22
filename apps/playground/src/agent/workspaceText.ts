@@ -11,6 +11,8 @@
 //
 //   parseReadRequests     the reply's read block → at most three requests, strictly
 //   isPromptExample       whether those requests are the prompt's own example, sent back
+//   withoutReadRequests   the reply with what its read block ASKS set aside — a request is never
+//                         a change — and `holdsPage`, asked of what is left beside the block
 //   answerReadRequests    each request → the read tool's own text, inside the room it is given
 //   renderTextWorkspaceBlock / textWorkspaceRungs
 //                         the block, and the rungs the seat's ladder gains below "whole"
@@ -118,18 +120,90 @@ function requestOf(line: string): ReadRequestLine {
  * nothing but a fence closes the block, so a search text may hold one.
  */
 export function parseReadRequests(reply: string): ReadRequests | undefined {
+  const block = readBlockOf(reply);
+  if (block === undefined) return undefined;
+  return { lines: block.asked.slice(0, READ_REQUESTS_MAX).map(({ line }) => requestOf(line)), dropped: Math.max(0, block.asked.length - READ_REQUESTS_MAX) };
+}
+
+/** A reply's read block, where it stands in the reply. */
+interface ReadBlock {
+  /** Every line of the reply. */
+  text: string[];
+  /** The line its fence opens on, and the line that closes it — the number of lines, when the reply ended first. */
+  open: number;
+  close: number;
+  /** The lines between the two that hold anything, edges trimmed, each with its place. */
+  asked: { at: number; line: string }[];
+}
+
+/** The ONE reading of where a reply's read block is — its FIRST fenced block labelled for reads — or `undefined` when it has none, or an empty one. */
+function readBlockOf(reply: string): ReadBlock | undefined {
   const text = reply.split(/\r?\n/);
   const open = text.findIndex((line) => FENCE_OPEN.test(line));
   if (open === -1) return undefined;
   const ticks = FENCE_OPEN.exec(text[open]!)![1]!.length;
-  const close = new RegExp(`^[ \\t]*\`{${ticks},}[ \\t]*$`);
-  const asked: string[] = [];
-  for (let i = open + 1; i < text.length && !close.test(text[i]!); i++) {
-    const line = text[i]!.trim();
-    if (line !== '') asked.push(line);
+  const closes = new RegExp(`^[ \\t]*\`{${ticks},}[ \\t]*$`);
+  const asked: ReadBlock['asked'] = [];
+  let close = open + 1;
+  for (; close < text.length && !closes.test(text[close]!); close++) {
+    const line = text[close]!.trim();
+    if (line !== '') asked.push({ at: close, line });
   }
-  if (asked.length === 0) return undefined;
-  return { lines: asked.slice(0, READ_REQUESTS_MAX).map(requestOf), dropped: Math.max(0, asked.length - READ_REQUESTS_MAX) };
+  return asked.length === 0 ? undefined : { text, open, close, asked };
+}
+
+/**
+ * A READ BLOCK'S OWN REQUESTS ARE NEVER A CHANGE (slice 12 fix 2, ruling 2). A request names text
+ * of the app, and that text can look like a change sent outside the turn's frame: `search
+ * <!DOCTYPE html>` and `search </html>` are two requests, not a page. So before a reply is asked
+ * whether it sent code outside the frame, what its read block ASKS is set aside: the two fence
+ * lines and every line between them that is a request — the lines past the limit too, which are
+ * counted and never read. The reply's other lines come back, in order (joined by `\n`).
+ *
+ * A line between the fences that is NO request — one the parser refuses by name — is not the
+ * block's to ask, and stays: a change a model wrote inside the read fence is read, and counted,
+ * like the same lines beside it. A reply with no read block is returned as it is.
+ *
+ * The block is found by the parser's own reading (`readBlockOf`), and a line is a request by the
+ * parser's own rule (`requestOf`): the two cannot disagree about what was asked. This only ever
+ * REMOVES lines from what is asked a question; nothing is run and nothing is applied from it.
+ */
+export function withoutReadRequests(reply: string): string {
+  const block = readBlockOf(reply);
+  if (block === undefined) return reply;
+  const requests = new Set(block.asked.filter(({ line }) => requestOf(line).kind !== 'refused').map(({ at }) => at));
+  return block.text.filter((_line, at) => at !== block.open && at !== block.close && !requests.has(at)).join('\n');
+}
+
+// One doctype, the opening of any tag, a closing `</html>` — each found by a pattern that reads
+// forward once (the reply is model output of any size: nothing here can be made to backtrack).
+const DOCTYPE = /<!doctype\s+html/gi;
+const HTML_CLOSE = /<\/html\s*>/gi;
+const TAG_OPEN = /<[a-z]/gi;
+
+/**
+ * Whether `text` holds a PAGE, and not only the words that name one: a doctype, then — before the
+ * last `</html>` that follows it — the opening of some tag. "The file opens with <!DOCTYPE html>
+ * and closes with </html>" names the two ends of a page and holds nothing of one.
+ *
+ * Asked of what stands BESIDE a read block (slice 12 fix 2, ruling 2): a model that asks to read
+ * and says a word about the file has not sent a change. It errs toward a page — any tag between
+ * the first doctype and the last `</html>` makes one, so words that also name a tag are counted,
+ * and no page a model did send can be missed. A reply WITHOUT a read block is not asked this: it
+ * is counted as it always was (`extractAppChange`'s `unframed`).
+ */
+export function holdsPage(text: string): boolean {
+  DOCTYPE.lastIndex = 0;
+  const doctype = DOCTYPE.exec(text);
+  if (doctype === null) return false;
+  const from = doctype.index + doctype[0].length;
+  let last = -1;
+  HTML_CLOSE.lastIndex = from;
+  for (let close = HTML_CLOSE.exec(text); close !== null; close = HTML_CLOSE.exec(text)) last = close.index;
+  if (last === -1) return false;
+  TAG_OPEN.lastIndex = from;
+  const tag = TAG_OPEN.exec(text);
+  return tag !== null && tag.index < last;
 }
 
 /** Two lines of a read block ask for the same thing. (A refused line asks for nothing: it is never the same request as another.) */
@@ -156,9 +230,10 @@ function sameRequest(a: ReadRequestLine, b: ReadRequestLine): boolean {
  * line — is a request like any other.
  *
  * `parseReadRequests` does not ask: to the GRAMMAR the example is three well-formed requests, and
- * its test reads it from the prompt. The BUILDER asks, of the block it is about to answer: a reply
- * whose block is the example is read as prose — nothing is answered, no round is spent — as a
- * parroted frame is never installed.
+ * its test reads it from the prompt. The BUILDER asks, of the block it is about to answer: a block
+ * that is the example is not answered — it shows no window and spends no round, as a parroted
+ * frame is never installed. It is not the turn's answer either (slice 12 fix 2, ruling 1): the
+ * model is still asking, and is told what the block was in the act's one extra call.
  */
 export function isPromptExample(requests: ReadRequests): boolean {
   // With nothing in its slots the prompt holds one block labelled for reads: its example.

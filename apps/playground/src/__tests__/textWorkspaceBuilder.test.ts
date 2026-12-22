@@ -114,7 +114,7 @@ const exampleOf = (request: AdapterRequest): string => {
  * was, how to ask, or to send the change. They are code, not a prompt of the store — pinned here.
  */
 const EXAMPLE_REMINDER =
-  'Earlier in this turn your reply held a read block that is, line for line, the example in this turn’s instructions. It was read as a copy of that example, not as a request: nothing was shown for it, and it used no round of requests. If you need to see code and a round of requests is left, send ONE read block of your own, different from the example, asking by a name exactly as the app’s map shows it or by line numbers of the file. Otherwise make the change now, in this turn’s reply frame — or, if no change is asked for or it cannot be made, say so plainly.';
+  'The read block in your earlier reply was the instructions’ own example, line for line, so it was not answered and used no round. If a round of requests is left, ask in a block of your own, by a name exactly as the app’s map shows it or by line numbers of the file. Otherwise send the change now.';
 /** …and what joins it to the frame’s own words, where the same reply sent a change that could not be read. */
 const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
 
@@ -642,9 +642,11 @@ describe('a parroted example is answered with a reminder — not with silence, a
     expect(EXAMPLE_REMINDER).not.toContain('<');
     expect(EXAMPLE_REMINDER).not.toContain('‹');
     // What the ruling asks the words to say: what the block was, how to ask, or to send the change.
-    expect(EXAMPLE_REMINDER).toMatch(/the example in this turn’s instructions/);
-    expect(EXAMPLE_REMINDER).toMatch(/by a name exactly as the app’s map shows it or by line numbers of the file/);
-    expect(EXAMPLE_REMINDER).toMatch(/make the change now, in this turn’s reply frame/);
+    expect(EXAMPLE_REMINDER).toMatch(/was the instructions’ own example, line for line, so it was not answered and used no round\./);
+    expect(EXAMPLE_REMINDER).toMatch(/ask in a block of your own, by a name exactly as the app’s map shows it or by line numbers of the file\./);
+    expect(EXAMPLE_REMINDER).toMatch(/Otherwise send the change now\.$/);
+    // …and short: no longer than a refused frame is told of itself — on the in-browser model's seat, what is said here is taken from the next window.
+    expect(EXAMPLE_REMINDER.length).toBeLessThanOrEqual(300);
   });
 
   it('(b) a model that parrots the example on EVERY reply is called twice and never a third time: the reminder is the act’s one extra call, and the turn ends as still asking — an attempt that ended early, the not-changed notice, a retry', async () => {
@@ -721,7 +723,7 @@ describe('a parroted example is answered with a reminder — not with silence, a
     expect(requests).toHaveLength(4);
     expect(requests.map(roundsLeft)).toEqual([2, 1, 0, 0]);
     expect(lastError(requests[3]!)).toBe(EXAMPLE_REMINDER);
-    expect(EXAMPLE_REMINDER).toContain('If you need to see code and a round of requests is left,');
+    expect(EXAMPLE_REMINDER).toContain('If a round of requests is left, ask');
     expect(codeRead(requests[3]!)).toContain(NEED); // rebuilt with the windows the two real rounds had shown
     expect(result).toMatchObject({ outcome: { status: 'changed', version: 2 } });
   });
@@ -1063,5 +1065,24 @@ describe('the in-browser model: its seat is its own context window', () => {
       expect(own.promptBytes(request.system, request.messages)).toBeLessThanOrEqual(own.maxPromptBytes);
     }
     expect(codeRead(requests[1]!)).toContain('function step3(value) {');
+  });
+
+  it('the likeliest parrot is this model: its reminder is a call like any other — inside the window by the window’s own count, a map still in it — and short enough that the request it then makes is still shown code', async () => {
+    const parrot: MockScriptEntry = (request) => ({ text: `Let me look first.\n${exampleOf(request)}` });
+    const { requests, result, db, appId } = await run([parrot, asks('read step3'), edits([[NEED, PUT]]), { text: 'never' }], { seat: 'own', history: [] });
+    expect(requests).toHaveLength(3);
+    for (const request of requests) {
+      expect(isTextWorkspace(request)).toBe(true);
+      expect(request.system).not.toContain(PAD_MARK);
+      expect(own.promptBytes(request.system, request.messages)).toBeLessThanOrEqual(own.maxPromptBytes);
+    }
+    expect(lastError(requests[1]!)).toBe(EXAMPLE_REMINDER);
+    expect(mapOf(requests[1]!)).not.toBe('');
+    expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
+    // The words are taken from the room a window is shown in: said at twice the length they leave none on this seat (the no-room sentence).
+    expect(codeRead(requests[2]!)).toContain(NEED);
+    expect(codeRead(requests[2]!)).not.toMatch(/Error: /);
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'changed', version: 2 } });
   });
 });

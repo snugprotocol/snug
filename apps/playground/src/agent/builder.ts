@@ -36,7 +36,7 @@ import {
   type UnchangedReason,
 } from './turnOutcome.js';
 import { extractAppChange, renderReplyFrame, WEBLLM_BUILD_SUFFIX, type AppChange, type ReplyFrameForm } from './webllm/appHtml.js';
-import { TEXT_WORKSPACE, answerReadRequests, isPromptExample, parseReadRequests, roundsLeftFor, textWorkspaceRungs, type ReadRequests } from './workspaceText.js';
+import { TEXT_WORKSPACE, answerReadRequests, holdsPage, isPromptExample, parseReadRequests, roundsLeftFor, textWorkspaceRungs, withoutReadRequests, type ReadRequests } from './workspaceText.js';
 import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, WORKSPACE_CAPS, fillWorkspacePrompt, type HandoffCause } from './workspaceTools.js';
 
 export { CHECKING_UPDATE_ACTIVITY, type BuildOutcome, type BuildStopReason } from './turnOutcome.js';
@@ -172,9 +172,10 @@ export type BuildResult =
 
 /**
  * What ONE user act may spend on each KIND of extra call (AC5): a tooled brain's repair rounds on
- * a held draft; a tool-free brain's ONE extra call — for a reply its frame could not read OR a
- * held draft, never both; and the one follow-up of a classified change request that ended with no
- * version. These are caps INSIDE the act's one pool (AC17, `ACT_PINS` in `turnHarness.ts`): every
+ * a held draft; a tool-free brain's ONE extra call — for a reply its frame could not read, a
+ * request to read made with no round left or with the prompt's own example for a block (AC20), OR
+ * a held draft: one of them, never two; and the one follow-up of a classified change request that
+ * ended with no version. These are caps INSIDE the act's one pool (AC17, `ACT_PINS` in `turnHarness.ts`): every
  * one of these calls is a segment drawn from it, as a handoff and an overflow retry are, so a turn
  * that has spent its segments on handoffs has none left for a repair — the bounds never stack.
  */
@@ -372,6 +373,36 @@ export const ACT_ALLOWANCE_SPENT_CODE = 'ACT_ALLOWANCE_SPENT';
 const NO_ROUNDS_LEFT = 'Your reply asked to see more of the app, and this turn has no rounds of requests left: nothing more can be shown. Make the change now with what you were shown, in this turn’s reply frame — or say plainly why it cannot be made.';
 /** …and what the turn says when it ends there. */
 const STILL_ASKING = 'the model was still asking to see parts of the app when this request had used the model calls it may make';
+/**
+ * A PARROTED EXAMPLE IS ANSWERED WITH A REMINDER (slice 12 fix 2, ruling 1) — what a tool-free
+ * brain is told when the read block it sent is the prompt's own example, copied: what the block
+ * was, how to ask, or to send the change. Host words, in code like the sentence for a request made
+ * with no round left, and carried the same way (the follow-up's own block): they hold no tag a
+ * prompt's block would defang, and nothing of the app. They are worded to be true wherever they
+ * are sent: with a round left or none (they ask for a request only "if a round of requests is
+ * left", and the block states the number); again on the call rebuilt after a round ("your earlier
+ * reply"); and of a block that asked, in earnest, for exactly what the example asks — it is told
+ * why it was not answered, and can ask in another way. And they are SHORT: on the in-browser
+ * model's seat every character said here is taken from the window a request made next is shown.
+ */
+const PARROTED_EXAMPLE =
+  'The read block in your earlier reply was the instructions’ own example, line for line, so it was not answered and used no round. If a round of requests is left, ask in a block of your own, by a name exactly as the app’s map shows it or by line numbers of the file. Otherwise send the change now.';
+/** …and what joins those words to the frame's own, where the same reply sent a change the frame could not read. */
+const CHANGE_BESIDE_EXAMPLE = 'The same reply also sent a change, which was not applied:';
+
+/**
+ * A READ BLOCK'S OWN REQUESTS ARE NEVER A CHANGE (slice 12 fix 2, ruling 2). Whether a reply sent
+ * code OUTSIDE the turn's frame — lines that are nearly lines of the frame, or a page — asked of
+ * `beside`: a map call's reply with what its read block asks set aside (`withoutReadRequests`).
+ * `search <!DOCTYPE html>` and `search </html>` are requests; and words that only NAME a doctype
+ * and a closing tag are not a page (`holdsPage`). Everything else outside the block is counted as
+ * it was: a marker line without the token, a bare page — and a change written inside the fence,
+ * which is no request.
+ */
+function sentOutsideFrame(beside: string, token: FrameToken, form: ReplyFrameForm): boolean {
+  const read = readFramedReply(beside, token, form);
+  return read.kind !== 'nothing' || read.unframedMarkers || holdsPage(beside);
+}
 
 /**
  * THE MISS SAYS HOW TO EDIT A DEFANGED LINE (slice 12 fix 1, ruling 5). App code that holds one of
@@ -840,54 +871,75 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       const readReply = async (called: Extract<Called, { sent: true }>): Promise<Unread | undefined> => {
         if (!called.result.ok || called.token === undefined || called.form === undefined) return undefined;
         const { token, form } = called;
+        const reply = called.result.text;
         const natural = called.stop === 'end';
         reading.askedPast = false;
-        const change = extractAppChange(called.result.text, tracked?.html(), token, form);
+        const change = extractAppChange(reply, tracked?.html(), token, form);
+        /** The read block of a map call's reply (AC20), whatever becomes of it below. */
+        const block = called.mapped && tracked !== undefined ? parseReadRequests(reply) : undefined;
         // THE REPLY SENT A CHANGE — this brain's file call (slice 6, ruling 1) — unless it holds
         // nothing of one: a plain answer, a question, read requests alone. Counted HERE, as the
         // reply is received and before anything decides what becomes of the change: whether it can
         // be read, whether it lands — and whether read requests beside it are answered in its
         // place (slice 12 fix 1, ruling 1). A change dropped for the requests beside it is an
         // attempt like any other; uncounted, the next reply's "done" stood with no notice.
-        const sentChange = !(change.kind === 'miss' && change.reason === 'none');
+        //
+        // A READ BLOCK'S OWN REQUESTS ARE NEVER A CHANGE (slice 12 fix 2, ruling 2). Lines under
+        // this call's token are the frame's wherever they stand, and count as they did. But code
+        // sent OUTSIDE the frame is told by what text merely looks like — and a request's text can
+        // look like anything in the app: so, of a reply that holds a read block, that one question
+        // is asked with what the block asks set aside (`sentOutsideFrame`).
+        const unframed = change.kind === 'miss' && change.reason === 'unframed';
+        const sentChange = !(change.kind === 'miss' && change.reason === 'none') && (!unframed || block === undefined || sentOutsideFrame(withoutReadRequests(reply), token, form));
         if (sentChange) act.fileCalls += 1;
+        /**
+         * What a later call is told of a change this reply sent and the frame did not take, in the
+         * words of ITS OWN token. (An edit that did not apply is told with the nearest lines of the
+         * real file — `describeEditFailure` — and, where a store tag is shown defanged on them or
+         * was copied so, with how to edit such a line.)
+         */
+        const toldOf = (miss: Extract<AppChange, { kind: 'miss' }>): ((fresh: FrameToken) => string) => {
+          const blocks = parseEditBlocks(reply, token, form).edits;
+          return (fresh) => {
+            if (miss.fault !== undefined) return describeReplyFault(miss.fault, fresh, form);
+            const told = miss.message.split(token).join(fresh);
+            return missedOnDefangedTag(told, blocks) ? `${told} ${DEFANGED_TAG_HINT}` : told;
+          };
+        };
         // A TEXT-WORKSPACE REPLY IS A READ REQUEST OR A CHANGE, NEVER BOTH (AC20). The read block is
         // looked for first — nothing outside a framed unit is otherwise read — and it yields only to
         // a frame that reads as a complete, counted change: a frame that is damaged, cut or
         // miscounted applies nothing, and the requests beside it are answered instead. A reply a
         // limit cut is not answered at all: it ends the turn, as every cut tool-free reply does.
-        if (called.mapped && natural && tracked !== undefined) {
-          const block = parseReadRequests(called.result.text);
-          // A PARROTED EXAMPLE IS NOT A REQUEST (slice 12 fix 1, ruling 3): a block whose requests
-          // are the prompt's own example is prose — it is not answered and spends no round — and
-          // the reply is read below like any reply without a read block.
-          const asked = block !== undefined && !isPromptExample(block) ? block : undefined;
-          if (asked !== undefined && readFramedReply(called.result.text, token, form).kind !== 'edits') {
-            // (`roundsLeftFor` is what this call's block stated: a round is answered only if it said one was left.)
-            if (roundsLeftFor(allowance.spent.segments, reading.roundsUsed) > 0) return { reason: 'no-change', asked };
+        if (block !== undefined && natural && readFramedReply(reply, token, form).kind !== 'edits') {
+          if (isPromptExample(block)) {
+            // A PARROTED EXAMPLE IS NOT A REQUEST (slice 12 fix 1, ruling 3) — AND NOT AN ANSWER
+            // (fix 2, ruling 1). A block whose requests are the prompt's own example shows no
+            // window and spends no round; but read as prose it ended the turn there, a raw block
+            // for an answer and no notice. The model is STILL ASKING: the act's one extra call
+            // tells it what the block was — and, where the same reply sent a change the frame
+            // could not read, that too, as it was always told. With that call spent, or answered
+            // the same way, the turn ends as every turn still asking does: mid-work, and saying so.
             reading.askedPast = true;
-            return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words: () => NO_ROUNDS_LEFT, form } };
+            const beside = sentChange && change.kind === 'miss' ? toldOf(change) : undefined;
+            const words = (fresh: FrameToken): string => (beside === undefined ? PARROTED_EXAMPLE : `${PARROTED_EXAMPLE} ${CHANGE_BESIDE_EXAMPLE} ${beside(fresh)}`);
+            return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words, form } };
           }
+          // (`roundsLeftFor` is what this call's block stated: a round is answered only if it said one was left.)
+          if (roundsLeftFor(allowance.spent.segments, reading.roundsUsed) > 0) return { reason: 'no-change', asked: block };
+          reading.askedPast = true;
+          return { reason: 'incomplete-reply', detail: STILL_ASKING, retry: { words: () => NO_ROUNDS_LEFT, form } };
         }
         if (!sentChange) return undefined; // a plain answer: no change was sent
         if (change.kind === 'miss') {
           if (change.reason === 'unchanged') return { reason: 'no-change' };
           // What the text shows of a cut is also what a model does on its own: the stop reason decides the name.
-          // (An edit that did not apply is told with the nearest lines of the real file — `describeEditFailure` —
-          // and, where a store tag is shown defanged on them or was copied so, with how to edit such a line.)
-          const miss = change;
-          const blocks = parseEditBlocks(called.result.text, token, form).edits;
-          const words = (fresh: FrameToken): string => {
-            if (miss.fault !== undefined) return describeReplyFault(miss.fault, fresh, form);
-            const told = miss.message.split(token).join(fresh);
-            return missedOnDefangedTag(told, blocks) ? `${told} ${DEFANGED_TAG_HINT}` : told;
-          };
-          return natural ? { reason: 'incomplete-reply', retry: { words, form } } : { reason: 'cut-off' };
+          return natural ? { reason: 'incomplete-reply', retry: { words: toldOf(change), form } } : { reason: 'cut-off' };
         }
         if (!natural) return { reason: 'cut-off' };
         try {
           if (tracked !== undefined) {
-            tracked.apply(change.html, change.kind === 'edits' ? { edits: parseEditBlocks(called.result.text, token, form).edits } : { title: change.title });
+            tracked.apply(change.html, change.kind === 'edits' ? { edits: parseEditBlocks(reply, token, form).edits } : { title: change.title });
             // The windows shown so far were cut from the file as it was: a later call is shown the
             // draft's — what was read is cut again from it (the ledger), never replayed stale.
             reading.windows = [];
@@ -969,7 +1021,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
           // ended at the act's allowance — did not finish: unless a version landed it says the app
           // was not changed, whatever the reply's words claim (slice 14, item 1).
           // So did a turn whose last reply was still asking to see the app when the host had no
-          // round, or no call, left to answer it in (AC20): the host ended it mid-work.
+          // round, or no call, left to answer it in (AC20) — or was asking with the prompt's own
+          // example for a block when the act's one reminder was spent: the host ended it mid-work.
           endedEarly: (toolOverride === undefined && (stop === 'max_tokens' || stop === 'context_window' || stop === 'allowance')) || reading.askedPast,
         };
       };
@@ -1209,6 +1262,8 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // ---- a tool-free reply the frame could not read: ONE more call, fresh and framed. It is
       // told what was wrong in the words of ITS OWN token (the old one named the old frame), and
       // does not carry the failed reply — the code it must change is in its context.
+      // (The same ONE call answers a reply that asked to read with no round left, and one whose
+      // read block was the prompt's own example — each told that instead, in the host's words.)
       const missed: Unread | undefined = unread;
       if (missed?.retry !== undefined && extraCalls < ACT_ALLOWANCE.toolFreeExtraCalls) {
         extraCalls += 1;
