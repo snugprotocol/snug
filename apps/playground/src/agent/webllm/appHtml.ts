@@ -9,7 +9,7 @@
 // tool path is documented in the task file (no KB consult round trip, no
 // schema_apply/app_doc_write in webllm mode).
 
-import { EDIT_BLOCK_MARKERS, applyEdits, describeEditFailure, describeReplyFault, scanReply } from '../edits.js';
+import { applyEdits, describeEditFailure, describeReplyFault, frameMarkers, scanReply, type FrameToken } from '../edits.js';
 
 /**
  * Appended to the builder system prompt on EVERY tool-free arm (after the base layers):
@@ -19,8 +19,9 @@ import { EDIT_BLOCK_MARKERS, applyEdits, describeEditFailure, describeReplyFault
  *
  * TASK-20261221-proven-updates AC7: a change may come back as edit blocks instead of the
  * whole file — a small brain re-emitting a 30 KB app loses its tail to the output cap. The
- * worked example is built from `EDIT_BLOCK_MARKERS`, and a test parses it with
- * `parseEditBlocks`, so the instruction and the parser cannot drift. It names no tool
+ * block grammar is NOT taught here: its marker lines carry a per-turn token (row 15), and a
+ * volatile token must never enter a cached system layer. This text only points at the frame;
+ * `renderReplyFrame` writes the frame itself into the turn's own text. It names no tool
  * (ADR-0066). Its bytes count against `HOST_BUILDER_SYSTEM_MAX_BYTES` (measured by the host
  * kit's `brains.test.ts`; the ceiling is not raised for it).
  */
@@ -31,16 +32,51 @@ HTML document (<!doctype html> through </html>; styles in <style>, logic in <scr
 a <title> naming the app) in ONE \`\`\`html fence; the host installs it. Keep any
 explanation brief and outside the fence.
 
-To change an app whose code you were shown, you may reply with edit blocks instead:
+When a message gives you a "Reply frame", follow it to the letter: it says how to end
+the reply, and how to send a small change as edit blocks instead of the whole file.`;
 
-${EDIT_BLOCK_MARKERS.search}
-exact lines from the current code
-${EDIT_BLOCK_MARKERS.divider}
-their replacement
-${EDIT_BLOCK_MARKERS.replace}
+/** What a turn's frame lets the model send: a whole document, edit blocks, or either. */
+export type ReplyFrameForm = 'document' | 'blocks' | 'either';
 
-Each SEARCH must match exactly one place; blocks apply in order, all or none.
-Send blocks or one complete document, never both.`;
+/**
+ * The reply grammar as ONE turn is taught it (AC7, row 15), for the caller to place in that
+ * turn's own text — the per-turn block, beside the app's code — and never in a cached system
+ * layer: the token is minted per turn (`mintFrameToken`) and read back by `extractAppChange`
+ * with the same token.
+ *
+ * `accepts` says what the turn may send: `'document'` for a turn with no code to edit (a first
+ * build), `'either'` for a change to an app whose whole code was shown, `'blocks'` where only
+ * parts of the code were shown and a whole document cannot be written from them. The reader
+ * does not depend on it: a framed whole document is always accepted.
+ *
+ * The token stands on marker lines only, and the end line stands once — so the text itself
+ * reads under `scanReply` as the one worked example it shows (pinned by test: the instruction
+ * and the parser cannot drift). It names no tool (ADR-0066).
+ */
+export function renderReplyFrame(token: FrameToken, accepts: ReplyFrameForm): string {
+  const markers = frameMarkers(token);
+  const closing = 'A reply without that last line counts as cut off, and nothing is installed. Write the END line once, and the token nowhere but on a marker line.';
+  if (accepts === 'document') {
+    return ['## Reply frame', '', 'After the closing fence of your HTML document, end the reply with this line, on its own:', '', markers.end, '', closing].join('\n');
+  }
+  const document =
+    accepts === 'either' ? ' Or send the complete document in one ```html fence, with the END line after its closing fence. Blocks or a document, never both.' : '';
+  return [
+    '## Reply frame',
+    '',
+    'To change the code you were shown, reply with edit blocks. Every marker line ends with this turn’s token, exactly as below; a marker line without it is read as plain text:',
+    '',
+    markers.search,
+    'exact lines from the current code',
+    markers.divider,
+    'their replacement',
+    markers.replace,
+    markers.end,
+    '',
+    `Each SEARCH part must match exactly one place; blocks apply in order, all or none. The END line comes after the last block.${document}`,
+    closing,
+  ].join('\n');
+}
 
 export interface ExtractedAppHtml {
   html: string;
@@ -57,27 +93,36 @@ function titleOf(html: string): string {
  * fenced, plain-fenced or bare (small models forget fences); a model that revises itself
  * mid-reply means the last one. `undefined` for prose and snippets, and for any reply that is
  * not a complete change (`scanReply`'s fault): one that ends inside a document — even after a
- * complete earlier draft, which is never installed in its place — or holds a damaged edit
- * block. A document is read as HTML reads it and edit-block bodies are never searched for
- * one (edits.ts, the reply grammar).
+ * complete earlier draft, which is never installed in its place. A document is read as HTML
+ * reads it (edits.ts, the reply grammar).
+ *
+ * With the turn's `token` the reply is read as FRAMED: no document without its end line, and
+ * none when the reply also holds edit blocks. Without one — today's caller, a brain that was
+ * given no frame — only a whole document is read, as before the frame.
  */
-export function extractAppHtml(text: string): ExtractedAppHtml | undefined {
-  const { documents } = scanReply(text);
+export function extractAppHtml(text: string, token?: FrameToken): ExtractedAppHtml | undefined {
+  const { documents } = scanReply(text, token);
   const html = documents[documents.length - 1];
   return html === undefined ? undefined : { html, title: titleOf(html) };
 }
 
 /**
- * What a tool-free reply changes (AC7), for the tool-free arm to hand to the sink:
+ * What a tool-free reply changes (AC7), for the tool-free arm to hand to the sink. `token` is
+ * the frame token the turn was given (`mintFrameToken`, taught by `renderReplyFrame`):
  *
  * - `document` — a complete document (still accepted for every change);
  * - `edits` — the current code with the reply's edit blocks applied (the same engine, ladder
- *   and atomicity as the `artifact_edit` tool);
+ *   and atomicity as the `artifact_edit` tool). Only a FRAMED reply has edit blocks: without
+ *   a token none is read;
  * - `miss` — NAMED, and nothing is applied:
  *   - `none`: no change found — prose, a snippet, a mention of `<!doctype html>`;
- *   - `cut-off`: the reply is NOT A COMPLETE CHANGE — it ended inside a document, a block or
- *     the opening of one (even after a complete earlier draft, even after complete blocks), or
- *     an edit block is damaged (a marker line missing, repeated, out of order or garbled).
+ *   - `cut-off`: the reply is NOT A COMPLETE CHANGE. Framed: it has no end line (whatever
+ *     else it parses as — whole blocks, a whole draft), an edit block is damaged (a marker
+ *     line missing, repeated, out of order, garbled or without its token), the end line came
+ *     inside a block or a document, or it holds edit blocks AND a whole document. Unframed: it
+ *     ended inside a document or on the opening of one, even after a complete earlier draft.
+ *     Either way: a document starts inside one that never reached its `</html>` and was not
+ *     plainly abandoned (a page that shows an unescaped sample document) — never a merge.
  *     `message` says which and on what line. The name is the reply's state, not its cause:
  *     whether the output limit cut it is the turn's stop reason, which this reader does not see;
  *   - `edits-failed`: a block did not apply — the message quotes the nearest lines;
@@ -86,11 +131,14 @@ export function extractAppHtml(text: string): ExtractedAppHtml | undefined {
  *
  *   `message` is for the model's repair turn and names no tool.
  *
- * Edit blocks win over a document in the same reply (the instruction asks for one or the
- * other). Their bodies are text: a block whose SEARCH holds `<!doctype html` is not a document.
+ * ONE RULE for blocks and a document in one framed reply: it is refused (`cut-off`), never
+ * read as one of the two. Block bodies are text: a block whose SEARCH part holds
+ * `<!doctype html` is not a document.
  *
- * A cut BETWEEN two units — after a whole block, after a whole draft — is a finished reply as
- * far as its text goes, and is answered as one. The caller holds the stop reason.
+ * Read with a token, a cut is always seen: every prefix of a framed reply that stops short of
+ * its end line is `cut-off`. Read WITHOUT one, a cut between two documents — after a whole
+ * draft — is a finished reply as far as its text goes, and is answered as one; only the turn's
+ * stop reason tells. That is the case the frame closes.
  */
 export type AppChange =
   | { kind: 'document'; html: string; title: string }
@@ -108,9 +156,9 @@ const MISS_MESSAGES: Record<Exclude<AppChangeMiss, 'edits-failed'>, string> = {
 
 const miss = (reason: Exclude<AppChangeMiss, 'edits-failed'>): AppChange => ({ kind: 'miss', reason, message: MISS_MESSAGES[reason] });
 
-export function extractAppChange(reply: string, currentHtml: string | undefined): AppChange {
-  const scan = scanReply(reply);
-  if (scan.fault !== undefined) return { kind: 'miss', reason: 'cut-off', message: describeReplyFault(scan.fault) };
+export function extractAppChange(reply: string, currentHtml: string | undefined, token?: FrameToken): AppChange {
+  const scan = scanReply(reply, token);
+  if (scan.fault !== undefined) return { kind: 'miss', reason: 'cut-off', message: describeReplyFault(scan.fault, token) };
   if (scan.edits.length > 0) {
     if (currentHtml === undefined) return miss('no-current');
     const applied = applyEdits(currentHtml, scan.edits);
@@ -120,6 +168,6 @@ export function extractAppChange(reply: string, currentHtml: string | undefined)
   }
   const html = scan.documents[scan.documents.length - 1];
   if (html !== undefined) return html === currentHtml ? miss('unchanged') : { kind: 'document', html, title: titleOf(html) };
-  // No unit at all. An ```html fence the reply ends in was going to hold one.
-  return scan.openFence === 'html' ? miss('cut-off') : miss('none');
+  // No change at all. An unframed reply that ends in an ```html fence was going to hold one.
+  return token === undefined && scan.openFence === 'html' ? miss('cut-off') : miss('none');
 }
