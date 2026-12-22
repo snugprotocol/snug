@@ -7,13 +7,21 @@
 //   list never move and each request's messages extend the previous request's — so the provider's
 //   prompt cache keeps reading, and a replayed thinking block stays valid.
 //
-//   A HANDOFF BETWEEN SEGMENTS. When the conversation crosses the handoff line (prompt tokens the
-//   provider counted, else a calibrated estimate), when a reply is cut by the output limit, or
-//   when the provider refuses a request for its size, the segment ENDS and the next one starts
-//   from a single host-written message — the handoff note — under a per-turn block rebuilt from
-//   the draft. Nothing of the old transcript is replayed. The draft carries every edit. A cut
-//   reply ends its segment even when the act has no segment left to hand it to: the act ends
-//   there, and the reply is not sent back.
+//   A HANDOFF BETWEEN SEGMENTS. When the conversation has grown past the handoff line and past
+//   its own first request by the growth margin, or its next request would not fit the window
+//   (`endsSegment` in `contextBudget.ts` — prompt tokens the provider counted, else a calibrated
+//   estimate), when a reply is cut by the output limit, or when the provider refuses a request
+//   for its size, the segment ENDS and the next one starts from a single host-written message —
+//   the handoff note — under a per-turn block rebuilt from the draft. Nothing of the old
+//   transcript is replayed. The draft carries every edit. A cut reply ends its segment even when
+//   the act has no segment left to hand it to: the act ends there, and the reply is not sent back.
+//
+//   THE LINE IS ABOUT WHAT A CONVERSATION ADDS (slice 19). A segment's first request — the
+//   instructions, the tools, the map, one message — costs about 9,000 tokens whatever the window.
+//   Compared whole with a line that is a share of the window, it is over the line before any
+//   conversation exists on a window under about 24,000 tokens, and every round trip was then
+//   handed off with its tool result unread. So a segment that has made one round trip always
+//   makes a second, and after that ends at the line only once it has added the growth margin.
 //
 //   ONE ALLOWANCE PER USER ACT. Every segment of the act — the first call, a handoff, an overflow
 //   retry, a repair round, the follow-up, a lane's hand-over to the builder — draws from one pool
@@ -43,9 +51,9 @@ import {
 } from '@snugprotocol/adapters';
 import { APP_DOC_WRITE_TOOL_NAME, RUNTIME_CONTRACT_WRITE_TOOL_NAME, SCHEMA_APPLY_TOOL_NAME } from '@snugprotocol/knowledge';
 
-import { estimateTokens } from './contextBudget.js';
+import { endsSegment, estimateTokens } from './contextBudget.js';
 import { applyEdits, type EditOp } from './edits.js';
-import { APP_READ_TOOL_NAME, fillWorkspacePrompt, readApp, type HandoffCause } from './workspaceTools.js';
+import { APP_READ_TOOL_NAME, APP_SEARCH_TOOL_NAME, fillWorkspacePrompt, readApp, searchApp, type HandoffCause } from './workspaceTools.js';
 
 /**
  * What ONE user act may spend (AC17) — each pinned by a test (`turnHarnessBuilder.test.ts`).
@@ -143,8 +151,14 @@ export const HARNESS_LIMITS = {
   effectsSharePct: 10,
   /** The share of the note for the windows last read, re-cut from the draft. */
   readsSharePct: 40,
-  /** How many recent reads are remembered for re-cutting. */
+  /** How many recent reads and searches are remembered for re-cutting. */
   readsKept: 6,
+  /**
+   * A search carried into a note is run again on the draft and says WHERE: the matching lines, at
+   * their current numbers, with no lines around them — eight places, which is what a model follows
+   * up before it would search again anyway. (A read shows; a search locates.)
+   */
+  searchHits: 8,
   /** One schema statement in the note. */
   statementChars: 400,
   /**
@@ -154,6 +168,11 @@ export const HARNESS_LIMITS = {
    */
   failingLinesBefore: 14,
   failingLinesAfter: 6,
+  /**
+   * The room a fresh conversation's note leaves for the map at the least: the one-line summary
+   * every file's map can be coarsened to (about a hundred characters) fits in this.
+   */
+  mapFloorChars: 160,
   /**
    * Where halving starts when a provider refuses a reply size it does not name and the turn's
    * limits state no output cap: the smallest cap any adapter kind asks for by default (the local
@@ -273,10 +292,14 @@ function movedWindow(window: LineWindow, span: LineSpan): LineWindow | undefined
   return moved.endLine >= moved.startLine ? moved : undefined;
 }
 
+/** What the model looked at, kept as its INPUT: a read by name or by lines, or a search by its literal text. */
 interface RememberedRead {
   name?: string;
   startLine?: number;
   endLine?: number;
+  /** A search: the literal text it looked for. */
+  pattern?: string;
+  ignoreCase?: true;
 }
 
 /**
@@ -286,7 +309,7 @@ interface RememberedRead {
 export interface ActLedger {
   /** A change reached the draft: `step` is the tool's own input (`edits`), or a whole-file write. */
   noteChange(before: string, after: string, step: { edits?: readonly EditOp[]; title?: string } | undefined): void;
-  /** A tool was called: reads are remembered so their windows can be cut again later. */
+  /** A tool was called: reads and searches are remembered — by their input — so they can be cut, or run, again later. */
   noteToolCall(name: string, input: Record<string, unknown>): void;
   /** A tool answered: a schema statement, a doc or a contract that was accepted is an effect. */
   noteToolResult(name: string, input: Record<string, unknown>, output: string): void;
@@ -301,7 +324,13 @@ export interface ActLedger {
   /** The edit ledger, oldest first; when it does not fit `maxChars` the oldest are counted, not listed. */
   changes(maxChars: number): string;
   effects(maxChars: number): string;
-  /** The windows last read, cut again from `html` as it is now — names where a read was by name; by lines, the lines of the read that are still there, moved by every later edit (one whose lines are all gone is not shown). */
+  /**
+   * The windows last read, cut again from `html` as it is now — names where a read was by name; by
+   * lines, the lines of the read that are still there, moved by every later edit (one whose lines
+   * are all gone is not shown) — and the searches last made, RUN again on `html`, so the places
+   * they name are at current line numbers (slice 19: a fresh context does not have to search
+   * again). In the order they were made, the newest kept while they fit.
+   */
   reads(html: string, room: { maxChars: number; maxResultChars: number }): string;
 }
 
@@ -343,20 +372,25 @@ export function createActLedger(): ActLedger {
         }
       } else {
         changes.push(`whole-file write — ${after.length.toLocaleString('en-US')} characters${step?.title !== undefined ? `, titled ${side(step.title)}` : ''}`);
-        // Line numbers from before a rewrite name nothing now; a name still does.
-        reads = reads.filter((read) => read.name !== undefined);
+        // Line numbers from before a rewrite name nothing now; a name still does, and so may a search's text.
+        reads = reads.filter((read) => read.name !== undefined || read.pattern !== undefined);
       }
     },
     noteToolCall(name, input) {
-      if (name !== APP_READ_TOOL_NAME) return;
+      if (name !== APP_READ_TOOL_NAME && name !== APP_SEARCH_TOOL_NAME) return;
       const read: RememberedRead =
-        typeof input.name === 'string' && input.name !== ''
-          ? { name: input.name }
-          : typeof input.startLine === 'number' && Number.isSafeInteger(input.startLine) && input.startLine > 0
-            ? { startLine: input.startLine, endLine: typeof input.endLine === 'number' && Number.isSafeInteger(input.endLine) && input.endLine >= input.startLine ? input.endLine : input.startLine + 120 }
-            : {};
-      if (read.name === undefined && read.startLine === undefined) return;
-      const same = (other: RememberedRead): boolean => other.name === read.name && other.startLine === read.startLine && other.endLine === read.endLine;
+        name === APP_SEARCH_TOOL_NAME
+          ? typeof input.pattern === 'string' && input.pattern !== ''
+            ? { pattern: input.pattern, ...(input.ignoreCase === true ? { ignoreCase: true as const } : {}) }
+            : {}
+          : typeof input.name === 'string' && input.name !== ''
+            ? { name: input.name }
+            : typeof input.startLine === 'number' && Number.isSafeInteger(input.startLine) && input.startLine > 0
+              ? { startLine: input.startLine, endLine: typeof input.endLine === 'number' && Number.isSafeInteger(input.endLine) && input.endLine >= input.startLine ? input.endLine : input.startLine + 120 }
+              : {};
+      if (read.name === undefined && read.startLine === undefined && read.pattern === undefined) return;
+      const same = (other: RememberedRead): boolean =>
+        other.name === read.name && other.startLine === read.startLine && other.endLine === read.endLine && other.pattern === read.pattern && other.ignoreCase === read.ignoreCase;
       reads = [...reads.filter((other) => !same(other)), read].slice(-HARNESS_LIMITS.readsKept);
     },
     noteToolResult(name, input, output) {
@@ -391,8 +425,13 @@ export function createActLedger(): ActLedger {
       for (let i = reads.length - 1; i >= 0; i--) {
         const read = reads[i]!;
         if (left < 600) break; // `readApp` never answers in less (`WORKSPACE_CAPS.minResultChars`)
-        const text = readApp(html, read.name !== undefined ? { name: read.name } : { startLine: read.startLine, endLine: read.endLine }, { maxResultChars: Math.min(room.maxResultChars, left) });
-        if (/^Error\b/.test(text)) continue; // a name the draft no longer has, a line past its end
+        const cap = { maxResultChars: Math.min(room.maxResultChars, left) };
+        const text =
+          read.pattern !== undefined
+            ? // A search is asked again of the draft, for the places alone: no lines around them, a few hits.
+              searchApp(html, { pattern: read.pattern, contextLines: 0, maxHits: HARNESS_LIMITS.searchHits, ...(read.ignoreCase === true ? { ignoreCase: true } : {}) }, cap)
+            : readApp(html, read.name !== undefined ? { name: read.name } : { startLine: read.startLine, endLine: read.endLine }, cap);
+        if (/^Error\b/.test(text)) continue; // a name the draft no longer has, a line past its end, a pattern the tool refuses
         if (text.length > left) continue;
         shown.unshift(text);
         left -= text.length + 2;
@@ -502,8 +541,18 @@ export interface TurnSegment {
 
 /** The numbers the runner reads before each segment and at each yield check — a provider's refusal may lower them mid-act. */
 export interface HarnessNumbers {
-  /** Prompt tokens at which the next call starts a fresh context; absent → no line. */
+  /** The handoff line, in prompt tokens (`SegmentLimits.handoffTokens`); absent → no line. */
   handoffTokens: number | undefined;
+  /** What a conversation may add to its own first request before the line ends it (`SegmentLimits.growthTokens`); absent → nothing: the line alone. */
+  growthTokens?: number | undefined;
+  /** The most a request may measure and still be sent (`SegmentLimits.fitTokens`); absent → no window is known. */
+  fitTokens?: number | undefined;
+  /**
+   * The most characters a request may hold once a provider has REFUSED one for its size in this
+   * act — what the refusal showed would fit, and always less than the request it refused (slice
+   * 19, rule 4). Absent → none was refused.
+   */
+  ceilingChars?: number | undefined;
   /** Characters a token, for sizes no provider has counted. */
   charsPerToken: number;
   /** A lowered output cap for every further request of the act; absent → the adapter's own. */
@@ -540,9 +589,11 @@ export interface RunBuilderTurnOptions {
   /**
    * A provider refused a request, or stopped a reply, for a limit: lower the budget before `next`
    * is asked. `filledTokens` is what the refused request measured (with the reply, when it was the
-   * reply that stopped) — the window is no larger than that, whatever was assumed of it.
+   * reply that stopped) — the window is no larger than that, whatever was assumed of it — and
+   * `sentChars` the same in characters, as sent: with the limit the provider named, what the
+   * refusal shows about characters per token.
    */
-  onLimit?: (limit: LimitHit, filledTokens: number) => void;
+  onLimit?: (limit: LimitHit, filledTokens: number, sentChars: number) => void;
   /** A provider counted a request: what was sent, in characters, and its count — the calibration. */
   onCounted?: (sentChars: number, promptTokens: number) => void;
   /** The most round trips ONE segment may make; default: whatever the act has left. */
@@ -612,6 +663,16 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
     let lastRequestChars = 0;
     let lastReplyChars = 0;
     let roundTripsOk = 0;
+    /** The segment's own FIRST request: what it measured as sent, and the provider's count of it when it gave one. */
+    let first: { chars: number; counted: number | undefined } | undefined;
+    /**
+     * What each round trip of this segment SAID, in order. A turn's message is these a paragraph
+     * apart (slice 19, rule 6): the tool loop joins them with nothing between, so "Making the
+     * change." ran into "The heading now reads Tally two.".
+     */
+    const rounds: string[] = [];
+    /** A later round trip of the segment has begun and has not streamed yet: its first delta opens a new paragraph. */
+    let breakBefore = false;
     let yielded: { why: 'allowance' } | { why: 'budget' } | { why: 'cut'; truncated: Truncation } | undefined;
 
     const result = await runAgentTurn({
@@ -627,15 +688,28 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
       maxIterations: options.maxSegmentRoundTrips !== undefined && options.maxSegmentRoundTrips <= allowance.roundTripsLeft() ? options.maxSegmentRoundTrips : allowance.roundTripsLeft() + 1,
       ...(options.numbers().maxOutputTokens !== undefined ? { maxOutputTokens: options.numbers().maxOutputTokens } : {}),
       signal,
-      ...(options.onDelta !== undefined ? { onDelta: options.onDelta } : {}),
+      ...(options.onDelta !== undefined
+        ? {
+            onDelta: (delta: string) => {
+              if (delta === '') return;
+              options.onDelta?.(breakBefore ? `\n\n${delta}` : delta);
+              breakBefore = false;
+            },
+          }
+        : {}),
       onEvent: (event) => {
-        if (event.type === 'round_trip') {
+        if (event.type === 'round_trip_start') {
+          breakBefore = rounds.some((text) => text !== '');
+        } else if (event.type === 'round_trip') {
           lastRequestChars = requestChars(event.request);
           const counted = event.response.ok ? event.response.usage?.promptTokens : undefined;
-          if (counted !== undefined && counted > 0) options.onCounted?.(lastRequestChars, counted);
-          allowance.noteRoundTrip(counted !== undefined && counted > 0 ? counted : estimateTokens(lastRequestChars, options.numbers().charsPerToken));
+          const told = counted !== undefined && counted > 0 ? counted : undefined;
+          if (told !== undefined) options.onCounted?.(lastRequestChars, told);
+          first ??= { chars: lastRequestChars, counted: told };
+          allowance.noteRoundTrip(told ?? estimateTokens(lastRequestChars, options.numbers().charsPerToken));
           if (event.response.ok) {
             roundTripsOk += 1;
+            rounds.push(event.response.text);
             lastReplyChars = event.response.text.length;
             for (const call of event.response.toolCalls) lastReplyChars += call.name.length + (JSON.stringify(call.input)?.length ?? 0);
           }
@@ -661,20 +735,35 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
           yielded = allowance.canBegin() ? { why: 'cut', truncated: state.truncated } : { why: 'allowance' };
           return true;
         }
-        const { handoffTokens, charsPerToken } = options.numbers();
-        if (handoffTokens === undefined) return false;
+        const { handoffTokens, growthTokens, fitTokens, ceilingChars, charsPerToken } = options.numbers();
+        // NOTHING AS LARGE AS A REQUEST THE PROVIDER REFUSED IS SENT AGAIN (slice 19, rule 4): the
+        // one thing a refusal makes certain, whatever the estimate says of the window.
+        if (ceilingChars !== undefined && lastRequestChars + lastReplyChars + state.pendingResultChars > ceilingChars) {
+          yielded = { why: 'budget' };
+          return true;
+        }
+        if (handoffTokens === undefined && fitTokens === undefined) return false;
         // The next request: what the last one held, the reply to it, and the tool results since —
         // the provider's own counts where it gave them, the estimate where it did not.
         const prompt = state.usage.last?.promptTokens ?? estimateTokens(lastRequestChars, charsPerToken);
         const reply = state.usage.last?.outputTokens ?? estimateTokens(lastReplyChars, charsPerToken);
-        if (prompt + reply + estimateTokens(state.pendingResultChars, charsPerToken) < handoffTokens) return false;
+        const nextTokens = prompt + reply + estimateTokens(state.pendingResultChars, charsPerToken);
+        // What this segment started from — the measure of what the conversation itself has added.
+        const firstTokens = first === undefined ? prompt : (first.counted ?? estimateTokens(first.chars, charsPerToken));
+        if (!endsSegment({ handoffTokens, growthTokens, fitTokens }, { firstTokens, nextTokens, roundTrips: roundTripsOk })) return false;
         yielded = { why: 'budget' };
         return true;
       },
     });
 
-    if (result.ok) said.push(result.text);
-    else if (result.partialText !== undefined) said.push(result.partialText);
+    // What the segment said: each round trip's text, a paragraph apart. A failed segment's partial
+    // text is the loop's own join of them, with whatever streamed of the round that failed after it.
+    const spoken = rounds.filter((text) => text !== '');
+    if (!result.ok && result.partialText !== undefined) {
+      const whole = rounds.join('');
+      spoken.push(result.partialText.startsWith(whole) ? result.partialText.slice(whole.length) : spoken.length === 0 ? result.partialText : '');
+    }
+    said.push(spoken.filter((text) => text !== '').join('\n\n'));
     const whole = (r: AgentTurnResult): AgentTurnResult => (r.ok ? { ...r, text: join() } : r);
     if (signal.aborted) {
       return { result: result.ok && result.stopReason === 'yielded' ? { ok: true, text: join(), stopReason: 'end' } : whole(result), ended: 'final', segments };
@@ -699,14 +788,14 @@ export async function runBuilderTurn(options: RunBuilderTurnOptions): Promise<Bu
       stay = { result: whole(result), ended: 'final', segments };
       if (result.truncated.kind === 'context') {
         const limit: LimitHit = { kind: 'context' };
-        options.onLimit?.(limit, estimateTokens(lastRequestChars + lastReplyChars, options.numbers().charsPerToken));
+        options.onLimit?.(limit, estimateTokens(lastRequestChars + lastReplyChars, options.numbers().charsPerToken), lastRequestChars + lastReplyChars);
         handoff = { cause: 'overflow', lastError: limitWords(limit, 'reply'), said: join() };
       } else {
         handoff = { cause: 'cut', lastError: cutWords(result.truncated, current.tools), said: join() };
       }
     } else if (!result.ok && result.limit !== undefined) {
       stay = { result, ended: 'final', segments };
-      options.onLimit?.(result.limit, estimateTokens(lastRequestChars, options.numbers().charsPerToken));
+      options.onLimit?.(result.limit, estimateTokens(lastRequestChars, options.numbers().charsPerToken), lastRequestChars);
       if (result.limit.kind === 'output' && roundTripsOk === 0) {
         // The reply size asked for was refused before anything was answered: the SAME request,
         // under the lowered cap — nothing happened that a note would have to carry.

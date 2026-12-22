@@ -168,6 +168,15 @@ export const SCHEMA_ONLY_SENTENCE = 'your app’s database was changed — its c
 
 const NOT_INSTALLED = /^not installed — /;
 
+/**
+ * `(line 12)`, `(line 12, column 3)` — a position the start-up check reported. It is counted in
+ * the rehearsal frame's document, a few lines off the file's own, so it is said to NO ONE: not to
+ * the model (a repair note carries the failing window under the file's numbers instead), and not
+ * to the person — the browser proof showed "(line 15)" beside a statement on line 17 of the file
+ * (slice 19, rule 6).
+ */
+export const REPORTED_POSITION = /[ \t]*\((?:line|col(?:umn)?)\b[^)\n]{0,40}\)/gi;
+
 /** One line of plain text around a value the host did not author. */
 function oneLine(text: string, max: number): string {
   // eslint-disable-next-line no-control-regex
@@ -198,7 +207,7 @@ export function unchangedOutcome(input: UnchangedInput): Extract<BuildOutcome, {
   const noApp = !input.existing;
   const words =
     input.hold !== undefined
-      ? input.hold.message.replace(NOT_INSTALLED, '')
+      ? input.hold.message.replace(NOT_INSTALLED, '').replace(REPORTED_POSITION, '')
       : (input.detail ?? (input.reason in UNCHANGED_WORDS ? UNCHANGED_WORDS[input.reason as keyof typeof UNCHANGED_WORDS] : 'the turn did not finish'));
   const schema = input.schemaChanged === true ? ` — ${SCHEMA_MOVED_WORDS}` : '';
   return {

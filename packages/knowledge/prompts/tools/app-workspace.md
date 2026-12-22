@@ -7,8 +7,8 @@ source: written for TASK-20261221-proven-updates (AC14)
 
 ## Working on a large app
 
-This app's file is too large to show whole, so you work on it the way you would in an editor:
-find the place, read it, change only that.
+This app's file is not shown to you whole in this turn, so you work on it the way you would in
+an editor: find the place, read it, change only that.
 
 Below is the map of the file as it stands now: its sections (the markup, each style block,
 each script), the named top-level declarations and components inside the scripts, the line

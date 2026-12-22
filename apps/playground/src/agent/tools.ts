@@ -79,10 +79,12 @@ export interface BuildByokToolsOptions {
    * a read sees the turn's edits) where `artifact_write` stood, and OMITS `artifact_write`: a
    * whole-file write of a file the model was never shown is how an app is lost. Every other tool
    * is the same tool in the same place. `maxResultChars` is the model's tool-result share
-   * (`contextBudgetFor`). Without a draft — a turn that CREATES the app — there is no file to
-   * read and the option changes nothing.
+   * (`contextBudgetFor`) — a function where that share can move while the list is in use: it is
+   * asked at every call, so a budget a provider lowered, or a count recalibrated, mid-act is the
+   * cap of the next read (slice 19, rule 3). Without a draft — a turn that CREATES the app —
+   * there is no file to read and the option changes nothing.
    */
-  workspace?: { maxResultChars: number };
+  workspace?: { maxResultChars: number | (() => number) };
 }
 
 /** What a draft-mode result tells the model: where the change is, and when it becomes the running app. */
