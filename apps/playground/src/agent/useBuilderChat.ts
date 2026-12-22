@@ -1357,7 +1357,9 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
         if (result.ok && result.held !== undefined) held = result.held;
         if (held !== undefined && held.kind !== 'stopped') {
           const { message } = held;
-          patchMessage(agentId, (m) => ({ error: m.error ?? { code: APP_UPDATE_HELD_CODE, message, retryable: true } }));
+          // Asking again can help every hold but one: an app that is gone stays gone.
+          const retryable = held.kind !== 'app-deleted';
+          patchMessage(agentId, (m) => ({ error: m.error ?? { code: APP_UPDATE_HELD_CODE, message, retryable } }));
         }
 
         if (result.ok) {
