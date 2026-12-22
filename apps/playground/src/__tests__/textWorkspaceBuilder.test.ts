@@ -266,6 +266,29 @@ describe('read, then edit: each call is rebuilt from the request, the map and th
     expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
   });
 
+  it('an answer’s room is shared with the rounds still to come: a first round that asks for all it can get is given half of what the seat has left, and the second round is still shown code', async () => {
+    const { requests } = await run([asks('read 1-3000'), asks('read 1500-3000'), { text: 'I have seen enough.' }, { text: 'never' }]);
+    expect(requests).toHaveLength(3);
+    const [first, second, third] = requests as [AdapterRequest, AdapterRequest, AdapterRequest];
+    // What the seat had left beside everything the first call held, as the host counts it.
+    const free = SEAT - ruler(first.system, first.messages) - TEXT_WORKSPACE.slackUnits;
+    expect(free).toBeGreaterThan(4 * TEXT_WORKSPACE.windowChars); // room worth sharing
+    // One more round could still be answered after this one: the first got half, not all of it.
+    expect(roundsLeft(second)).toBe(1);
+    const firstWindow = codeRead(second);
+    expect(firstWindow).toContain('function step0(value) {');
+    expect(firstWindow).toContain('⟦continues at line'); // it asked for far more than its share
+    expect(firstWindow.length).toBeLessThanOrEqual(Math.floor(free / 2));
+    expect(firstWindow.length).toBeGreaterThan(Math.floor(free / 4)); // …and its share was used, not a sliver of it
+    // So the second round is shown the code it asked for — it is not told there is no room.
+    const windows = codeRead(third);
+    expect(windows.startsWith(firstWindow)).toBe(true);
+    const secondWindow = windows.slice(firstWindow.length);
+    expect(secondWindow).toContain(BIG.split('\n')[1_499]!); // line 1500 of the file
+    expect(secondWindow).not.toMatch(/Error: /);
+    for (const request of requests) expect(ruler(request.system, request.messages)).toBeLessThanOrEqual(SEAT);
+  });
+
   it('a request the reader refuses is answered with the refusal, and costs no more than its round', async () => {
     const { requests } = await run([asks('read NoSuchName', 'open everything'), { text: 'I will leave it.' }]);
     expect(requests).toHaveLength(2);
@@ -406,6 +429,137 @@ describe('a reply that holds BOTH a read block and framed units is one or the ot
     expect(versions(db, appId)).toEqual([1]);
     expect(result).toMatchObject({ outcome: { status: 'unchanged' } });
   });
+
+  it('the prompt the model is sent says what the host does with such a reply — in one sentence, and not the opposite', async () => {
+    const { requests } = await run([{ text: 'It adds numbers.' }]);
+    const said = requests[0]!.system.replace(/\s+/g, ' ');
+    expect(said).toContain(
+      'A reply is EITHER that one block OR the change in this turn\'s reply frame, never both: a complete change sent beside the block is applied and the requests are not answered, and an incomplete one is not applied.',
+    );
+    expect(said).not.toContain('a change sent beside it is lost');
+  });
+});
+
+describe('a change sent beside a read block is an ATTEMPT, whatever became of it (slice 6, ruling 1; AC5)', () => {
+  // The first verification's must-fix: the requests beside a frame that does not read whole are
+  // answered, as ruled — and the change that frame carried was dropped WITHOUT BEING COUNTED, so
+  // the model's next reply could claim it and no notice contradicted the claim.
+  const CLAIM: MockTurn = { text: 'Done — step3 now adds two.' };
+  /** A frame whose END line counts a block it did not send. */
+  const miscounted = (request: AdapterRequest): string => editText(request, [[NEED, PUT]], 2);
+  /** A whole document — which a text-workspace call does not take (`wrong-form`). */
+  const page = (request: AdapterRequest): string => {
+    const token = tokenOf(request);
+    const m = frameMarkers(token);
+    return [m.documentOpen, BIG.replace(NEED, PUT), m.documentClose, frameEndLine(token, 1)].join('\n');
+  };
+
+  it.each([
+    ['a frame whose END line counts a block it did not send', miscounted],
+    ['a whole document, in a call that takes edit blocks only', page],
+  ])('%s, beside a read block: the requests are answered, nothing is applied — and the model’s “Done” does not stand without the not-changed notice', async (_what, frame) => {
+    const both: MockScriptEntry = (request) => ({ text: `${asks('read step9').text}\n\n${frame(request)}` });
+    const { requests, result, db, appId } = await run([both, CLAIM, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(codeRead(requests[1]!)).toContain('const next = value + 9;'); // the requests were answered, as ruled
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(versions(db, appId)).toEqual([1]);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', attempted: true } });
+    expect(result.ok && result.text).toContain('Done — step3 now adds two.'); // the claim is in the chat…
+    const notice = noticeForOutcome(result.outcome);
+    expect(notice).toBeDefined(); // …and so is the host’s answer to it
+    expect(notice).toMatchObject({ kind: 'not-changed' });
+
+    // THE CONTROL: the same reply without its read block was always counted.
+    const alone = await run([(request) => ({ text: frame(request) }), CLAIM, { text: 'never' }]);
+    expect(alone.requests).toHaveLength(2);
+    expect(alone.db.getAppHtml(alone.appId)).toBe(BIG);
+    expect(alone.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(alone.result.outcome)).toMatchObject({ kind: 'not-changed' });
+  });
+
+  it('a change sent OUTSIDE the frame beside a read block is counted as it is without the block: marker lines that carry no token', async () => {
+    const unframed = ['<<<<<<< SEARCH', NEED, '=======', PUT, '>>>>>>> REPLACE'].join('\n');
+    const { requests, result } = await run([{ text: `${asks('read step9').text}\n\n${unframed}` }, CLAIM, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(codeRead(requests[1]!)).toContain('const next = value + 9;');
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed' });
+    const alone = await run([{ text: unframed }, CLAIM, { text: 'never' }]);
+    expect(alone.result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+  });
+
+  it('a read block with NOTHING of the frame beside it is a question, not an attempt: the act that then ends without a change says nothing about one', async () => {
+    const { requests, result, db, appId } = await run([asks('read step9'), { text: 'It adds nine to the value.' }, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(codeRead(requests[1]!)).toContain('const next = value + 9;');
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(noticeForOutcome(result.outcome)).toBeUndefined();
+  });
+
+  it('…and it is counted when the reply asked with no round left, too: the reminder’s answer cannot claim the change either', async () => {
+    const both: MockScriptEntry = (request) => ({ text: `${asks('read step9').text}\n\n${miscounted(request)}` });
+    const { requests, result } = await run([asks('read step3'), asks('read step7'), both, CLAIM, { text: 'never' }]);
+    expect(requests).toHaveLength(4);
+    expect(roundsLeft(requests[2]!)).toBe(0); // the third reply asked — and sent its frame — with no round left
+    expect(lastUserText(requests[3]!)).toMatch(/no rounds? .*left/i);
+    expect(result).toMatchObject({ ok: true, outcome: { status: 'unchanged', attempted: true } });
+    expect(noticeForOutcome(result.outcome)).toMatchObject({ kind: 'not-changed' });
+  });
+});
+
+describe('a parroted example is not a request (as a parroted frame is never installed)', () => {
+  /** The prompt’s own example block, exactly as the request that was sent shows it. */
+  const exampleOf = (request: AdapterRequest): string => {
+    const found = new RegExp(`${FENCE}${READ_REQUEST_FENCE}\\n[\\s\\S]*?\\n${FENCE}`).exec(request.system);
+    if (found === null) throw new Error('the request shows no example block');
+    return found[0];
+  };
+
+  it('a reply that quotes the example block of the prompt it was sent is prose: not answered, no label fired, no second call', async () => {
+    const parrot: MockScriptEntry = (request) => ({ text: `To see code I would reply with:\n\n${exampleOf(request)}` });
+    const { requests, result, activities, db, appId } = await run([parrot, { text: 'never' }]);
+    expect(requests).toHaveLength(1);
+    expect(activities).not.toContain('reading the app…');
+    expect(activities).not.toContain('searching the app…');
+    expect(db.getAppHtml(appId)).toBe(BIG);
+    expect(result).toMatchObject({ ok: true, stopReason: 'end', outcome: { status: 'unchanged', reason: 'no-change', attempted: false } });
+    expect(result.ok && result.text).toContain('To see code I would reply with:'); // prose: it is the turn’s answer
+  });
+
+  it('…and it costs no round: after a parroted example beside a frame that does not read whole, the next call still states two rounds and shows no window', async () => {
+    const parrotAndFrame: MockScriptEntry = (request) => ({ text: `${exampleOf(request)}\n\n${editText(request, [[NEED, PUT]], 2)}` });
+    const { requests, db, appId, result } = await run([parrotAndFrame, asks('read step3'), edits([[NEED, PUT]]), { text: 'never' }]);
+    expect(requests).toHaveLength(3);
+    // The second call is the act’s one extra call for a frame that could not be read — not an answered round.
+    expect(lastUserText(requests[1]!)).toContain(`END ${tokenOf(requests[1]!)}`);
+    expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds);
+    expect(requests[1]!.system).not.toContain('<code_read>');
+    // A real request, made next, is the FIRST round.
+    expect(roundsLeft(requests[2]!)).toBe(TEXT_WORKSPACE.readRounds - 1);
+    expect(codeRead(requests[2]!)).toContain(NEED);
+    expect(db.getAppHtml(appId)).toBe(BIG.replace(NEED, PUT));
+    expect(result).toMatchObject({ outcome: { status: 'changed', version: 2 } });
+  });
+
+  it.each([
+    [1, 'read step3', NEED],
+    [2, 'read 8-11', 'function step0(value) {'],
+    [3, 'search PADMARK', `// ${PAD_MARK}`],
+  ])('a block that differs from the example in line %i alone is a request, answered as before', async (line, other, shown) => {
+    const near: MockScriptEntry = (request) => {
+      const lines = exampleOf(request).split('\n');
+      expect(lines).toHaveLength(5); // the fence, the example’s three requests, the fence
+      lines[line] = other;
+      return { text: lines.join('\n') };
+    };
+    const { requests, activities } = await run([near, { text: 'I will leave it.' }, { text: 'never' }]);
+    expect(requests).toHaveLength(2);
+    expect(roundsLeft(requests[1]!)).toBe(TEXT_WORKSPACE.readRounds - 1);
+    expect(codeRead(requests[1]!)).toContain(shown);
+    expect(activities).toContain('reading the app…');
+  });
 });
 
 describe('only a natural stop is acted on', () => {
@@ -471,6 +625,76 @@ describe('code that holds one of the prompt store’s block tags is shown defang
     expect(db.getAppHtml(appId)).toBe(html.replace('// the tag itself', '// the closing tag'));
     expect(db.getAppHtml(appId)).toContain("const closing = '</code_read>';"); // the tag in the file is untouched
     expect(result).toMatchObject({ outcome: { status: 'changed' } });
+  });
+
+  // THE MISS SAYS HOW TO EDIT A DEFANGED LINE (the first verification's note on deviation 5): the
+  // quote alone shows the model the very spelling it had copied, so it would copy it again. The
+  // host's own sentence says what `‹` is and what the SEARCH part should do about it.
+  const HOW_TO_EDIT_IT =
+    'In the code you are shown, ‹ stands in for < wherever the app’s own code holds a tag with the name of one of the blocks these messages use, so a SEARCH part that copies such a tag cannot match the file: leave that tag out of the SEARCH part, and match the line by the rest of its text or by the lines beside it.';
+  const TAGGED = "const closing = '</code_read>'; // the tag itself";
+  const SHOWN = "const closing = '‹/code_read>'; // the tag itself";
+  const tagged = (): string => appOf(60_000, `function showTag() {\n  ${TAGGED}\n  return closing;\n}\n`);
+
+  it('an edit copied from a defanged line is told that ‹ stands in for <, and to leave the tag out of its SEARCH part', async () => {
+    const copied: MockScriptEntry = (request) => {
+      const shown = codeRead(request).split('\n').find((text) => text.includes('const closing'))!;
+      return { text: editText(request, [[shown, "  const closing = 'x';"]]) };
+    };
+    const { requests } = await run([asks('read showTag'), copied, { text: 'I will leave it.' }], { html: tagged() });
+    expect(requests).toHaveLength(3);
+    const told = lastUserText(requests[2]!);
+    expect(told).toContain('Edit block 1 did not match');
+    expect(told).toContain(SHOWN); // the quote, defanged like every window…
+    expect(told).toContain(HOW_TO_EDIT_IT); // …and what to make of it
+    // The sentence rides inside the block that carries the miss, after it — data like the rest.
+    expect(told.indexOf(HOW_TO_EDIT_IT)).toBeGreaterThan(told.indexOf('Nothing was changed.'));
+    expect(told.indexOf(HOW_TO_EDIT_IT)).toBeLessThan(told.indexOf('</last_error>'));
+    expect(told.split('</last_error>')).toHaveLength(2);
+  });
+
+  it('…and so is an edit whose SEARCH part never held the tag, when the nearest lines the miss quotes do: the quote is what it would copy next', async () => {
+    // Typed from memory, wrong: no `‹` in it — but the line of the file nearest to it holds the tag.
+    const fromMemory: MockScriptEntry = (request) => ({ text: editText(request, [["  const closing = 'x'; // the tag itself", "  const closing = 'y';"]]) });
+    const { requests } = await run([asks('read showTag'), fromMemory, { text: 'I will leave it.' }], { html: tagged() });
+    expect(requests).toHaveLength(3);
+    const told = lastUserText(requests[2]!);
+    expect(told).toContain('The nearest lines in the file (from line');
+    expect(told).toContain(SHOWN);
+    expect(told).toContain(HOW_TO_EDIT_IT);
+  });
+
+  it('…and so is a SEARCH part that copies a defanged tag on a line the miss does not quote: more lines than a quote shows, the tag on the last', async () => {
+    // Ten lines copied from the window, the tagged one last: the miss quotes eight lines of the
+    // file, from the first — the tag's line is not among them, and the copy still cannot match.
+    const copiedTen: MockScriptEntry = (request) => {
+      const lines = codeRead(request).split('\n');
+      const at = lines.findIndex((text) => text.includes('const closing'));
+      return { text: editText(request, [[lines.slice(at - 9, at + 1).join('\n'), '  // gone']]) };
+    };
+    const html = appOf(60_000, `function showTag() {\n${Array.from({ length: 9 }, (_, i) => `  const before${i} = ${i};`).join('\n')}\n  ${TAGGED}\n  return closing;\n}\n`);
+    const { requests } = await run([asks('read showTag'), copiedTen, { text: 'I will leave it.' }], { html });
+    expect(requests).toHaveLength(3);
+    const told = lastUserText(requests[2]!);
+    expect(told).toContain('Edit block 1 did not match');
+    expect(told).toContain('const before0 = 0;');
+    expect(told).not.toContain(SHOWN); // the quote stops before the tagged line
+    expect(told).toContain(HOW_TO_EDIT_IT);
+  });
+
+  it('a miss on lines that hold no such tag says nothing about it — in an app that holds one elsewhere, and of a ‹ that is the app’s own', async () => {
+    const html = appOf(60_000, `function showTag() {\n  ${TAGGED}\n  return closing;\n}\nfunction quote(text) {\n  return '‹' + text + '›';\n}\n`);
+    const wrong: MockScriptEntry = (request) => ({ text: editText(request, [['  const next = value + 33333;', PUT]]) });
+    const first = await run([asks('read step3'), wrong, { text: 'I will leave it.' }], { html });
+    expect(first.requests).toHaveLength(3);
+    expect(lastUserText(first.requests[2]!)).toContain('Edit block 1 did not match');
+    expect(lastUserText(first.requests[2]!)).not.toContain('stands in for');
+    // A `‹` the app's own text holds, copied wrongly: the mark alone is not a defanged tag.
+    const ownMark: MockScriptEntry = (request) => ({ text: editText(request, [["  return '‹' + text + '»';", "  return text;"]]) });
+    const second = await run([asks('read quote'), ownMark, { text: 'I will leave it.' }], { html });
+    expect(second.requests).toHaveLength(3);
+    expect(lastUserText(second.requests[2]!)).toContain('Edit block 1 did not match');
+    expect(lastUserText(second.requests[2]!)).not.toContain('stands in for');
   });
 });
 

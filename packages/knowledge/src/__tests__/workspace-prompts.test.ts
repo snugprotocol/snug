@@ -205,11 +205,17 @@ describe('tools/app-workspace-text.md — the workspace instruction for a tool-f
     expect(source.indexOf(block)).toBeLessThan(source.search(/When you have seen enough/));
   });
 
-  it('says a reply is EITHER one read block OR the framed change, never both — the block is recognised first', () => {
+  it('says a reply is EITHER one read block OR the framed change, never both — and what the host does with a reply that holds both', () => {
     expect(text()).toMatch(/A reply is EITHER that one block OR the change in this turn's reply frame, never both/);
-    expect(text()).toMatch(/the block is recognised before any change is read/);
-    // One statement: the either/or and the order it is read in are one sentence.
-    expect(text()).toMatch(/A reply is EITHER [^.]*never both[^.]*recognised before any change is read[^.]*\./);
+    // What the host really does (TASK-20261221-proven-updates, slice 12 fix 1, ruling 2): a
+    // complete change wins over the block; an incomplete one applies nothing.
+    expect(text()).toMatch(/a complete change sent beside the block is applied and the requests are not answered/);
+    expect(text()).toMatch(/an incomplete one is not applied/);
+    // The sentence this one replaces said the opposite of the host: a change beside the block was "lost".
+    expect(text()).not.toMatch(/sent beside it is lost/);
+    expect(text()).not.toMatch(/recognised before any change is read/);
+    // One statement: the either/or and what becomes of both are one sentence.
+    expect(text()).toMatch(/A reply is EITHER [^.]*never both: a complete change sent beside the block is applied and the requests are not answered, and an incomplete one is not applied\./);
   });
 
   it('says how many rounds of requests are left, and what to do at none', () => {

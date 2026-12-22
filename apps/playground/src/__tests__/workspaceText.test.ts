@@ -19,6 +19,7 @@ import { WEBLLM_CONTEXT_WINDOW_TOKENS } from '../agent/webllm/model.js';
 import {
   TEXT_WORKSPACE,
   answerReadRequests,
+  isPromptExample,
   parseReadRequests,
   renderTextWorkspaceBlock,
   roundsLeftFor,
@@ -113,6 +114,49 @@ describe('parseReadRequests — the grammar the prompt teaches', () => {
   it('a name that looks like a number is still a name — the reader refuses it, the parser guesses nothing', () => {
     expect(lines(parseReadRequests(block('read 120')))).toEqual([{ kind: 'read', name: '120' }]);
     expect(lines(parseReadRequests(block('read 5-')))).toEqual([{ kind: 'read', name: '5-' }]);
+  });
+});
+
+describe('isPromptExample — the prompt’s own example block, sent back, is not a request', () => {
+  // The grammar stays the parser's: the example PARSES as three requests (the row above). Whether
+  // a parsed block is the example is asked separately, of the requests — so the builder can treat
+  // a parroted example as prose (it answers nothing, spends no round) without the parser knowing.
+  const rendered = fillWorkspacePrompt('app-workspace-text', { appMap: 'script-1 · L7–L40', reads: '[app code · App · lines 4–6 of 7]\nfunction App() {}', roundsLeft: 1 });
+  const example = new RegExp(`${FENCE}${READ_REQUEST_FENCE}\\n[\\s\\S]*?\\n${FENCE}`).exec(rendered)![0];
+  const asked = example.split('\n').slice(1, -1);
+  const parsed = (reply: string): ReadRequests => parseReadRequests(reply)!;
+
+  it('the example scraped from the RENDERED prompt is recognised — alone, and with the model’s words around it', () => {
+    expect(asked).toHaveLength(READ_REQUESTS_MAX);
+    expect(parsed(example).lines).toHaveLength(READ_REQUESTS_MAX); // it is still three requests to the parser
+    expect(isPromptExample(parsed(example))).toBe(true);
+    expect(isPromptExample(parsed(`To ask, I would reply with:\n\n${example}\n\nThen I would make the change.`))).toBe(true);
+  });
+
+  it('a block that differs from it in any ONE line is a request: each line changed in turn, one fewer, one more, another order', () => {
+    const OTHER = ['read Header', 'read 120-181', 'search Save change'];
+    asked.forEach((_line, index) => {
+      const near = asked.map((line, at) => (at === index ? OTHER[index]! : line));
+      expect(isPromptExample(parsed(block(...near))), near.join(' | ')).toBe(false);
+    });
+    expect(isPromptExample(parsed(block(...asked.slice(0, 2))))).toBe(false);
+    expect(isPromptExample(parsed(block(...asked.slice(1))))).toBe(false);
+    expect(isPromptExample(parsed(block(...asked, 'read Header')))).toBe(false); // a fourth line is not read — and is not the example's
+    expect(isPromptExample(parsed(block(...[...asked].reverse())))).toBe(false);
+    // A name or a search text in another case names something else.
+    expect(isPromptExample(parsed(block(asked[0]!.toLowerCase(), asked[1]!, asked[2]!)))).toBe(false);
+    expect(isPromptExample(parsed(block(asked[0]!, asked[1]!, asked[2]!.toLowerCase())))).toBe(false);
+  });
+
+  it('it is the REQUESTS that are compared, not the bytes: the same three in a spelling the parser forgives are the same three', () => {
+    const respelled = `${FENCE}${READ_REQUEST_FENCE.toUpperCase()}\r\n  READ   App\r\nread L120 – L180\r\nSearch   Save changes  \r\n${FENCE}`;
+    expect(parsed(respelled)).toEqual(parsed(example));
+    expect(isPromptExample(parsed(respelled))).toBe(true);
+  });
+
+  it('only the FIRST block of a reply is its request, so only the first is compared: the example after a real request is not looked at', () => {
+    expect(isPromptExample(parsed(`${block('read Header')}\n\n${example}`))).toBe(false);
+    expect(isPromptExample(parsed(`${example}\n\n${block('read Header')}`))).toBe(true);
   });
 });
 
