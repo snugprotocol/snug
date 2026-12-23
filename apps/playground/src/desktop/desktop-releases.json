@@ -1,6 +1,39 @@
 {
   "releases": [
     {
+      "version": "0.1.5",
+      "date": "2026-12-22",
+      "title": "Changes you ask for are checked before they replace your app",
+      "sections": [
+        {
+          "title": "What's new",
+          "items": [
+            "Changes are checked before they go live. When you ask the chat beside an app for a change, Snug first starts the new version out of sight, on a copy of the app's data. If it fails to start where the version you have starts, your app stays exactly as it was, and the chat says \"your app was not changed\", with the reason and a try again button.",
+            "The app updates in place. When a change you asked for in the chat is saved, the app restarts on the new version without leaving the page, so anything you had typed into it but not saved is cleared. If the app is waiting on an answer from its AI, Snug waits for that answer first; an update ready strip lets you apply it now instead.",
+            "One request, one version. However many edits a change to an existing app takes, it is saved as one version, so the five versions Versions keeps are your own changes, not the steps of one.",
+            "Large apps can be changed. Instead of sending a large app whole, Snug gives the model a map of it and lets it read and edit only the parts it needs, picking up from a summary when its work on one change grows long. If a change reaches the limit of one request part-way, Snug keeps the edits made so far, once they pass the start-up check, and offers to continue.",
+            "With a Claude key, choose from the models your account offers and the thinking levels each one supports, read from your account. If Snug can't get that list, it says so and shows its standard Claude models instead. A key Anthropic refuses, and a request the model declines, are each named plainly."
+          ]
+        },
+        {
+          "title": "Fixed",
+          "items": [
+            "On the OpenAI key option, a provider's error message could repeat the key Snug sent, and that text could reach an app's own error message. A rejected key is now reported in Snug's own words, and the key Snug sent is removed from any other provider error before an app or the chat shows it.",
+            "When the chat tried to make a change and none landed, a plain notice under the reply now says your app was not changed, even if the reply reads as if it was."
+          ]
+        },
+        {
+          "title": "Good to know",
+          "items": [
+            "The start-up check only catches a new version that breaks as it opens. It does not see a problem that shows up later, after a click or an answer from the AI, or a change that works but is not what you wanted, so look at the result, and use Versions to go back. When the check cannot run, for example while the app is saving, the change is installed without it.",
+            "On the Mac, a script error in a new version may be reported without its message or line, so the chat may be able to say only that a script failed.",
+            "A change can take many model calls, each billed by your provider when you use your own key. One request makes at most 64 of them, fewer on a very large app. If it reaches the limit with edits made, they are kept and you can continue; if it made none, the chat says your app was not changed.",
+            "When a new version fails its start-up check, Snug shows the model what went wrong and lets it try to fix it, once or twice more, before telling you. Those tries are more model calls, so a failed change takes longer to report."
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.1.4",
       "date": "2026-10-24",
       "title": "Use your ChatGPT plan, and let your apps work together",

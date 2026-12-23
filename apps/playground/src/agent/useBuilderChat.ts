@@ -649,8 +649,8 @@ export function refuseDemoOverwrite(sink: ArtifactSink, guard: DemoOverwriteGuar
     // The turn draft (AC4) is a second way to change an app that exists — a draft is only ever
     // opened on one — so the same refusal stands at its door: a demo turn applies nothing to it.
     // Asked per apply, not when the draft opens: the builder stamps the brain around that moment.
-    async beginDraft() {
-      const draft = await sink.beginDraft?.();
+    async openDraft() {
+      const draft = await sink.openDraft?.();
       if (draft === undefined) return undefined;
       return {
         ...draft,
@@ -1381,7 +1381,7 @@ export function useBuilderChat(threadId: string, options: UseBuilderChatOptions 
 
         // Subscription mode's half of AC4: the hub's artifacts for an app that already exists
         // go into ONE draft, committed after `artifactWork`. No app yet → none: the turn creates it.
-        const hubDraft = serverTurn ? await sink.beginDraft?.() : undefined;
+        const hubDraft = serverTurn ? await sink.openDraft?.() : undefined;
         /**
          * What the hub TRIED this turn and what became of it, in arrival order (AC5; slice 6, ruling
          * 1). `called` is every file call its model made, as the hub reports them (`step` events) —

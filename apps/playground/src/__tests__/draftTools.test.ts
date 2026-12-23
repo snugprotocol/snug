@@ -34,7 +34,7 @@ async function withDraft(): Promise<Fixture> {
   const app = db.installApp({ displayName: 'Counter', html: HTML });
   const getDb = (): Promise<UserDb> => Promise.resolve(db);
   const sink = createAppTargetSink({ pinnedAppId: app.appId, getDb });
-  const draft = (await sink.beginDraft!())!;
+  const draft = (await sink.openDraft!())!;
   const onArtifact = vi.fn();
   const tools = buildByokTools(sink, { onArtifact }, { getDb, draft });
   return {

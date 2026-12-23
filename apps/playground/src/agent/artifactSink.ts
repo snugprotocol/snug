@@ -11,7 +11,7 @@
 //
 // ONE REQUEST, ONE PROVEN VERSION (TASK-20261221-proven-updates AC4). A turn that changes an app
 // that EXISTED before the turn does not write the file at all while it runs: the sink opens a
-// DRAFT (`beginDraft`), every write and edit of the turn lands on it, and `commit()` is the only
+// DRAFT (`openDraft`), every write and edit of the turn lands on it, and `commit()` is the only
 // way to a version — static checks, the start-up check (`verify`, the rehearsal — injected, so
 // this module owns no frame), then ONE `saveAppVersion`. A draft the checks hold is returned,
 // typed and by name, with the file untouched. What that buys: the Versions list gains one entry
@@ -137,7 +137,7 @@ export interface ArtifactSink {
    * target app does not exist yet: that turn creates it and writes every version as before.
    * Optional so a sink without the seam (a test's recorder) keeps writing directly.
    */
-  beginDraft?(): Promise<AppDraft | undefined>;
+  openDraft?(): Promise<AppDraft | undefined>;
   /**
    * The app id every write/tool call in this surface targets. For a builder thread this
    * MINTS (and latches) the id before the first write, so schema/doc tools can run
@@ -333,7 +333,7 @@ export function createAppTargetSink(options: CreateAppTargetSinkOptions = {}): A
       return { id: installed.appId, displayName: installed.displayName, version: 1 };
     },
 
-    async beginDraft() {
+    async openDraft() {
       const db = await getDb();
       // An unpinned thread that has minted no id has no app; asking must not mint one.
       if (options.pinnedAppId === undefined && threadTargetId === undefined) return undefined;

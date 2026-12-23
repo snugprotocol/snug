@@ -36,7 +36,7 @@ async function fresh(verdict: UpdateVerdict | VerifyUpdate = BOOTS, html = V1): 
   const app = db.installApp({ displayName: 'Counter', html });
   const verify = vi.fn<VerifyUpdate>(typeof verdict === 'function' ? verdict : async () => verdict);
   const sink = createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db), verify });
-  const draft = await sink.beginDraft!();
+  const draft = await sink.openDraft!();
   if (draft === undefined) throw new Error('an existing app must open a draft');
   return { db, appId: app.appId, verify, draft };
 }
@@ -59,9 +59,9 @@ describe('opening a draft', () => {
   it('no app yet — a fresh thread, or a pinned id with no row — opens NO draft: that turn writes as today', async () => {
     const db = await installTestUserDb();
     const getDb = (): Promise<UserDb> => Promise.resolve(db);
-    expect(await createAppTargetSink({ getDb }).beginDraft!()).toBeUndefined();
-    expect(await createAppTargetSink({ getDb, pinnedAppId: 'preview-1' }).beginDraft!()).toBeUndefined();
-    expect(await createAppTargetSink({ getDb, initialTargetId: 'pre-minted' }).beginDraft!()).toBeUndefined();
+    expect(await createAppTargetSink({ getDb }).openDraft!()).toBeUndefined();
+    expect(await createAppTargetSink({ getDb, pinnedAppId: 'preview-1' }).openDraft!()).toBeUndefined();
+    expect(await createAppTargetSink({ getDb, initialTargetId: 'pre-minted' }).openDraft!()).toBeUndefined();
     expect(db.listApps()).toHaveLength(0);
   });
 
@@ -210,7 +210,7 @@ describe('the start-up check decides', () => {
   it('a sink with NO verify seam commits unverified', async () => {
     const db = await installTestUserDb();
     const app = db.installApp({ displayName: 'Counter', html: V1 });
-    const draft = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db) }).beginDraft!())!;
+    const draft = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db) }).openDraft!())!;
     edit(draft, 'increment', 'add one');
     expect(await draft.commit()).toMatchObject({ status: 'committed', proof: 'unverified' });
   });
@@ -310,7 +310,7 @@ describe('the commit is saveAppVersion only', () => {
         return Reflect.get(target, key, receiver) as unknown;
       },
     });
-    const draft = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(refusing) }).beginDraft!())!;
+    const draft = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(refusing) }).openDraft!())!;
     edit(draft, 'increment', 'add one');
     const result = await draft.commit();
     expect(result).toMatchObject({ status: 'held', hold: { kind: 'save-failed' } });
@@ -452,8 +452,8 @@ describe('commits of one app are serialised across sinks (two threads have two s
       order.push(`second:verify:${baselineHtml.includes('add one') ? 'on-v2' : 'on-v1'}`);
       return BOOTS;
     };
-    const first = (await createAppTargetSink({ pinnedAppId: app.appId, getDb, verify: slow }).beginDraft!())!;
-    const second = (await createAppTargetSink({ pinnedAppId: app.appId, getDb, verify: quick }).beginDraft!())!;
+    const first = (await createAppTargetSink({ pinnedAppId: app.appId, getDb, verify: slow }).openDraft!())!;
+    const second = (await createAppTargetSink({ pinnedAppId: app.appId, getDb, verify: quick }).openDraft!())!;
     edit(first, 'increment', 'add one');
     edit(second, '<p id="total">0</p>', '<p id="total">zero</p>');
 
@@ -486,13 +486,13 @@ describe('commits of one app are serialised across sinks (two threads have two s
         return Reflect.get(target, key, receiver) as unknown;
       },
     });
-    const first = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(flaky) }).beginDraft!())!;
+    const first = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(flaky) }).openDraft!())!;
     edit(first, 'increment', 'add one');
     broken = true;
     expect(await first.commit()).toMatchObject({ status: 'held', hold: { kind: 'save-failed' } });
     broken = false;
 
-    const next = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db) }).beginDraft!())!;
+    const next = (await createAppTargetSink({ pinnedAppId: app.appId, getDb: () => Promise.resolve(db) }).openDraft!())!;
     edit(next, '<p id="total">0</p>', '<p id="total">zero</p>');
     expect(await next.commit()).toMatchObject({ status: 'committed', artifact: { version: 2 } });
   });
@@ -506,7 +506,7 @@ describe('the demo guard holds at the draft too (AC10 is not reopened by AC4)', 
       isDemoTurn: () => false,
       getDb: () => Promise.resolve(db),
     });
-    const draft = (await sink.beginDraft!())!;
+    const draft = (await sink.openDraft!())!;
     edit(draft, 'increment', 'add one');
     expect(await draft.commit()).toMatchObject({ status: 'committed', artifact: { version: 2 } });
   });
@@ -521,7 +521,7 @@ describe('the demo guard holds at the draft too (AC10 is not reopened by AC4)', 
       onRefused,
       getDb: () => Promise.resolve(db),
     });
-    const draft = (await sink.beginDraft!())!;
+    const draft = (await sink.openDraft!())!;
     demo = true; // the builder stamps the brain after the draft may already be open
     expect(() => draft.apply(page('<p>demo oracle</p>'))).toThrow(DEMO_OVERWRITE_REFUSAL);
     expect(onRefused).toHaveBeenCalledTimes(1);

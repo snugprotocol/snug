@@ -640,7 +640,7 @@ export function createDirectBuilder(options: DirectBuilderOptions): BuilderAgent
       // draft, opened here — after the brain is stamped, before any tool can run — and committed
       // below. No app yet → no draft: that turn writes as before. A lane's own tool set
       // writes no file, so it opens none.
-      const draft = toolFree || toolOverride === undefined ? await options.sink.beginDraft?.() : undefined;
+      const draft = toolFree || toolOverride === undefined ? await options.sink.openDraft?.() : undefined;
       const existing = draft !== undefined;
       // For the outcome's SENTENCE ("your app was not changed" / "no app was saved"): a lane turn
       // opens no draft, but a lane's tool set is only ever sent beside an installed app — the
