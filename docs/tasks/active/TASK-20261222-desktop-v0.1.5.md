@@ -1,6 +1,6 @@
 # TASK-20261222-desktop-v0.1.5: Snug desktop v0.1.5 — release
 
-- **Status**: in-progress — slice 1 (the notes) in review; slice 2 (build, sign, notarize, publish) is the owner's
+- **Status**: in-progress — slice 1 done (the notes are on `main`, `a518765`); slice 2: the build worktree is prepared and the owner has the build command — nothing is built, signed or published yet
 - **Owner**: Jeetu (publishes); agent (notes, preparation, verification, record)
 - **Risk tier**: high (a GitHub Release with desktop binaries and `latest.json` — every installed client trusts these; ADR-0047; PROCESS.md stop-list item 1)
 - **Branch**: `feat/TASK-20261222-desktop-v0.1.5` (worktree `/Users/jeetu/SnugProtocol/snug-desktop-v0.1.5`)
@@ -38,8 +38,8 @@ What the owner should know before publishing is under Owner questions.
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | The 0.1.5 notes entry, checked and merged (AC1) | — | fable | high | in-progress | |
-| 2 | The build checkout prepared; the owner builds, signs, notarizes and publishes (AC2, AC3 — the publish is the owner's) | 1 | fable | high | open | |
+| 1 | The 0.1.5 notes entry, checked and merged (AC1) | — | fable | high | done | 98ec014 (PR #230 → `a518765`) |
+| 2 | The build checkout prepared; the owner builds, signs, notarizes and publishes (AC2, AC3 — the publish is the owner's) | 1 | fable | high | in-progress — waiting for the owner's build and walk | |
 | 3 | CLOSE-OUT: verified from the published release; the bumps, next-steps, the done-index line, this file removed; PR; the conductor merges (AC3, AC4) | 2 | fable | high | open | |
 
 ## Owner questions
@@ -85,4 +85,14 @@ Q2.1 (slice 2): Publish v0.1.5 now, or walk the notarized build on your Mac firs
 - **Tests**: `pnpm --filter playground exec playwright test e2e/proven-updates.spec.ts --trace off` · this tree · exit 0 (20 passed)
 - State: slice 1 is ready for its PR (the rename, the notes, this file). Nothing is built, signed or published.
 - Next step: PR; merge on green CI; slice 2.
+
+### 2026-12-23 — conductor — slice 1 merged; the build worktree prepared; the owner's commands
+- **Slice 1**: PR #230 — CI green at the first try (`workspace` 10m13s, `desktop-shell (macos-latest)` 5m7s); squash-merged at its checked head as `a518765` (2026-12-23T00:02:16Z). `main` now carries the 0.1.5 notes and the rename.
+- **The build worktree** is this one (`/Users/jeetu/SnugProtocol/snug-desktop-v0.1.5`), its branch restarted from `origin/main` (`a518765a4d33572bb20b731ff6f1d66657fc8960`): `pnpm install --frozen-lockfile` exit 0; `pnpm -r --filter "./packages/**" build` exit 0; no `apps/desktop/.env*`; both Rust targets installed; the updater key file is present under `~/.tauri`; exactly one "Developer ID Application" identity in the keychain; `gh` is logged in; no `apps/desktop/release-out` and no `src-tauri/target` (a cold build). The three version declarations still say 0.1.4 — the script writes 0.1.5.
+- **Handed to the owner** (his answer to Q2.1: test first):
+  1. Build, sign, notarize, do NOT publish: `cd /Users/jeetu/SnugProtocol/snug-desktop-v0.1.5 && node scripts/release-desktop.mjs 0.1.5` — asks once, hidden, for the app-specific password of the Apple ID the script takes from `git config user.email`.
+  2. Walk `apps/desktop/release-out/Snug.dmg` (Plan step 4).
+  3. Publish the SAME staged files: `cd /Users/jeetu/SnugProtocol/snug-desktop-v0.1.5/apps/desktop && gh release create v0.1.5 --repo snugprotocol/snug --title "Snug desktop v0.1.5" --notes "See desktop-releases.json / the in-app release notes." release-out/<the five staged files, exactly as the script's last lines print them> --target a518765a4d33572bb20b731ff6f1d66657fc8960` — the script's printed command with `--target` added. Never a second run of the script.
+- State: nothing is built, signed or published; `latest.json` serves 0.1.4.
+- Next step: after the owner publishes — verify from the release, then the record PR (the bumps committed from this worktree).
 
