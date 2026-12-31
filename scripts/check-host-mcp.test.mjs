@@ -1262,10 +1262,17 @@ describe('the tests are RUN — a test file no script names tests nothing', () =
     );
 
   it('every test file under scripts/ is named by a root script', () => {
-    const named = Object.values(scripts).join(' ');
+    const named = Object.values(scripts).join(' ').split(/\s+/);
+    // A script may name them by pattern (`scripts/brain/*.test.mjs`), as the shell reads it.
+    const isNamed = (file) =>
+      named.some((word) => {
+        const [before, after] = word.split('*');
+        if (after === undefined) return word === file;
+        return file.startsWith(before) && file.endsWith(after) && !file.slice(before.length, -after.length).includes('/');
+      });
     const files = testFiles('scripts');
     assert.ok(files.length >= 20, `expected to find the scripts' test files, found ${files.length}`);
-    assert.deepEqual(files.filter((file) => !named.split(/\s+/).includes(file)), []);
+    assert.deepEqual(files.filter((file) => !isNamed(file)), []);
   });
 
   it('this gate runs the tests of everything it builds a plugin from', () => {
