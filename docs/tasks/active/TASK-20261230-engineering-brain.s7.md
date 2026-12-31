@@ -1,9 +1,9 @@
 ### 2026-12-31 — slice 7 (opus/high)
-- **Changed**: eight playbooks in `brain/commands/` (the conductor's 5.4 KiB, the others at most 3.6). `pnpm brain shims` checks them and the two allowed states; `--write` makes one pointer file per playbook in `.claude/skills/` and `.agents/skills/` (Codex, Gemini CLI). `pnpm brain doctor` lists user-level files that take a playbook's name, with the `rm` line; it changes nothing and exits 0. `start-task` binds or creates the Linear issue; the issue holds the task id, the repo no ticket id. `.claude/commands/` is untouched; no shim is committed.
+- **Changed**: eight playbooks in `brain/commands/` (the conductor's 5.3 KiB, the others at most 3.6). `pnpm brain shims` checks them and the two allowed states; `--write` makes one pointer file per playbook in `.claude/skills/` and `.agents/skills/` (Codex, Gemini CLI). `pnpm brain doctor` lists user-level files that take a playbook's name, with the `rm` line; it changes nothing and exits 0. `start-task` binds or creates the Linear issue; the issue holds the task id, the repo no ticket id. `.claude/commands/` is untouched; no shim is committed.
 - **Tests**: `pnpm run check-brain` · tree 92943f2e · exit 0
 - **Tests**: `pnpm run check-website-sync` · tree 92943f2e · exit 0
 - **Tests**: `pnpm run check-context-budget` · tree 92943f2e · exit 0
-- **Also run**: both test files failed first on the missing modules; of 18 mutations one survives, and it changes no behaviour. In a throwaway clone: the swap, and the loop up to a split (parallel slices, a ruling); not close, retire or the pull request. Website build and tests green.
+- **Also run**: both test files failed first on the missing modules; of 17 mutations one survives, and it changes no behaviour. In a throwaway clone: the swap, and the loop up to a split (parallel slices, a ruling); not close, retire or the pull request. Website build and tests green.
 - **Measured** (Claude Code 2.1.358): a repo skill wins over a user-level command of its name, so the swap ends the shadowing by the six July files.
 - **Deviations**:
   - Outside S7's paths: `brain/affected.json` (`check-brain` now reads `.claude` and `.agents`), one line each in `docs/INDEX.md` and `docs/code-map/website.md`.
