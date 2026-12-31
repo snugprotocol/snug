@@ -104,7 +104,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 2 | One instruction file (AC2) | 1 | sonnet | medium | done | 9ac02d4a |
 | 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | done | b6bb4dff |
 | 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | done | 375ff0ec |
-| 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | open | |
+| 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | in-progress | |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | open | |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | open | |
 | 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | open | |
