@@ -3,11 +3,15 @@
 // The headings are the contract (`### <date> — <who and what>`):
 //   — verify slice <k>[, second pass] (<model>/<effort>)    a verifier's entry
 //   — slice <k> verifier (<model>/<effort>)                 the same, as PR #225 wrote it
+//   — slice <k> (<model>/<effort>)                          what the slice did
 //   — slice <k> fix <n> (<model>/<effort>)                  a fix round
-// Anything else (a slice, the conductor, a plan review) is not a verdict, whatever it says.
+// Anything else (the conductor, a plan review) is none of these, whatever it says. In the
+// entries of a slice, a `- **Tests**: `<command>`` line names a check, and in the close-out's a
+// `- **Full suite**: `<command>` · tree <sha> · exit <n>` line is a run of the whole suite.
 
 const VERIFIER = /^### \S+ — (?:verify slice (\d+)|slice (\d+) verifier)\b/;
 const FIX = /^### \S+ — slice \d+ fix \d+\b/;
+const BUILD = /^### \S+ — slice (\d+)(?: fix \d+)? \(/;
 const VERDICT = /^(?:- )?(?:\*\*Verdict\*\*: *)?(?:\*\*)?(PASS|FAIL)\b/m;
 
 /** The journal's `### ` entries: [{ heading, body }]. */
@@ -37,4 +41,24 @@ export function headerField(text, name) {
   const header = text.split(/^## /m)[0];
   const line = header.split('\n').find((candidate) => candidate.startsWith(`- **${name}**:`));
   return line?.slice(`- **${name}**:`.length).trim();
+}
+
+/** What slice `k` and its fix rounds wrote: the bodies of their entries, in order. */
+const buildEntries = (text, k) =>
+  entries(text)
+    .filter(({ heading }) => Number(BUILD.exec(heading)?.[1]) === k)
+    .map(({ body }) => body);
+
+export const hasSliceEntry = (text, k) => buildEntries(text, k).length > 0;
+
+/** The commands slice `k` and its fix rounds say prove it, each once, in the order first named. */
+export const readTestCommands = (text, k) => [
+  ...new Set(buildEntries(text, k).flatMap((body) => [...body.matchAll(/^- \*\*Tests\*\*: *`([^`\n]+)`/gm)].map((match) => match[1]))),
+];
+
+/** The last full-suite run slice `k` recorded: { tree, exit }, or undefined. */
+export function readFullSuite(text, k) {
+  const runs = buildEntries(text, k).flatMap((body) => [...body.matchAll(/^- \*\*Full suite\*\*: *`[^`\n]+` · tree ([0-9a-f]+) · exit (\d+)/gm)]);
+  const last = runs.at(-1);
+  return last && { tree: last[1], exit: Number(last[2]) };
 }
