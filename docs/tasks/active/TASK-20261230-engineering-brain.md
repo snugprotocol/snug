@@ -101,9 +101,9 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
 | 1 | Scorecard and baseline for the loop's tasks, CLI skeleton; classify every verifier FAIL in the baseline (AC1, input to AC8) | — | opus | high | done | 5782d6bf |
-| 2 | One instruction file (AC2) | 1 | sonnet | medium | open | |
-| 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | open | |
-| 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | open | |
+| 2 | One instruction file (AC2) | 1 | sonnet | medium | in-progress | |
+| 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | in-progress | |
+| 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | in-progress | |
 | 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | open | |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | open | |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | open | |
