@@ -1,0 +1,47 @@
+{
+  "providers": ["anthropic"],
+  "profiles": {
+    "anthropic": {
+      "models": ["haiku", "sonnet", "opus", "fable"],
+      "floor": "sonnet",
+      "idFamily": "claude",
+      "routes": {
+        "mechanical": { "plan": "sonnet/medium", "build": "haiku/low", "verify": "fable/medium", "review": "fable/medium" },
+        "routine": { "plan": "opus/high", "build": "sonnet/medium", "verify": "fable/high", "review": "fable/high" },
+        "deep": { "plan": "opus/high", "build": "opus/high", "verify": "fable/high", "review": "fable/high" },
+        "critical": { "plan": "fable/xhigh", "build": "fable/high", "verify": "fable/xhigh", "review": "fable/xhigh" }
+      }
+    },
+    "openai": {
+      "models": ["gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol"],
+      "floor": "gpt-6-sol",
+      "routes": {
+        "mechanical": { "plan": "gpt-6-sol/medium", "build": "gpt-6-luna/low", "verify": "gpt-6.1-sol/medium", "review": "gpt-6.1-sol/medium" },
+        "routine": { "plan": "gpt-6.1-sol/high", "build": "gpt-6-sol/medium", "verify": "gpt-6.1-sol/high", "review": "gpt-6.1-sol/high" },
+        "deep": { "plan": "gpt-6.1-sol/high", "build": "gpt-6.1-sol/high", "verify": "gpt-6.1-sol/high", "review": "gpt-6.1-sol/high" },
+        "critical": { "plan": "gpt-6.1-sol/xhigh", "build": "gpt-6.1-sol/high", "verify": "gpt-6.1-sol/xhigh", "review": "gpt-6.1-sol/xhigh" }
+      }
+    },
+    "google": {
+      "models": ["flash-lite", "flash", "pro"],
+      "floor": "flash",
+      "idFamily": "gemini",
+      "routes": {
+        "mechanical": { "plan": "flash/medium", "build": "flash-lite/low", "verify": "pro/medium", "review": "pro/medium" },
+        "routine": { "plan": "pro/high", "build": "flash/medium", "verify": "pro/high", "review": "pro/high" },
+        "deep": { "plan": "pro/high", "build": "pro/high", "verify": "pro/high", "review": "pro/high" },
+        "critical": { "plan": "pro/xhigh", "build": "pro/high", "verify": "pro/xhigh", "review": "pro/xhigh" }
+      }
+    },
+    "local": {
+      "models": ["qwen3:4b", "qwen2.5:7b"],
+      "floor": "qwen3:4b",
+      "routes": {
+        "mechanical": { "plan": "qwen2.5:7b/medium", "build": "qwen3:4b/low", "verify": "qwen2.5:7b/medium", "review": "qwen2.5:7b/medium" },
+        "routine": { "plan": "qwen2.5:7b/high", "build": "qwen2.5:7b/medium", "verify": "qwen2.5:7b/high", "review": "qwen2.5:7b/high" },
+        "deep": { "plan": "qwen2.5:7b/high", "build": "qwen2.5:7b/high", "verify": "qwen2.5:7b/high", "review": "qwen2.5:7b/high" },
+        "critical": { "plan": "qwen2.5:7b/xhigh", "build": "qwen2.5:7b/high", "verify": "qwen2.5:7b/xhigh", "review": "qwen2.5:7b/xhigh" }
+      }
+    }
+  }
+}
