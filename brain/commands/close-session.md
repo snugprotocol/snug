@@ -15,7 +15,7 @@ Argument: the task, if it is not the one in hand. Every step applies; never push
 5. **Record**, in `s<k>.md` of the slice in hand: what changed, the test lines, deviations, and the gate's verdict word for word, the legs it did **not** run included. In the last slice's, this line too. Commit.
 
        - **Full suite**: `pnpm test` · tree <sha> · exit 0
-6. **Retire**, if the task ends here: `pnpm brain task close <id>`, commit, `pnpm brain task retire <id> --line "<title> · PR · ADRs · <outcome>"`, commit. This is before the merge: afterwards it would need a pull request of its own. If the task goes on: `pnpm brain task set <id> --status in-progress` and the one next step in the record.
+6. **Retire**, if the task ends here: `pnpm brain task close <id>`, commit, `pnpm brain task retire <id> --line "<title> · PR · ADRs · <outcome>"`, commit. This is before the merge: afterwards it would need a pull request of its own. If the task goes on: `pnpm brain task set <id> --status in-progress` and the one next step in the record, under `## Handoff` when the slice is half done.
 7. **Pull request.** Push the branch and open it, with the gate's verdict in its body, what was not verified included.
 8. **Merge**, if the task ended: wait for `gh pr checks <pr> --required`; green: `gh pr merge <pr> --squash`, no confirmation needed. Red: fix it on the branch, never by weakening a test or a workflow, and run `pnpm test` again on the new head before the merge: CI does not run `check-brain`. Report a conflict or a network error plainly. If you have a Linear tool, set the issue that names the task id to completed.
 9. **Back to main**: `git switch main && git pull` in the main checkout; the merge is there and the tree is clean.

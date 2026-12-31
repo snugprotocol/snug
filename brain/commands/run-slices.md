@@ -10,15 +10,15 @@ Argument: the task's id, or a part of it. You are the **conductor**. Read saved 
 2. Find the branch (`git branch --list '*<id>*'`; `-s<k>`: slices) and its worktree (`git worktree list`; missing: add it, `pnpm install`). Work there. A single file `<id>.md` in `docs/tasks/active/` is an older task: follow `brain/commands/pickup.md`.
 3. `pnpm brain task rows <id>`. Retired → Finish. High risk and no plan review under Decisions in `task.md`: a fresh agent (role `review`) writes one there.
 4. `pnpm brain task set <id> --status in-progress`. If you have a Linear tool, set the issue that names the id to started.
-5. A row left in progress: `rows` prints its question → OWNER; `s<k>.md` (on the branch or `-s<k>`) committed since its last start → DONE; else set it open.
+5. A row left in progress: `rows` prints its question → OWNER; its entry in `s<k>.md` (on the branch or `-s<k>`) is from after its last start → DONE; else set it open.
 
-Only `pnpm brain task` writes the table and the ledger; commit them after each step, in the scorecard's words: `<id>: slice <k> in-progress`, `<id>: row <k> done`, `<id>: journal — <what>`.
+Only `pnpm brain task` writes the table and the ledger; commit what it wrote after each step, just as `<id>: slice <k> in-progress`, `<id>: row <k> done`, `<id>: journal — <what>`.
 
 ## Loop
 
 1. `pnpm brain task ready <id>`. Several, or one while another runs: up to the `slices` of `pnpm brain machine`, each in a worktree `<worktree>-s<k>` on a branch `<branch>-s<k>`, with `pnpm install`. Nothing can start → Owner.
 2. Per row: `pnpm brain route --tier <tier> --role build --ceiling <your own model>`; `pnpm brain task set <id> <k> --status in-progress --model <m> --effort <e>`; commit (HEAD: the slice's `<base>`); then branch, and start a fresh agent on that pick with its brief. Never message a running agent.
-3. The model gone or out of quota: `--unavailable <model>` on every `route` from now on, a note under Decisions, start again; none left: BLOCKED. Overload: retry once first.
+3. The model gone or out of quota: `--unavailable <model>` on every `route` from now on, a note under Decisions, start again; none left: BLOCKED. Overload: retry once.
 
 **Fold** (parallel slices only): `git merge --no-ff <branch>-s<k>`, remove its worktree and branch.
 
