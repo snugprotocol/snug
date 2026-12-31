@@ -543,17 +543,17 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **Ruling (conductor, 2026-12-31)**: Q11.1 has no answer and no default, and it gates only the push. Row 12 now carries the close-out's first half (the swap, the full suite, the whole-diff review and its fixes), which publishes nothing; row 11 keeps the retirement, the push and the PR and reads `blocked: owner — Q11.1` — not stop-list item 1–4 because it only reorders work the plan already assigns to the close-out. Row 11 reruns the full suite on its final tree and reviews only what changed after row 12.
 
 ### 2026-12-31 — slice 12 (opus/high)
-- **Changed**: the swap: 16 generated shims, `.claude/commands/` gone; every command has its shim and playbook. `/code-review` on the whole diff: 21 findings, 20 fixed, tests first; again on the fixes: 11, all fixed.
+- **Changed**: the swap: 16 generated shims, `.claude/commands/` gone, each command reachable. `/code-review` on the whole diff: 21 findings, 20 fixed, tests first; again on the fixes: 11, all fixed.
   - `task set … done`: refuses no readable test line, a verdict missing, unread or older than the last entry (low risk may have none), left-over rows not in the table; copies `## For later slices` to Decisions.
   - `task close`: refuses a blocked close-out and a suite older than a slice.
   - Ledger: a full one drops replaced runs.
   - Scorecard: a commit shared by two PRs counts once (the live card still equals the baseline); the playbook prescribes the subjects it counts.
   - Budget gate: skips `.DS_Store`, ignores a git hook's `GIT_DIR`, its record remedy keeps verdicts.
   - `run-slices`: resuming, worktrees, split order. `pickup`: checks and a verifier for single-file tasks. `close-session`: no leg twice, the suite again after red CI, never `main`, a task made late. `handoff`: half-done is no entry.
-  - A wrong test line is corrected in place (template). `TDD.md`: `--no-legs`. A nested brain test fails `check-brain`. The website check names no tool.
-  - Not a defect: `route` finds no model when a middle one is out. ADR-0080's rule, pinned by a test; the playbook now says BLOCKED.
+  - A wrong test line is corrected in place (template). `TDD.md`: `--no-legs`. A nested brain test fails `check-brain`.
+  - Not a defect: `route` finds no model when a middle one is out. ADR-0080's rule, pinned by a test; the playbook says BLOCKED.
 - **Full suite**: `pnpm test` · tree 8cbb334e · exit 0
-- **Also run**: the same with `TURBO_FORCE=true`, exit 0, 30 of 30 tasks uncached. No gate legs (browser, rust, desktop).
+- **Also run**: the same with `TURBO_FORCE=true`, exit 0, 30 of 30 tasks uncached. Gate legs not run.
 - **Tests**: `pnpm run check-brain` · tree 8cbb334e · exit 0
 - **Tests**: `pnpm brain shims` · tree 8cbb334e · exit 0
 - **Tests**: `pnpm brain doctor` · tree 8cbb334e · exit 0
