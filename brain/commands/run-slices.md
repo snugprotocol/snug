@@ -2,7 +2,7 @@
 description: Run a planned task's slices to merge — thin conductor, one fresh agent per slice, model and effort from the routing table
 ---
 
-Argument: the task's id, or a part of it. You are the **conductor**. Read saved state only: `pnpm brain task`, `git log --oneline`, exit codes, one-line replies; never source, diffs, logs or records. Stop only for the [stop list](../../docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner); a deploy is never part of the loop. If this session planned the task, print its start line and end.
+Argument: the task's id, or a part of it. You are the **conductor**. Read saved state only: `pnpm brain task`, `git log --oneline`, exit codes, one-line replies; never source, diffs, logs or records. Stop only for the [stop list](../../docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner); a deploy is never part of the loop. No agent runs above your own model, whatever a row or a retry says: every `route` takes `--ceiling <your own model>`. Never commit or push to `main`. If this session planned the task, print its start line and end.
 
 ## Set up
 
@@ -24,13 +24,13 @@ Only `pnpm brain task` writes the table and the ledger; commit them after each s
 
 **DONE** (the close-out: go to Finish):
 1. `pnpm brain task check <id> <k> --commit <sha>` (parallel: `--in <its worktree>`). It can outlast a tool call: run it so that nothing cuts it off.
-2. Medium or High risk: a fresh verifier, `--role verify --builder <m>`.
+2. Medium or High risk: a fresh verifier, `--role verify --builder <m>` under the same ceiling. It probes; your check is the one run.
 3. PASS: fold, then `pnpm brain task set <id> <k> --status done --commit <sha>`; print one line.
-4. A red check or FAIL: a fresh fix agent, routed one tier up; then from 1 with its sha. After two: BLOCKED.
+4. A red check or FAIL: first the builder's own session with the Fix brief, if your tool can resume it; else, and the second time, a fresh agent a tier up (`--role build`; `critical` stays). Then from 1 with its sha. After two: BLOCKED.
 
 **OWNER**: fold; `pnpm brain task set <id> <k> --blocked Q<k>.<n>`; `rows` prints the question. Not on the stop list: `pnpm brain task set <id> Q<k>.<n> --ruling "<decision>, not on the stop list because <why>"` reopens the row.
 **SPLIT**: as DONE, then `pnpm brain task set <id> --split <k>`.
-**BLOCKED**, or any other reply: `--blocked "<why>"`. Reopen with `--status open --note "<what changed>"`.
+**BLOCKED**, or any other reply: fold; `--blocked "<why>"`. Reopen with `--status open --note "<what changed>"`.
 
 ## Owner
 
@@ -49,6 +49,6 @@ Common part, filled in, then the one for the role:
 > Task `<id>`, slice `<k>`, in `<worktree>` on `<branch>`. You start cold: read `AGENTS.md`, `docs/tasks/active/<id>/task.md`, your row (`pnpm brain task rows <id>`) and `s<k>.md`, if any; no other slice's record. A record's format: `docs/tasks/TEMPLATE/s1.md`. Commit as `<id>: …`; never to `main`; leave `slices.json` and `ledger.jsonl` alone; only the close-out pushes. Your sub-agents run on your model or a lower one. Long commands: in the foreground, or poll a log. Reply one line; the rest goes in the record.
 
 - **Build**: the row's goal, only that, inside its paths, tests first; the full suite is the close-out's. Open points: the nearest faithful reading, noted as a deviation. What later slices must know goes under Decisions (in your record if others run beside you). End with your entry (≤ 300 words); its test commands run from the root, exit 0 and leave the tree clean. A stop-list question goes in the record: `Q<k>.<n> (slice <k>): question | options | recommendation`. Too big: commit what is done, the rest under `## Rows to add` (`docs/tasks/README.md`). Reply `DONE|SPLIT <k> <sha>`, `OWNER <k>` or `BLOCKED <k> <why>`.
-- **Verify**: `git diff <base>..<sha>` against `task.md`: the goal met, nothing outside the paths, no test or hard constraint weakened, deviations faithful. Probe; fix nothing. Append and commit your verdict entry, a bullet per finding. Reply `PASS <k>` or `FAIL <k>`.
-- **Fix**: the last verdict's findings, or the red command `<command>`; nothing else. Append a fix entry. Reply as Build.
-- **Close-out**: follow `brain/commands/close-session.md` up to the open PR; never merge.
+- **Verify**: `git diff <base>..<sha>` against `task.md`: the goal met, nothing outside the paths, no test or hard constraint weakened, deviations faithful. Probe; do not rerun the checks (the ledger has them); fix nothing. Append and commit your verdict entry, a bullet per finding. Reply `PASS <k>` or `FAIL <k>`.
+- **Fix**: the last verdict's findings, or the red command `<command>`; nothing else, inside the slice's paths; never weaken a test or a hard constraint. Append a fix entry. Reply as Build.
+- **Close-out**: follow `brain/commands/close-session.md` up to the open PR, its `task close` and `retire` included (you run alone, so the table is yours for those two); never merge.
