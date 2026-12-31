@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — slices 1 to 6 done: scorecard, `AGENTS.md`, routing, affected checks, the machine profile and the task folder with `brain task`; slice 7 is next
+- **Status**: in-progress — slices 1 to 10 done; the close-out (slice 11) is next, and its push waits on Q11.1
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -107,7 +107,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | done | fccab32b |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | done | d2afb921 |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | done | e5139089 |
-| 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | in-progress | |
+| 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | done | 1d3b1bba |
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | ac86faf6 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | ba6e89b6 |
 | 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | open | |
@@ -142,6 +142,7 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **D10 — CI scoping moves to part 2.** The plan first skipped only the macOS job's steps. Measured, `workspace` is the longer job in three runs of four, so that saves little, and this PR would itself edit the workflow, so the skip path would first run after the merge. Scoping both jobs from the affected map comes once the map has run locally for a few tasks.
 - **D11 — Surprise: the Spec's verdict and commit counts for proven-updates are not that task's.** Its journal holds 37 verdicts, 20 PASS and 17 FAIL, and its branch 37 verifier commits. 34 PASS and 24 FAIL is the total over all the loop's tasks. `brain/scorecard/baseline.json` replaces the Spec's figures.
 - **D12 — For slice 8: the *records* bucket has nine verdicts, one short of the ten the rule asks for**, so it keeps its verifier. The margin depends on how two mixed slices are bucketed; `brain/scorecard/verifier-fails.md` shows both ways. *Other code* and *High-tier code* hold behaviour defects and keep theirs on any reading.
+- **D13 — For the close-out: the protected set is live.** `check-brain` turns red when the hard-constraints or the process block of `AGENTS.md`, the stop list of `PROCESS.md`, `## The scorecard` of `brain/README.md`, `brain/scorecard/baseline.json` or anything under `.github/workflows/` changes. Where such a change is meant: `pnpm brain protected --write`, and name it in the PR body; never re-pin to get green. `check-brain` is not in CI, so the tripwire fires in `pnpm test` only. `PROCESS.md` has 28 bytes left of its 8 KiB and `run-slices.md` 160 of its 6.
 
 ## Session journal (append-only, newest last)
 
@@ -454,3 +455,21 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - `scripts/brain/commands/doctor.mjs:32,38` — "it ends with 0 whatever it finds" does not hold for a folder it cannot read: a file where `commands` should be, an unreadable `skills`, a folder named `SKILL.md` each end in a one-line error and exit 1 (probed). Both starting playbooks run it first; nothing is changed.
 - `scripts/brain/commands/doctor.mjs:22-30,46` — what it does not look at, by probe: a user-level command in a sub-folder (`commands/team/start-task.md`), and the other tools' own user folders (`~/.codex/`, `~/.gemini/`). Whether a file there takes a playbook's name is not measured: neither CLI is installed here, and the entry measures one tool. The same goes for `.agents/skills` as the folder both read (`shims.mjs:22`).
 - `scripts/brain/task.test.mjs:542` (slice 6's file) — the first of four runs of the brain suite, at load 43, printed `ENOTEMPTY` from the removal of a fixture repository. I had piped that run and did not keep its exit code; the next three were clean.
+
+### 2026-12-31 — slice 8 (fable/high)
+- **Changed**: ADR-0084 applies criterion 8's rule to slice 1's table: no bucket loses its fresh verifier (*records* has nine verdicts, one short; both code buckets hold defects). Two things get lighter, each from facts E1 to E3 of the ADR, read from the four retired task files: the verifier probes and no longer reruns the checks (0 of 24 FAILs came from a rerun), and a first fix goes back to the builder's session, as a trial. `PROCESS.md` is rewritten to the new mechanics in 8,164 B; its stop list and release rules are byte for byte those of `main`. `pnpm brain protected` holds the tree to `brain/protected.json` inside `check-brain`; `--write` re-pins. The conductor's playbook states the ceiling as a rule, the fix order and the fix brief's limits. Status lines of ADR-0079, 0080 and 0081 updated.
+- **Tests**: `pnpm run check-brain` · tree 1d3b1bba · exit 0
+- **Tests**: `pnpm brain protected` · tree 1d3b1bba · exit 0
+- **Tests**: `bash -c 'diff <(git show 19a3a77c:docs/engineering/PROCESS.md | sed -n "/^## When the agent stops/,/^## Gate 1/p") <(sed -n "/^## When the agent stops/,/^## Gate 1/p" docs/engineering/PROCESS.md)'` · tree 1d3b1bba · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree 1d3b1bba · exit 0
+- **Tests**: `pnpm run check-threat-model` · tree 1d3b1bba · exit 0
+- **Tests**: `pnpm --filter host exec vitest run src/__tests__/oneKit.test.ts` · tree 1d3b1bba · exit 0
+- **Red first**: `3441cc4a` holds the tests alone, failing on the missing module; eight repo tests stayed red until the documents landed. 24 mutations of `protected.mjs`: none survives.
+- **Deviations**:
+  - Q8.1 has no owner answer, so its written default applies: the tripwire lands and the stop list keeps items 1 to 4, with no fifth.
+  - Pinned beyond AC12's list: the whole process block of `AGENTS.md` (the never-weaken-a-test rule has no section of its own) and `baseline.json`. The scorecard's code is not pinned.
+  - Without a resumable session a fix stays a fresh agent one tier up: E3 is too thin for less.
+  - The close-out agent still runs `task close` and `retire` (it runs alone); AC3 names the conductor.
+  - Outside S8's paths: one row of `docs/code-map/tooling.md`.
+  - The two cited pages were re-read raw; only sentences found word for word are quoted.
+- **For the close-out**: D13.
