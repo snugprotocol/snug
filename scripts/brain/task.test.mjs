@@ -369,10 +369,31 @@ test('set: at medium and high risk done needs a PASS; an entry that says neither
     t.fails(/FAIL/, ...done);
     t.write(`${DIR}/s1.md`, record(1) + verdict(1, 'FAIL').replace('**Verdict**:', '**Verdict:**'));
     t.fails(/FAIL/, ...done);
-    t.write(`${DIR}/task.md`, t.read(`${DIR}/task.md`).replace('**Risk tier**: medium', '**Risk tier**: low'));
+    // The tier as a person writes it, or no tier at all, is no way round it; only `low` is.
+    const tier = (from, to) => t.write(`${DIR}/task.md`, t.read(`${DIR}/task.md`).replace(`**Risk tier**: ${from}`, `**Risk tier**: ${to}`));
+    t.write(`${DIR}/s1.md`, record(1));
+    tier('medium', 'High');
+    t.fails(/no verdict/, ...done);
+    tier('High', '**medium**');
+    t.fails(/no verdict/, ...done);
+    tier('**medium**', 'low');
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1, 'FAIL'));
     t.fails(/FAIL/, ...done);
     t.write(`${DIR}/s1.md`, record(1));
     t.ok(...done);
+  });
+});
+
+test('set: a verdict is on what came before it: work added after a PASS needs another', () => {
+  withPlan((t) => {
+    t.ok('set', ID, '1', '--status', 'in-progress');
+    const fix = '\n### 2026-03-02 — slice 1 fix 1 (m/high)\n- **Changed**: more\n';
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1) + fix);
+    const sha = t.save();
+    t.ok('check', ID, '1', '--commit', sha);
+    t.fails(/no verdict since/, 'set', ID, '1', '--status', 'done', '--commit', sha);
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1, 'FAIL') + fix + verdict(1));
+    t.ok('set', ID, '1', '--status', 'done', '--commit', sha);
   });
 });
 
@@ -386,6 +407,33 @@ test('set: done copies what the slice left for later ones into Decisions, once',
     t.ok('set', ID, '1', '--status', 'open', '--note', 'again');
     deliver(t, 1, record(1) + notes + verdict(1));
     assert.equal(decisions().split('From slice 1').length, 2);
+  });
+});
+
+test('set: done loses no note: sub-headings are part of it, and one that cannot be read or does not fit is refused', () => {
+  withPlan((t) => {
+    t.ok('set', ID, '1', '--status', 'in-progress');
+    const at = (notes) => t.write(`${DIR}/s1.md`, record(1) + notes + verdict(1));
+    at('');
+    const sha = t.save();
+    t.ok('check', ID, '1', '--commit', sha);
+    const done = ['set', ID, '1', '--status', 'done', '--commit', sha];
+    const before = t.read(`${DIR}/task.md`);
+    at('\n## For later slices: the API\n\n- x\n');
+    t.fails(/For later slices/, ...done);
+    at('\n## For later slices\n\n');
+    t.fails(/For later slices/, ...done);
+    at(`\n## For later slices\n\n${'x'.repeat(33_000)}\n`);
+    t.fails(/over its budget|32768/, ...done);
+    assert.equal(t.read(`${DIR}/task.md`), before);
+    assert.equal(t.row(1).status, 'in-progress');
+
+    t.write(`${DIR}/task.md`, `${before.trimEnd()}\n\n## Decisions from the review\n\nKept.\n`);
+    at('\n## For later slices \n\n### The API\n\n- `open()` takes a path\n');
+    t.ok(...done);
+    const after = t.read(`${DIR}/task.md`);
+    assert.match(after, /\*\*From slice 1\*\*\n\n### The API\n\n- `open\(\)` takes a path\n\n## Decisions from the review\n\nKept\.\n$/);
+    assert.doesNotMatch(after, /Verdict/);
   });
 });
 
@@ -464,7 +512,16 @@ test('split: a slice is not done, nor the task closed, while the rows it left ar
     t.fails(/--split 1/, 'set', ID, '1', '--status', 'done', '--commit', sha);
     t.fails(/--split 1/, 'close', ID);
     t.ok('set', ID, '--split', '1');
-    t.ok('set', ID, '1', '--status', 'done', '--commit', sha);
+    const done = ['set', ID, '1', '--status', 'done', '--commit', sha];
+    // A row a fix round left after the split, and a section whose rows are not lettered.
+    t.write(`${DIR}/s1.md`, record(1) + SPLIT.replace('| b |', '| c | One more | 1 | deep | y |\n| b |') + verdict(1));
+    t.fails(/"One more" is not in the table/, ...done);
+    t.write(`${DIR}/s1.md`, record(1) + SPLIT.replace('| a |', '| 1 |').replace('| b |', '| 2 |') + verdict(1));
+    t.fails(/no row that can be read/, ...done);
+    t.write(`${DIR}/s1.md`, record(1) + SPLIT + verdict(1));
+    // Rewording an added row later is no missing row.
+    t.ok('set', ID, '5', '--goal', 'The rest, said better');
+    t.ok(...done);
   });
 });
 
@@ -549,6 +606,11 @@ test('check: a full ledger drops the runs a later one replaced, and never blocks
     assert.deepEqual(t.ledger().map(({ slice, command, exit }) => [slice, command, exit]), [[2, 'other', 1], [1, 'true', 0]]);
     assert.deepEqual(checkTaskFolders(t.root).violations, []);
     t.ok('set', ID, '1', '--status', 'done', '--commit', sha);
+
+    // One that a cut-off run left over its budget is put in order too, not refused.
+    t.write(`${DIR}/ledger.jsonl`, text + old(1, 'true').repeat(3));
+    t.ok('check', ID, '1', '--commit', sha);
+    assert.equal(t.ledger().length, 2);
   });
 });
 
@@ -615,16 +677,15 @@ test('close: only when every slice is done and the full suite was green on this 
   });
 });
 
-test('close: not while the close-out waits for an answer, nor before it has started', () => {
+test('close: not while the close-out waits for an answer; a session that closes its own task need not start the row', () => {
   withDelivered((t, tree) => {
     t.write(`${DIR}/s4.md`, `Q4.1 (slice 4): Push? | yes / no | yes\n\n${suite(0, tree)}`);
     t.ok('set', ID, '4', '--blocked', 'Q4.1');
     t.fails(/blocked on Q4\.1/, 'close', ID);
     assert.equal(t.row(4).status, 'blocked');
     t.ok('set', ID, 'Q4.1', '--answer', 'yes');
-    t.fails(/is open, not in progress/, 'close', ID);
-    t.ok('set', ID, '4', '--status', 'in-progress');
     t.ok('close', ID);
+    t.fails(/is done/, 'close', ID);
   });
 });
 
