@@ -87,6 +87,8 @@ test('state one: the hand-written commands and no shim', () => {
     const [violation, ...others] = checkShims(root);
     assert.match(violation, /\.claude\/skills\/adr\/SKILL\.md.*\.claude\/commands/);
     assert.deepEqual(others, []);
+    rmSync(join(root, 'brain/commands/adr.md'));
+    assert.equal(checkShims(root).length, 1, 'a shim left behind by its playbook is one too');
   });
 });
 

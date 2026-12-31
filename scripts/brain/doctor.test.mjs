@@ -40,7 +40,7 @@ test('so is a user-level skill, by its folder or by the name it gives itself', (
     {
       '.claude/skills/adr/SKILL.md': '---\ndescription: x\n---\n',
       '.claude/skills/mine/SKILL.md': '---\nname: "start-task"\ndescription: x\n---\n',
-      '.claude/skills/other/SKILL.md': '---\nname: other\n---\nname: adr\n',
+      '.claude/skills/other/SKILL.md': '---\ndescription: x\n---\nname: adr\n',
       '.claude/skills/start-task/notes.md': 'no skill without a SKILL.md',
       '.agents/skills/adr/SKILL.md': '---\nname: adr\n---\n',
     },
