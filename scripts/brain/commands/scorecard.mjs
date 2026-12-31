@@ -208,7 +208,9 @@ export function scorecard({ repo = REPO, main, fetch = false } = {}) {
     }
     const task = byTask.get(id) ?? { id, pulls: [], commits: [] };
     task.pulls.push(pull);
-    task.commits.push(...branchCommits(repo, pull));
+    // A squash leaves the branch's commits off main, so a second pull request from it has them again.
+    const known = new Set(task.commits.map(({ sha }) => sha));
+    task.commits.push(...branchCommits(repo, pull).filter(({ sha }) => !known.has(sha)));
     byTask.set(id, task);
   }
 
