@@ -36,6 +36,7 @@ The entry headings are a contract with whatever writes the journal: `### <date> 
 |---|---|
 | the hard constraints, C1 to C5 | `AGENTS.md`, the block under "Hard constraints" |
 | the rules of the process: never weaken a test, never commit to `main`, never publish unasked | `AGENTS.md`, the block under "Process" |
+| the one instruction file, every byte: a line beside the two blocks has a rule's force too | `AGENTS.md` |
 | the stop list | `docs/engineering/PROCESS.md`, "When the agent stops for the owner" |
 | what each number of the scorecard means | this file, "The scorecard" |
 | the baseline | `scorecard/baseline.json` |
@@ -44,4 +45,6 @@ The entry headings are a contract with whatever writes the journal: `### <date> 
 
 A pin is a file, a folder, or one section of a file: from the one line that starts with `section` to the next heading of its level or above, or, under a bold lead line, to the next blank line.
 
-A change to a pinned thing turns the check red until `pnpm brain protected --write` re-pins it, so it reaches the diff as two edits; name it in the task's plan and in the pull request. Never re-pin to get a check green. It is a tripwire, not a lock: it shows a change was noticed, not who approved it, and the stop list has no item for it (ADR-0084, decision 8). Not pinned: the scorecard's code and its tests, which the never-weaken-a-test rule covers.
+A change to a pinned thing turns the check red until `pnpm brain protected --write` re-pins it, so it reaches the diff as two edits; name it in the task's plan and in the pull request. Never re-pin to get a check green. It is a tripwire, not a lock: it shows a change was noticed, not who approved it, and the stop list has no item for it (ADR-0084, decision 8). `check-brain` also fails on a second instruction file: an `AGENTS.md` or `AGENTS.override.md` anywhere but the root.
+
+Not pinned, so a change there passes and is for the review of the diff to read: the scorecard's code and its tests, which the never-weaken-a-test rule covers; the check's own code, `scripts/brain/commands/protected.mjs`, where one edit can skip a pin (a test changes what each pin of this repo covers and fails if the check stays quiet); text added to `PROCESS.md` outside the stop list, a section of exceptions to it included; what the workflows run, as against how they are defined: the scripts of `package.json`, and a new `.github/actions/`, which does nothing until a workflow, which is pinned, uses it; a file of any other name that one tool loads as instructions.
