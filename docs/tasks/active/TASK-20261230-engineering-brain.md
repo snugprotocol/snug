@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — slices 1 to 5 done: scorecard, `AGENTS.md`, routing, affected checks and the machine profile (the root `test` scripts run at the derived concurrency); slice 6 is next
+- **Status**: in-progress — slices 1 to 6 done: scorecard, `AGENTS.md`, routing, affected checks, the machine profile and the task folder with `brain task`; slice 7 is next
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -105,7 +105,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | done | b6bb4dff |
 | 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | done | 375ff0ec |
 | 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | done | fccab32b |
-| 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | in-progress | |
+| 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | done | d2afb921 |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | open | |
 | 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | open | |
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | open | |
@@ -322,3 +322,16 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **Found by**: the slice 5 verifier (its first finding). Checked by the conductor: `git config user.email` was unset in every scope on this machine, and all 28 commits on the branch so far carry git's fallback author. Commits made for this repo before 2026-12-30 carry "Jeetu Maker" and a personal address.
 - **Ruling (conductor, 2026-12-31)**: set `user.name` and `user.email` in this repo's local git config to the identity on the repo's earlier local commits (copied from `800d66bb`), so every commit from here on is authored correctly — not stop-list item 1–4 because it is local, reversible (`git config --local --unset user.name; git config --local --unset user.email`) and publishes nothing new.
 - **Left for the owner**: what to do with the 28 commits already made, one of them pushed — Q11.1. It gates only the close-out's push.
+
+### 2026-12-31 — slice 6 (opus/high)
+- **Changed**: a task is a folder. `pnpm brain task <new|rows|ready|set|check|close|retire>` keeps its table (options: top of `task.mjs`). The code holds the evidence rules: a slice is done only with its commit on the branch, its record, each named command green at that commit in `ledger.jsonl`, and no last FAIL; a blocked one reopens only on a reply or a note. `check --in <worktree>` runs a parallel slice where it was built and records here, so a fold is a plain merge. The budget gate grades every file of a task folder and refuses any other. The template is `docs/tasks/TEMPLATE/`; `docs/tasks/README.md` describes the folder.
+- **Tests**: `pnpm run check-brain` · tree d2afb921 · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree d2afb921 · exit 0
+- **Tests**: `pnpm run check-threat-model` · tree d2afb921 · exit 0
+- **Red first**: both test files failed on the missing `checkTaskFolders` export. 24 mutations: four survived, and each now has an assertion (the last two not rerun).
+- **Deviations**:
+  - Rows carry a routing tier; model and effort are optional, recorded when a slice starts. A plan then survives a provider switch.
+  - The spec gives no budget for `slices.json` and `ledger.jsonl`: 16 and 64 KiB.
+  - Shared code is in `scripts/brain/lib/` (new `task-folder.mjs`; readers added to `journal.mjs`).
+  - `docs/tasks/TEMPLATE.md` is gone, so its pointers in `PROCESS.md`, `PROMPT_TEMPLATES.md` and `docs/INDEX.md` changed; `.claude/commands/` still names it until the swap.
+- **For slice 7**: `ready` ignores the machine's `slices` count; the PR and CI checks stay in the playbook; `task` never commits. A folder has no session journal: notes go under Decisions.
