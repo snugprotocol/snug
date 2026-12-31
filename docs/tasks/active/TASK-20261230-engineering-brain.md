@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: planned
+- **Status**: in-progress
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -100,7 +100,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | Scorecard and baseline for the loop's tasks, CLI skeleton; classify every verifier FAIL in the baseline (AC1, input to AC8) | — | opus | high | open | |
+| 1 | Scorecard and baseline for the loop's tasks, CLI skeleton; classify every verifier FAIL in the baseline (AC1, input to AC8) | — | opus | high | in-progress | |
 | 2 | One instruction file (AC2) | 1 | sonnet | medium | open | |
 | 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | open | |
 | 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | open | |
