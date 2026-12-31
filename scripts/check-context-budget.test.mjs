@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -329,6 +329,7 @@ test('the shipped table is well-formed and covers the planning docs', () => {
     'docs/code-map',
     'docs/tasks/done/INDEX.md',
     'docs/architecture.md',
+    'docs/architecture',
     'docs/next-steps.md',
   ]) {
     assert.ok(targets.includes(expected), `${expected} has no budget`);
@@ -344,8 +345,34 @@ test('the planning-doc budgets are the ones ADR-0079 records', () => {
   assert.equal(of('docs/code-map.md').maxBytes, 8192);
   assert.equal(of('docs/code-map').maxBytes, 24576);
   assert.equal(of('docs/tasks/done/INDEX.md').maxLineBytes, 400);
-  for (const legacy of ['docs/architecture.md', 'docs/next-steps.md']) {
-    assert.equal(of(legacy).legacy, true, `${legacy} must be a legacy ceiling`);
+  assert.equal(of('docs/next-steps.md').legacy, true, 'docs/next-steps.md must be a legacy ceiling');
+});
+
+// ------------------------------------------------------------------ paged docs
+
+test('the architecture doc is an index of at most 8 KiB over pages of at most 24 KiB', () => {
+  const index = BUDGETS.find((b) => b.path === 'docs/architecture.md');
+  assert.equal(index.maxBytes, 8 * 1024);
+  assert.notEqual(index.legacy, true, 'the legacy ceiling is gone: the index has an ordinary budget');
+  const pages = BUDGETS.find((b) => b.dir === 'docs/architecture');
+  assert.equal(pages.maxBytes, 24 * 1024);
+  assert.equal(pages.index, 'docs/architecture.md');
+});
+
+/** Docs that are an index over pages in the directory of the same name. */
+const PAGED_DOCS = ['docs/architecture.md'];
+
+test('every relative link of a paged doc, in its index and in its pages, resolves', () => {
+  for (const index of PAGED_DOCS) {
+    const dir = index.replace(/\.md$/, '');
+    const files = [index, ...readdirSync(join(REPO, dir)).map((name) => `${dir}/${name}`)];
+    for (const file of files) {
+      const text = readFileSync(join(REPO, file), 'utf8').replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, '');
+      for (const [, href] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+        if (/^(?:[a-z]+:|#)/i.test(href)) continue;
+        assert.ok(existsSync(join(REPO, dirname(file), href.split('#')[0])), `${file} links to ${href}, which does not exist`);
+      }
+    }
   }
 });
 

@@ -27,7 +27,7 @@ Optimize for **clarity and maintainability** over cleverness.
 | Page | What it is | Load when |
 |------|-----------|-----------|
 | [product-vision.md](product-vision.md) | What Snug is, differentiators, v1 scope, roadmap | Any product/scope call |
-| [architecture.md](architecture.md) | Current architecture + dependency graph | Designing or changing structure — read Components, Dependency graph and the section for the area touched, not the whole file |
+| [architecture.md](architecture.md) | Current architecture + dependency graph — an index of pages under [architecture/](architecture/) | Designing or changing structure — read the index, then Components, Dependency graph and the page for the area touched |
 | [code-map.md](code-map.md) | "Where does X live" — an index of one page per package under [code-map/](code-map/) | Finding the right file to touch — read the index, then only the page for the package touched |
 
 ## Working agreements
