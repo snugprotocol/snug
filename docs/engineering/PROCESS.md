@@ -2,11 +2,11 @@
 
 AI does the implementation, the review and the merge; the owner owns intent and the stop list below — and every session leaves the shared memory (git + `docs/`) richer than it found it (**compound engineering**).
 
-Each workflow is a playbook in [`brain/commands/`](../../brain/commands/) on `pnpm brain` ([README](../../brain/README.md)).
+Workflows are playbooks in [`brain/commands/`](../../brain/commands/), run on `pnpm brain` ([README](../../brain/README.md)).
 
 ## The one rule
 
-**No work happens outside a task.** Every feature, bugfix and refactor gets a folder in [`docs/tasks/active/`](../tasks/active/) ([its files](../tasks/README.md)). [next-steps.md](../next-steps.md) is the *queue*; the task folder is the *workspace*.
+**No work happens outside a task.** Every feature, bugfix, refactor gets a folder in [`docs/tasks/active/`](../tasks/active/) ([its files](../tasks/README.md)). [next-steps.md](../next-steps.md) is the *queue*; the task folder is the *workspace*.
 
 ## When the agent stops for the owner
 
