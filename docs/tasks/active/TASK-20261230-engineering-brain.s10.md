@@ -1,0 +1,15 @@
+### 2026-12-31 — slice 10 (opus/medium)
+- **Changed**: `docs/next-steps.md` is a 2,433 B index over 14 area pages in `docs/next-steps/` (largest 17,381 B), moved by line number, not retyped. The gate grades both; no legacy ceiling is left. The three `TASK-20261023-*` files are removed (INDEX line already there, nothing owed). Q10.1 unanswered, so its default: the backlog stays here; no Linear issue, no id.
+- **Pruned** (ten lines of `19a3a77c:docs/next-steps.md`; no code or doc cites them):
+  - Shipped: 49 legacy ceilings (slices 9, 10); 137 Binding B e2e walked; 141 stale CLI (`outdated` state, ADR-0069); 164 relay live (runbook); 165 relay pin (line 162); 172 walk ladder done (line 228); 199 org profile note removed (line 177).
+  - Superseded: 101 bundle size (by 284); 166 `snug://` walk (by 162); 203 launch verdict (its conditions: 177, 179, 206, 226, 228).
+- **Tests**: `node -e 'const cp=require("child_process"),fs=require("fs");const index="docs/next-steps.md",pruned="49,101,137,141,164,165,166,172,199,203";const base=cp.execFileSync("git",["show","19a3a77c:"+index],{encoding:"utf8"}).split("\n");const have=new Map();for(const f of [index,...fs.readdirSync("docs/next-steps").map(n=>"docs/next-steps/"+n)])for(let l of fs.readFileSync(f,"utf8").split("\n")){if(f!==index)l=l.split("](../").join("](");have.set(l,(have.get(l)||0)+1)}const gone=[],twice=[];base.forEach((l,i)=>{if(!l)return;const n=have.get(l)||0;if(n<1)gone.push(i+1);if(n>1&&!l.startsWith("## "))twice.push(i+1);have.delete(l)});const added=[...have.keys()].filter(l=>l&&!l.startsWith("# Next steps — ")).length;console.log("gone "+gone+"; twice "+twice+"; new lines beside page titles "+added);process.exit(gone.join()===pruned&&!twice.length?0:1)'` · tree 5284f519 · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree 5284f519 · exit 0
+- **Tests**: `pnpm run check-threat-model` · tree 5284f519 · exit 0
+- **Tests**: `pnpm run check-brain` · tree 5284f519 · exit 0
+- **Red first**: four budget tests failed before the change.
+- **Deviations**:
+  - Items that mix shipped and open text stay whole. Lines 195, 291 and 292 look superseded but are cited (line 261, `done/INDEX.md`), so they stay.
+  - Relative links gained `../` (the line check strips it). "Entry above/below" wording is unchanged and may now point to another page.
+  - `docs/INDEX.md`: one row reworded. The legacy-ceiling test now asserts 8 and 24 KiB.
+- **For later**: ADR-0079 still records both legacy ceilings (slice 8 owns `docs/decisions/`).
