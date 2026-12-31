@@ -1,6 +1,6 @@
 # Snug — Wiki Index
 
-> **This is the hub.** `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` all point here. All durable project knowledge lives under `docs/`. Load only the page a task needs — that keeps the context window lean (progressive disclosure).
+> **This is the hub.** `AGENTS.md`, the one instruction file, points here. All durable project knowledge lives under `docs/`. Load only the page a task needs — that keeps the context window lean (progressive disclosure).
 
 ---
 
@@ -64,7 +64,7 @@ Pre-launch strategy, market audits and launch operations are maintained **outsid
 
 ## Memory hygiene
 
-- **Edit the wiki, not the root files** ([conventions.md](conventions.md#sync-rule)).
+- **Edit the wiki, not the root file** ([conventions.md](conventions.md#instruction-file)).
 - **Decisions are append-only** — new ADR per decision; a superseding ADR updates the old one's status line in the same change.
 - **Distill, don't only append (ADR-0027).** Working tree = currently-true memory; git history = archive. Done tasks compact to one line in `tasks/done/INDEX.md`; lessons merge/drop when superseded; next-steps prunes shipped/superseded items on every touch.
 - **Budgets are a gate (ADR-0079).** `pnpm run check-context-budget` caps the docs loaded at planning time. A red budget is fixed by distilling or paging, never by raising the number.

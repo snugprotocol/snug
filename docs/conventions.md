@@ -46,6 +46,8 @@ Optimize for **clarity and maintainability over cleverness**.
 - Decisions append-only; next-steps dated; lessons to the matching page under [lessons/](lessons/) (index: [lessons.md](lessons.md)); deep write-ups to [solutions/](solutions/).
 - Load only what a task needs: indexes first, then the pages for the area touched. Planning docs have byte budgets enforced by `pnpm run check-context-budget` (ADR-0079).
 
-## Sync rule for the three root AI files {#sync-rule}
+## One instruction file {#instruction-file}
 
-`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` are thin pointers with an **identical shared body**. Prefer editing `docs/` only; if the shared body must change, change it identically in all three (diff must be empty).
+`AGENTS.md` is the only root agent file, for every tool, and it names none. It stays a short map: durable knowledge goes in `docs/`. `pnpm run check-context-budget` fails on a tracked `CLAUDE.md` or `GEMINI.md` anywhere and holds `AGENTS.md` to 4 KiB.
+
+How a tool finds it: Claude Code (2.1.277 or later) reads `AGENTS.md` when no `CLAUDE.md` exists; Gemini CLI is pointed at it by `context.fileName` in `.gemini/settings.json`; Codex reads it natively. Some init and memory commands write a `CLAUDE.md` — move what they wrote into `AGENTS.md` or `docs/` and delete the file.
