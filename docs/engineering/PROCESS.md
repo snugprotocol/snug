@@ -2,7 +2,7 @@
 
 AI does the implementation, the review and the merge; the owner owns intent and the stop list below — and every session leaves the shared memory (git + `docs/`) richer than it found it (**compound engineering**).
 
-Each workflow is a playbook in [`brain/commands/`](../../brain/commands/), run on `pnpm brain` ([README](../../brain/README.md)).
+Each workflow is a playbook in [`brain/commands/`](../../brain/commands/) on `pnpm brain` ([README](../../brain/README.md)).
 
 ## The one rule
 
@@ -38,7 +38,7 @@ One branch per task — `feat/TASK-<id>` or `fix/TASK-<id>` off `main`. Small ta
 
 - **Checks: the conductor, once** (`pnpm brain task check`, into the ledger). A slice is not done on its builder's word.
 - **Medium and High: a fresh verifier per slice**, documents too. It probes; it does not rerun the checks.
-- **A red check or a FAIL**: first the builder's own session, if the tool can resume it; else, and the second time, a fresh agent a tier up; after two, blocked.
+- **A FAIL, or a check red twice** (rerun alone): first the builder's own session, if the tool can resume it; else, and the second time, a fresh agent stronger than the last: a tier up, or one effort step up where that is no stronger; after two, blocked.
 - **Every task: one AI review of the whole diff and `task.md`** at the close, by area and the seams between; findings fixed.
 
 A change to this list is an ADR citing `pnpm brain scorecard`. Open the PR; the agent merges it itself (`gh pr merge --squash`) once CI (`workspace` + `desktop-shell (macos-latest)`) and the gates are green — with no CI, the full suite run on the PR's head and recorded. Never push to `main` directly.
@@ -54,7 +54,7 @@ A planned task runs to merge without the owner (ADR-0080): a fresh session start
 The gates are identical whoever drives — **autonomy changes who types, not what gets verified.**
 
 ## The protected set
-[`brain/protected.json`](../../brain/protected.json) pins by hash what only the owner changes: the hard constraints and process rules of `AGENTS.md`, the stop list above, the scorecard's definitions and baseline, `.github/workflows/`. `pnpm run check-brain` is red when one no longer matches. A change that is meant is named in the plan and the PR and re-pinned (`pnpm brain protected --write`); never re-pin to get a check green. A tripwire, not a lock.
+[`brain/protected.json`](../../brain/protected.json) pins by hash what only the owner changes: `AGENTS.md`, the stop list above, the scorecard's definitions and baseline, `.github/workflows/`. `pnpm run check-brain` is red when one changes. An intended change is named in the plan and the PR and re-pinned (`pnpm brain protected --write`); never re-pin to get a check green. A tripwire, not a lock.
 
 ## Risk tiers
 
@@ -76,4 +76,4 @@ Each is an instance of the stop list: npm publish, a Playground deploy and a Git
 - Spec pushes additionally require a [spec-changelog](../spec-changelog.md) entry and follow [SPEC_SYNC.md](SPEC_SYNC.md).
 
 ## Definition of Done
-Spec + plan with slices · every slice done · tests first and green (touched + dependents) · docs, ADRs, lessons and next-steps updated in-branch · spec-changelog if protocol changed · AI-reviewed, findings fixed · task retired · merged via PR by the agent on green CI.
+Spec + plan with slices · every slice done · tests first and green (touched + dependents) · docs/ADR/lessons/next-steps updated in-branch · spec-changelog if protocol changed · AI-reviewed, findings fixed · task retired · merged via PR by the agent on green CI.

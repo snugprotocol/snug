@@ -17,16 +17,16 @@ Only `pnpm brain task` writes the table and the ledger; commit them after each s
 ## Loop
 
 1. `pnpm brain task ready <id>`. Several can start: side by side, at most the `slices` of `pnpm brain machine`, each in a worktree `<worktree>-s<k>` on a branch `<branch>-s<k>`, with `pnpm install`. Nothing can start → Owner.
-2. Per row: `pnpm brain route --tier <tier> --role build --ceiling <your own model>`; `pnpm brain task set <id> <k> --status in-progress --model <m> --effort <e>`; commit (this HEAD is the slice's `<base>`); then branch, and start a fresh agent on that model and effort with its brief. Never message a running agent.
+2. Per row: `pnpm brain route --tier <tier> --role build --ceiling <your own model>`; `pnpm brain task set <id> <k> --status in-progress --model <m> --effort <e>`; commit (this HEAD is the slice's `<base>`); then branch, and start a fresh agent on that pick with its brief. Never message a running agent.
 3. The model is gone or out of quota: `--unavailable <model>` on every `route` from now on, a note under Decisions, start again. An overload: retry once first.
 
 **Fold** (parallel slices only): `git merge --no-ff <branch>-s<k>`, then remove its worktree and branch.
 
 **DONE** (the close-out: go to Finish):
-1. `pnpm brain task check <id> <k> --commit <sha>` (parallel: `--in <its worktree>`). It can outlast a tool call: run it so that nothing cuts it off.
+1. `pnpm brain task check <id> <k> --commit <sha>` (parallel: `--in <its worktree>`). It can outlast a tool call: let nothing cut it off.
 2. Medium or High risk: a fresh verifier, `--role verify --builder <m>` under the same ceiling. It probes; your check is the one run.
 3. PASS: fold, then `pnpm brain task set <id> <k> --status done --commit <sha>`; print one line.
-4. A red check or FAIL: first the builder's own session with the Fix brief, if your tool can resume it; else, and the second time, a fresh agent a tier up (`--role build`; `critical` stays). Then from 1 with its sha. After two: BLOCKED.
+4. A red check: step 1 once more, alone. Red again, or FAIL: first the builder's own session with the Fix brief, if your tool can resume it; else, and the second time, a fresh agent stronger than the row's: `route` a tier up (`--role build`); the same model, or no tier above: that model, one effort step up (`low`, `medium`, `high`, `xhigh`, `max`). `task set` the pick. Then from 1 with its sha. After two: BLOCKED.
 
 **OWNER**: fold; `pnpm brain task set <id> <k> --blocked Q<k>.<n>`; `rows` prints the question. Not on the stop list: `pnpm brain task set <id> Q<k>.<n> --ruling "<decision>, not on the stop list because <why>"` reopens the row.
 **SPLIT**: as DONE, then `pnpm brain task set <id> --split <k>`.
