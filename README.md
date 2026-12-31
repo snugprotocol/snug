@@ -104,7 +104,7 @@ This is the **reference implementation monorepo**. The protocol specification li
 
 ## Contributing
 
-This repo runs an agentic engineering process — **start at [docs/INDEX.md](docs/INDEX.md)**. No work outside a task file; every session closes with `/close-session`.
+This repo runs an agentic engineering process — **start at [docs/INDEX.md](docs/INDEX.md)**. No work outside a task file; every session closes with `/close-session`. The workflows are plain-text playbooks in [`brain/commands/`](brain/commands/), for any coding agent.
 
 Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how outside PRs fit the process, and [docs/good-first-issues.md](docs/good-first-issues.md) lists curated entry points (mirrored on the `good first issue` label).
 
