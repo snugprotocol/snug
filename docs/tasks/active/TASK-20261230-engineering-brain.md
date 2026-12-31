@@ -107,7 +107,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | done | fccab32b |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | done | d2afb921 |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | done | e5139089 |
-| 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | xhigh | done | 1d3b1bba |
+| 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | xhigh | done | 87686434 |
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | ac86faf6 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | ba6e89b6 |
 | 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | open | |
@@ -142,7 +142,7 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **D10 — CI scoping moves to part 2.** The plan first skipped only the macOS job's steps. Measured, `workspace` is the longer job in three runs of four, so that saves little, and this PR would itself edit the workflow, so the skip path would first run after the merge. Scoping both jobs from the affected map comes once the map has run locally for a few tasks.
 - **D11 — Surprise: the Spec's verdict and commit counts for proven-updates are not that task's.** Its journal holds 37 verdicts, 20 PASS and 17 FAIL, and its branch 37 verifier commits. 34 PASS and 24 FAIL is the total over all the loop's tasks. `brain/scorecard/baseline.json` replaces the Spec's figures.
 - **D12 — For slice 8: the *records* bucket has nine verdicts, one short of the ten the rule asks for**, so it keeps its verifier. The margin depends on how two mixed slices are bucketed; `brain/scorecard/verifier-fails.md` shows both ways. *Other code* and *High-tier code* hold behaviour defects and keep theirs on any reading.
-- **D13 — For the close-out: the protected set is live.** `check-brain` turns red when the hard-constraints or the process block of `AGENTS.md`, the stop list of `PROCESS.md`, `## The scorecard` of `brain/README.md`, `brain/scorecard/baseline.json` or anything under `.github/workflows/` changes. Where such a change is meant: `pnpm brain protected --write`, and name it in the PR body; never re-pin to get green. `check-brain` is not in CI, so the tripwire fires in `pnpm test` only. `PROCESS.md` has 28 bytes left of its 8 KiB and `run-slices.md` 160 of its 6.
+- **D13 — For the close-out: the protected set is live.** `check-brain` turns red when any byte of `AGENTS.md` (its hard-constraints and process blocks are pinned by name as well), the stop list of `PROCESS.md`, `## The scorecard` of `brain/README.md`, `brain/scorecard/baseline.json` or anything under `.github/workflows/` changes, and when a nested `AGENTS.md` or an `AGENTS.override.md` appears. Where such a change is meant: `pnpm brain protected --write`, and name it in the PR body; never re-pin to get green. `check-brain` is not in CI, so the tripwire fires in `pnpm test` only. `PROCESS.md` has 4 bytes left of its 8 KiB and `run-slices.md` 3 of its 6 (both after slice 8's fix).
 
 ## Session journal (append-only, newest last)
 
@@ -494,3 +494,25 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 
 ### 2026-12-31 — conductor — slice 8 fix 1 started
 - The opus/high verifier returned FAIL on slice 8 (entry above). A fresh fix agent takes its findings. The builder ran at the ceiling model (fable), so the step up is in effort: row 8 now reads fable/xhigh.
+
+### 2026-12-31 — slice 8 fix 1 (fable/xhigh)
+- **Changed**: per finding of the verdict above.
+  - MUST FIX, fixed with the heavier rule: a fresh fix agent is stronger than the last one on the slice. A tier up; where that is the same model again, or no tier is above, that model one effort step up. Said in `run-slices.md`, Gate 5 and ADR-0084 decision 5, whose "as before" is gone. A test holds the rule to every profile, tier and ceiling.
+  - E3 names the one first fix at the build's own effort, which failed; decision 5 says E3 does not support the resumed session. It stays first: Plan S8 orders it.
+  - "48 of 58": no change. The verdict calls it plausible; the ADR calls E1 to E3 a reading.
+  - ADR-0084 lists what left `PROCESS.md` and where each is.
+  - Tripwire: `AGENTS.md` is pinned whole beside its two blocks, closing the line after a block and the comment around one. A nested `AGENTS.md` or an `AGENTS.override.md` fails `check-brain`. Open, named in `brain/README.md`: a section added to `PROCESS.md`; a new `.github/actions/`, inert until a pinned workflow uses it.
+  - `protected.mjs` is named there as not pinned. A test changes what each pin covers: the edit that skips `.github` passed slice 8's 22 tests (reproduced) and fails now.
+  - A red check is run once more, alone, before a fix.
+  - Outside S8's paths, for the close-out: `pickup.md:13`; `close-session.md`, step 8.
+- **Tests**: `pnpm run check-brain` · tree 87686434 · exit 0
+- **Tests**: `pnpm brain protected` · tree 87686434 · exit 0
+- **Tests**: `bash -c 'diff <(git show 19a3a77c:docs/engineering/PROCESS.md | sed -n "/^## When the agent stops/,/^## Gate 1/p") <(sed -n "/^## When the agent stops/,/^## Gate 1/p" docs/engineering/PROCESS.md)'` · tree 87686434 · exit 0
+- **Tests**: `git diff --exit-code --stat 19a3a77c -- .claude/commands` · tree 87686434 · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree 87686434 · exit 0
+- **Tests**: `pnpm run check-threat-model` · tree 87686434 · exit 0
+- **Tests**: `pnpm --filter host exec vitest run src/__tests__/oneKit.test.ts` · tree 87686434 · exit 0
+- **Red first**: `b2960238` holds the new tests alone, four red.
+- **Deviations**:
+  - The step up is prose and a test, not a `route` option: `route.mjs` is slice 3's file.
+  - To fit the budgets, five phrases of `PROCESS.md` and two of `run-slices.md` were shortened; no rule went. D13 has the new counts and pins.
