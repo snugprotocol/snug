@@ -126,6 +126,8 @@ Q8.1 (slice 8): Should the stop list gain one narrow item: a change to the prote
 
 Q10.1 (slice 10): Should the open backlog (156 KB under "Now / next") move into Linear, leaving a short index in the repo? The detailed backlog would stop being public, and Linear ids would appear in branch names and PR titles of this public repo. | yes / keep it in the repo | yes. Default: keep it in the repo, paged and pruned; no Linear issues are created in bulk and no Linear id is written into the repo.
 
+Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits made on this branch before the conductor noticed (the plan commit `ca3b317c`, already on origin, and slices 1–5) carry the fallback author git makes up: the macOS account's full name and its login at the machine's hostname. Pushing the branch publishes those in this public repo's PR commits for good, and a squash merge can copy them to `main` as `Co-authored-by` trailers. What should happen before the close-out pushes? | rewrite the author fields on the branch to the repo's usual identity and force-push the task branch (every sha changes; the sha references in this file are remapped) / push as it is and strip the trailers from the squash message / push as it is | rewrite and force-push: no PR is open yet and only the plan commit is on origin. No default: the close-out's push waits for this answer; slices 6–10 do not.
+
 ## Decisions & surprises
 
 - **D1 — Three PRs, not one.** The largest recent PR is the evidence against one large PR. Part 1 is sliced here; parts 2 and 3 are planned from part 1's numbers.
@@ -315,3 +317,8 @@ Q10.1 (slice 10): Should the open backlog (156 KB under "Now / next") move into 
 - `scripts/brain/commands/machine.mjs:61` and `scripts/brain/machine.test.mjs:150` — AC7 says "no run has a failing test"; the code counts the derived runs' failures only, and a test pins that a failure at today's settings does not block keeping. A fair reading, and moot here: 0 of 10 failed.
 - Plan S5 asks the slice to record that nothing in the build or the suites can use the GPU. Neither the entry nor `machine.mjs` says it; D6 does, from planning.
 - The entry's own caveat stands and is not closed here: the `brain-codex` process-group failure at 29 workers, seen once, has no log.
+
+### 2026-12-31 — conductor — git identity (ruling, and owner question Q11.1)
+- **Found by**: the slice 5 verifier (its first finding). Checked by the conductor: `git config user.email` was unset in every scope on this machine, and all 28 commits on the branch so far carry git's fallback author. Commits made for this repo before 2026-12-30 carry "Jeetu Maker" and a personal address.
+- **Ruling (conductor, 2026-12-31)**: set `user.name` and `user.email` in this repo's local git config to the identity on the repo's earlier local commits (copied from `800d66bb`), so every commit from here on is authored correctly — not stop-list item 1–4 because it is local, reversible (`git config --local --unset user.name; git config --local --unset user.email`) and publishes nothing new.
+- **Left for the owner**: what to do with the 28 commits already made, one of them pushed — Q11.1. It gates only the close-out's push.
