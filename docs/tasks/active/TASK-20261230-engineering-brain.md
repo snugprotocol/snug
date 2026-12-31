@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — slice 1 done: `pnpm brain scorecard`, its baseline and the FAIL table are committed; slices 2, 3 and 4 are ready
+- **Status**: in-progress — slices 1 to 5 done: scorecard, `AGENTS.md`, routing, affected checks and the machine profile (the root `test` scripts run at the derived concurrency); slice 6 is next
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -104,7 +104,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 2 | One instruction file (AC2) | 1 | sonnet | medium | done | 9ac02d4a |
 | 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | done | b6bb4dff |
 | 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | done | 375ff0ec |
-| 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | in-progress | |
+| 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | done | fccab32b |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | open | |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | open | |
 | 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | open | |
@@ -284,3 +284,21 @@ Q10.1 (slice 10): Should the open backlog (156 KB under "Now / next") move into 
 - `scripts/brain/commands/affected.mjs:141-144` — every package's tests are one step, so one line, `packages`; AC6 says one line per check. Which package failed is in the log.
 - `scripts/brain/lib/` — the three new modules sit under slice 1's path, not on S4's line, and the entry does not list them as a deviation. New files only; no file of slices 1, 2 or 3 is edited.
 - The entry's own caveats stand and are not closed here: the scan was written before its tests (16 mutations after); `test:affected` was seen green on one probe edit only, the branch run being red on a timeout under load; one unexplained `check-host-mcp` failure whose log is gone.
+
+### 2026-12-31 — slice 5 (sonnet/high)
+- **Changed**: `pnpm brain machine` prints cores, memory and the derived concurrency (here 30 and 96 GiB: turbo 6, vitest 15, playwright 5, slices 3); `--run` applies turbo's and vitest's; `--bench <n>` compares. Root `test` and `test:affected` go through `--run`.
+- **Benchmark**, `brain machine --bench 5` at fccab32b, forced full suite, in turns: today (10, 29) 78.5, 76.2, 121.3, 83.0, 77.1 s, median 78.5; derived 74.8, 70.7, 77.7, 76.2, 76.1 s, median 76.1; 0 of 10 runs failed. Kept: 3% only, though derived won all five pairs. Five runs cannot prove the suite free of flakes.
+- **Not a quiet machine**: others' work loaded it. Runs wait up to 10 minutes for load under 15; today's third started at 100. A first attempt, at load 200, was stopped before any run finished.
+- **Tests**: `pnpm run check-brain` · tree fccab32b · exit 0
+- **Tests**: `pnpm brain machine` · tree fccab32b · exit 0
+- **Tests**: `pnpm exec node scripts/brain/cli.mjs machine --run turbo run test --filter=@snugprotocol/protocol --force` · tree fccab32b · exit 0
+- **Tests**: `node --test scripts/check-host-mcp.test.mjs scripts/gate-local.test.mjs` · tree fccab32b · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree fccab32b · exit 0
+- **Red first**: the test file failed on the missing module.
+- **Deviations**:
+  - `turbo.json` (not on S5's paths) passes `VITEST_MAX_FORKS` through strict mode.
+  - Playwright's number is not applied (both suites pin one worker); nothing reads `slices` until slice 7.
+  - CI and `gate:local` still run turbo directly.
+  - The formula was chosen after single trial runs: today 89 s; (turbo, vitest) (6,15) 65, (10,15) 91, (10,8) 123.
+  - Cost: a lone suite slows (playground 31 s at 29 workers, 61 s at 12).
+  - Seen once, outside the benchmark: `host-mcp`'s `brain-codex` process-group test failed at 29 workers.
