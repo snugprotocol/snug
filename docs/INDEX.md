@@ -46,7 +46,7 @@ Optimize for **clarity and maintainability** over cleverness.
 
 | Page | What it is | Load when |
 |------|-----------|-----------|
-| [next-steps.md](next-steps.md) | Dated, ordered backlog | Picking up work / checking what's next |
+| [next-steps.md](next-steps.md) | Dated backlog: an index over one page per area | Picking up work / checking what's next |
 | [spec-changelog.md](spec-changelog.md) | Every change pushed to `snugprotocol/spec`, with task id | Any protocol change; preparing a spec release |
 | [whitepaper/](whitepaper/README.md) | The protocol whitepaper (PDF) — source, build, and the spec-conformance checker | Explaining *why* the protocol is shaped this way; any edit to the paper |
 | [decisions/](decisions/README.md) | Append-only ADRs | Understanding *why* |

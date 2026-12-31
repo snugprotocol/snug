@@ -63,8 +63,9 @@ export const BUDGETS = [
   // the page for the area touched.
   { path: 'docs/architecture.md', maxBytes: 8 * KIB },
   { dir: 'docs/architecture', maxBytes: 24 * KIB, index: 'docs/architecture.md' },
-  // Legacy ceilings: not yet distilled. Lower each one when its file shrinks.
-  { path: 'docs/next-steps.md', maxBytes: 165 * KIB, legacy: true },
+  // The backlog: an index, then the page for the area touched.
+  { path: 'docs/next-steps.md', maxBytes: 8 * KIB },
+  { dir: 'docs/next-steps', maxBytes: 24 * KIB, index: 'docs/next-steps.md' },
 ];
 
 const ACTIVE_TASKS = 'docs/tasks/active';
