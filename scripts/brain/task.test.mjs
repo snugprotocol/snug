@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { checkTaskFolders } from '../check-context-budget.mjs';
+import { checkTaskFolders, TASK_BUDGETS } from '../check-context-budget.mjs';
 import { withRepo } from './fixtures/repo.mjs';
 import { countFixRounds, hasSliceEntry, readTestCommands, readVerdicts } from './lib/journal.mjs';
 
@@ -82,10 +82,12 @@ const withPlan = (run) =>
 const record = (k, commands = ['true'], more = '') =>
   [`### 2026-03-01 — slice ${k} (model/high)`, '- **Changed**: it', ...commands.map((c) => `- **Tests**: \`${c}\` · tree abc · exit 0`), '- **Deviations**: none', more, ''].join('\n');
 
-/** Take row k from open to done the way the conductor does. */
-function deliver(t, k) {
+const verdict = (k, said = 'PASS') => `\n### 2026-03-01 — verify slice ${k} (other/high)\n- **Verdict**: ${said}\n`;
+
+/** Take row k from open to done the way the conductor does; its record is `text`. */
+function deliver(t, k, text = record(k) + verdict(k)) {
   t.ok('set', ID, String(k), '--status', 'in-progress');
-  t.write(`${DIR}/s${k}.md`, record(k));
+  t.write(`${DIR}/s${k}.md`, text);
   const sha = t.save(`slice ${k}`);
   t.ok('check', ID, String(k), '--commit', sha);
   t.ok('set', ID, String(k), '--status', 'done', '--commit', sha);
@@ -329,7 +331,7 @@ test('set: without a slice it sets the status of the task, and only that line', 
 test('set: done looks at the last run of each command, at the commit it is given and no other', () => {
   withPlan((t) => {
     t.ok('set', ID, '1', '--status', 'in-progress');
-    t.write(`${DIR}/s1.md`, record(1, ['test ! -e .git/broken']));
+    t.write(`${DIR}/s1.md`, record(1, ['test ! -e .git/broken']) + verdict(1));
     const first = t.save();
     t.ok('check', ID, '1', '--commit', first);
     t.write('.git/broken', 'x');
@@ -340,6 +342,50 @@ test('set: done looks at the last run of each command, at the commit it is given
     const second = t.save('a later commit');
     t.fails(/not been checked at/, 'set', ID, '1', '--status', 'done', '--commit', second);
     t.ok('set', ID, '1', '--status', 'done', '--commit', first);
+  });
+});
+
+test('set: done needs a check that can be read, whatever else the record says', () => {
+  withPlan((t) => {
+    t.ok('set', ID, '1', '--status', 'in-progress');
+    // Without its backticks the line names no command, so nothing was run for it.
+    t.write(`${DIR}/s1.md`, record(1).replace('`true`', 'true') + verdict(1));
+    t.fails(/names no test/, 'set', ID, '1', '--status', 'done', '--commit', t.save());
+  });
+});
+
+test('set: at medium and high risk done needs a PASS; an entry that says neither is no PASS', () => {
+  withPlan((t) => {
+    t.ok('set', ID, '1', '--status', 'in-progress');
+    t.write(`${DIR}/s1.md`, record(1));
+    const sha = t.save();
+    t.ok('check', ID, '1', '--commit', sha);
+    const done = ['set', ID, '1', '--status', 'done', '--commit', sha];
+    t.fails(/no verdict/, ...done);
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1, 'looks fine'));
+    t.fails(/UNREAD/, ...done);
+    // Two slips of the pen that must not hide a FAIL.
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1, 'FAIL').replace('2026-03-01', '2026-03-01 14:05'));
+    t.fails(/FAIL/, ...done);
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1, 'FAIL').replace('**Verdict**:', '**Verdict:**'));
+    t.fails(/FAIL/, ...done);
+    t.write(`${DIR}/task.md`, t.read(`${DIR}/task.md`).replace('**Risk tier**: medium', '**Risk tier**: low'));
+    t.fails(/FAIL/, ...done);
+    t.write(`${DIR}/s1.md`, record(1));
+    t.ok(...done);
+  });
+});
+
+test('set: done copies what the slice left for later ones into Decisions, once', () => {
+  withPlan((t) => {
+    const notes = '\n## For later slices\n\n- `open()` now takes a path, not $& a name\n';
+    deliver(t, 1, record(1) + notes + verdict(1));
+    const decisions = () => t.read(`${DIR}/task.md`).split(/^## Decisions & surprises$/m)[1];
+    assert.match(decisions(), /\*\*From slice 1\*\*\n\n- `open\(\)` now takes a path, not \$& a name\n/);
+    assert.doesNotMatch(decisions(), /Verdict/);
+    t.ok('set', ID, '1', '--status', 'open', '--note', 'again');
+    deliver(t, 1, record(1) + notes + verdict(1));
+    assert.equal(decisions().split('From slice 1').length, 2);
   });
 });
 
@@ -409,6 +455,19 @@ test('split: the rows a slice left are added above the close-out, and what waite
   });
 });
 
+test('split: a slice is not done, nor the task closed, while the rows it left are not in the table', () => {
+  withPlan((t) => {
+    t.ok('set', ID, '1', '--status', 'in-progress');
+    t.write(`${DIR}/s1.md`, record(1) + SPLIT + verdict(1));
+    const sha = t.save();
+    t.ok('check', ID, '1', '--commit', sha);
+    t.fails(/--split 1/, 'set', ID, '1', '--status', 'done', '--commit', sha);
+    t.fails(/--split 1/, 'close', ID);
+    t.ok('set', ID, '--split', '1');
+    t.ok('set', ID, '1', '--status', 'done', '--commit', sha);
+  });
+});
+
 test('split: a record with no rows to add, or one that cannot be read, is refused', () => {
   withPlan((t) => {
     t.write(`${DIR}/s1.md`, record(1));
@@ -475,6 +534,24 @@ test('check: refuses, and runs nothing, when saved state does not hold what it w
   });
 });
 
+test('check: a full ledger drops the runs a later one replaced, and never blocks the task', () => {
+  withPlan((t) => {
+    t.ok('set', ID, '1', '--status', 'in-progress');
+    t.write(`${DIR}/s1.md`, record(1) + verdict(1));
+    const { maxBytes } = TASK_BUDGETS.find(({ name }) => name.test('ledger.jsonl'));
+    const old = (slice, command) => `${JSON.stringify({ at: 'x', slice, commit: 'abc', tree: 'abc', command, exit: 1, seconds: 1 })}\n`;
+    const kept = old(2, 'other');
+    let text = kept;
+    while (Buffer.byteLength(text + old(1, 'true')) <= maxBytes) text += old(1, 'true');
+    t.write(`${DIR}/ledger.jsonl`, text);
+    const sha = t.save();
+    t.ok('check', ID, '1', '--commit', sha);
+    assert.deepEqual(t.ledger().map(({ slice, command, exit }) => [slice, command, exit]), [[2, 'other', 1], [1, 'true', 0]]);
+    assert.deepEqual(checkTaskFolders(t.root).violations, []);
+    t.ok('set', ID, '1', '--status', 'done', '--commit', sha);
+  });
+});
+
 test('parallel slices: checked in their own worktrees, folded by a plain merge, one ledger', () => {
   withPlan((t) => {
     deliver(t, 1);
@@ -484,7 +561,7 @@ test('parallel slices: checked in their own worktrees, folded by a plain merge, 
     for (const { k, branch, dir } of trees) {
       t.git(['worktree', 'add', '-q', dir, '-b', branch]);
       writeFileSync(join(dir, `only-${k}.txt`), 'x');
-      writeFileSync(join(dir, DIR, `s${k}.md`), record(k, [`test -e only-${k}.txt`]));
+      writeFileSync(join(dir, DIR, `s${k}.md`), record(k, [`test -e only-${k}.txt`]) + verdict(k));
       t.git(['-C', dir, 'add', '-A']);
       t.git(['-C', dir, 'commit', '-q', '-m', `slice ${k}`]);
     }
@@ -538,6 +615,19 @@ test('close: only when every slice is done and the full suite was green on this 
   });
 });
 
+test('close: not while the close-out waits for an answer, nor before it has started', () => {
+  withDelivered((t, tree) => {
+    t.write(`${DIR}/s4.md`, `Q4.1 (slice 4): Push? | yes / no | yes\n\n${suite(0, tree)}`);
+    t.ok('set', ID, '4', '--blocked', 'Q4.1');
+    t.fails(/blocked on Q4\.1/, 'close', ID);
+    assert.equal(t.row(4).status, 'blocked');
+    t.ok('set', ID, 'Q4.1', '--answer', 'yes');
+    t.fails(/is open, not in progress/, 'close', ID);
+    t.ok('set', ID, '4', '--status', 'in-progress');
+    t.ok('close', ID);
+  });
+});
+
 test('close: a later red run of the suite outweighs an earlier green one', () => {
   withDelivered((t, tree) => {
     t.write(`${DIR}/s4.md`, `${suite(0, tree)}${suite(1, tree)}`);
@@ -585,6 +675,13 @@ test('a retirement undone because CI is red: a new row reopens the close-out, so
     t.ok('set', ID, '5', '--goal', 'Fix the red check', '--tier', 'routine');
     assert.equal(t.row(4).status, 'open');
     assert.deepEqual(t.ready().start, [5]);
+
+    // The suite that was green before slice 5 says nothing of slice 5.
+    deliver(t, 5);
+    t.ok('set', ID, '4', '--status', 'in-progress');
+    t.fails(/older than slice 5/, 'close', ID);
+    t.write(`${DIR}/s4.md`, suite(0, t.save('close-out again').slice(0, 8)));
+    t.ok('close', ID);
   });
 });
 

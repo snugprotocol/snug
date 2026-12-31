@@ -438,7 +438,7 @@ test('every link to a heading of the process page finds one', () => {
   const anchors = new Set(read(PROCESS).split('\n').filter((line) => /^#+ /.test(line)).map(anchorOf));
   assert.ok(anchors.has('when-the-agent-stops-for-the-owner'));
   // Everything an agent is sent to; a task's own files and the ADRs are records of their day.
-  const sources = ['AGENTS.md', 'README.md', 'CONTRIBUTING.md', 'brain', '.claude/commands', 'docs']
+  const sources = ['AGENTS.md', 'README.md', 'CONTRIBUTING.md', 'brain', '.claude/skills', '.agents/skills', 'docs']
     .flatMap((path) => filesUnder(join(REPO, path)))
     .filter((file) => file.endsWith('.md') && !/docs\/tasks\/(?:active|done)\//.test(file));
   const missing = [];

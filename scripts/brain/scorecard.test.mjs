@@ -55,6 +55,24 @@ test('commit kinds: the loop\'s own subjects are read as what they were', () => 
   for (const [kind, subject] of SUBJECTS) assert.equal(classifyCommit({ subject, parents: 1 }), kind, subject);
 });
 
+test('commit kinds: the subjects the playbook prescribes are counted as what they are', () => {
+  const text = readFileSync(join(REPO, 'brain/commands/run-slices.md'), 'utf8');
+  const kinds = [
+    ['conductor', 'slice <k> in-progress'],
+    ['journal', 'row <k> done'],
+    ['journal', 'journal — <what>'],
+    ['work', 'S<k> — …'],
+    ['journal', 'slice <k> journal'],
+    ['verify', 'verify slice <k>'],
+    ['fix', 'slice <k> fix <n> — …'],
+  ];
+  for (const [kind, subject] of kinds) {
+    assert.ok(text.includes(`\`<id>: ${subject}\``), `run-slices.md prescribes no \`<id>: ${subject}\``);
+    const real = `TASK-20260101-x: ${subject.replace(/<[kn]>/g, '2').replace('<what>', 'ledger')}`;
+    assert.equal(classifyCommit({ subject: real, parents: 1 }), kind, real);
+  }
+});
+
 test('commit kinds: a merge commit is a fold whatever its subject says', () => {
   assert.equal(classifyCommit({ subject: "Merge remote-tracking branch 'origin/main' into feat/x", parents: 2 }), 'fold');
 });
@@ -185,6 +203,23 @@ test('scorecard: a task merged in two pull requests is one row, from the first c
     assert.deepEqual(task.pullRequests, [5, 6]);
     assert.equal(task.leadTimeHours, 10);
     assert.equal(task.commits.total, 2);
+  });
+});
+
+test('scorecard: a second pull request that goes on from the first one\'s branch counts no commit twice', () => {
+  withRepo((repo) => {
+    adoptLoop(repo);
+    const id = 'TASK-20260105-same-branch';
+    repo.git(['checkout', '-q', '-b', 'same']);
+    repo.commit(`${id}: plan`, { [taskPath(id)]: taskText(id) }, '2026-01-05T00:00:00Z');
+    repo.commit(`${id}: verify slice 1`, { a: '1' }, '2026-01-05T00:10:00Z');
+    repo.squash('same', 5, `${id}: part 1`, '2026-01-05T01:00:00Z');
+    repo.git(['checkout', '-q', 'same']);
+    repo.commit(`${id}: more`, { b: '1' }, '2026-01-05T09:00:00Z');
+    repo.squash('same', 6, `${id}: part 2`, '2026-01-05T10:00:00Z');
+    const [task] = scorecard({ repo: repo.root }).tasks;
+    assert.equal(task.commits.total, 3);
+    assert.equal(task.commits.verify, 1);
   });
 });
 

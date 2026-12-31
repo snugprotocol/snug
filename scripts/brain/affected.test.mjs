@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -278,6 +278,11 @@ test('the map holds every root check of `pnpm test`, and every gate leg but the 
   const inTest = [...ROOT_SCRIPTS.test.matchAll(/pnpm run ([\w-]+)/g)].map((match) => match[1]);
   assert.deepEqual(Object.keys(map.checks), inTest);
   assert.deepEqual(Object.keys(map.legs), LEGS.map(({ name }) => name).filter((name) => name !== 'workspace'));
+});
+
+test('the brain\'s own tests sit where check-brain runs them, since a change here selects no other check', () => {
+  const nested = readdirSync(join(REPO, 'scripts/brain'), { recursive: true }).filter((path) => /[\\/].*\.(?:test|node-test)\.mjs$/.test(path));
+  assert.deepEqual(nested, [], 'move it to scripts/brain/');
 });
 
 test('every root check runs when a file it reads changes', () => {

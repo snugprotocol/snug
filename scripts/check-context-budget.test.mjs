@@ -17,10 +17,13 @@ import { BUDGETS, checkAgentFiles, checkBudgets, checkTaskFolders, TASK_BUDGETS,
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-context-budget.mjs');
 const REPO = join(dirname(SCRIPT), '..');
 
+// Set when the tests run from a git hook; they would point git, below, at the real repository.
+const { GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...ENV } = process.env;
+
 /** Make a fixture tree a repository with everything in it tracked. */
 function track(root) {
   for (const args of [['init', '--quiet'], ['add', '--all', '--force']]) {
-    const run = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    const run = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env: ENV });
     assert.equal(run.status, 0, run.stderr);
   }
 }
@@ -449,6 +452,16 @@ test('a file no budget covers cannot sit in a task folder, however small', () =>
   });
 });
 
+test('what the Finder leaves in a folder it opened is no file of the task', () => {
+  withTree(folder({ [`${TASK}/.DS_Store`]: 'x' }), (root) => assert.deepEqual(checkTaskFolders(root).violations, []));
+});
+
+test('the remedies keep what the tools count: verdicts and fix headings, and an open way to close', () => {
+  const remedy = (file) => TASK_BUDGETS.find(({ name }) => name.test(file)).remedy;
+  assert.match(remedy('s1.md'), /every heading and every verdict line/);
+  assert.match(remedy('ledger.jsonl'), /pnpm brain task check/);
+});
+
 test('a task folder without its task.md or its slices.json fails', () => {
   withTree({ [`${TASK}/s1.md`]: 'x' }, (root) => {
     const text = checkTaskFolders(root).violations.join('\n');
@@ -504,6 +517,19 @@ test('an untracked CLAUDE.md, and a name that only contains it, are not violatio
     track(root);
     writeFileSync(join(root, 'CLAUDE.md'), 'x');
     assert.deepEqual(checkAgentFiles(root), []);
+  });
+});
+
+test('the listing is of the tree it is given, also from a git hook, which names another repository', () => {
+  withTree({ 'AGENTS.md': 'x' }, (clean) => {
+    track(clean);
+    withTree({ 'CLAUDE.md': 'x' }, (stray) => {
+      track(stray);
+      const url = new URL('./check-context-budget.mjs', import.meta.url).href;
+      const code = `import(${JSON.stringify(url)}).then(({ checkAgentFiles }) => console.log(checkAgentFiles(${JSON.stringify(stray)}).length))`;
+      const run = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...ENV, GIT_DIR: join(clean, '.git') } });
+      assert.equal(run.stdout.trim(), '1', run.stderr);
+    });
   });
 });
 
