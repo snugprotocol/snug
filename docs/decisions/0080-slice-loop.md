@@ -17,7 +17,7 @@ The owner wants a planned task to run to merge without them. Until now the proce
 6. **The agent merges its own PR** after an AI review of the diff and the task file (findings fixed), once CI (`workspace` + `desktop-shell (macos-latest)`, ADR-0058) and the gates are green. With no CI, it runs the full suite on the PR's head and journals the result. It never pushes to `main`. The `gate:local` legs are picked from the diff, not by the owner.
 7. **High tier keeps its second plan review** as a fresh-context AI review recorded in the journal, not as an owner stop.
 
-The mechanics, the briefs and the repo mapping (ticket = the task file's Status line; retirement per ADR-0027) are in [`.claude/commands/run-slices.md`](../../.claude/commands/run-slices.md).
+The mechanics, the briefs and the repo mapping (ticket = the task file's Status line; retirement per ADR-0027) are in `.claude/commands/run-slices.md` (since ADR-0084: [`brain/commands/run-slices.md`](../../brain/commands/run-slices.md)).
 
 ## Alternatives considered
 - **Keep owner approval of the plan and the merge.** Rejected: it is the wait the owner asked to remove, and it adds little that a fresh-context AI review and a required CI do not.

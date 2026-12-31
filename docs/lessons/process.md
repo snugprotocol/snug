@@ -48,6 +48,7 @@ Part of the [lessons index](../lessons.md).
 
 ### Project memory and records
 
+- **Before the first commit on a machine, check `git config user.name` and `user.email`; with neither set, git makes an author up from the account and the hostname.** 28 commits carried one before anyone looked, and only a rewrite of the task branch kept them out of a public pull request. (2026-12-31)
 - **Urgency does not exempt a change from the gates: write the task file first even when the fix is obvious.** (2026-08-18)
 - **Run `git status` before the first add, and never `git add -A` on a branch not cut from a clean tree.** A blanket add swept another task's uncommitted work into a squash merge. (2026-08-18)
 - **When a journaled mistake repeats, rewrite the entry as a procedure change that makes the error unreachable, never as "be careful".** (2026-08-08)
