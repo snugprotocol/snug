@@ -76,9 +76,9 @@ const ACTIVE_TASKS = 'docs/tasks/active';
  */
 export const TASK_BUDGETS = [
   { name: /^task\.md$/, maxBytes: 32 * KIB, remedy: 'Say it shorter, or split the task: what one slice alone needs belongs in its record' },
-  { name: /^s[1-9]\d*\.md$/, maxBytes: 12 * KIB, remedy: 'Keep what the next agent needs and drop the rest: git history has every earlier version' },
+  { name: /^s[1-9]\d*\.md$/, maxBytes: 12 * KIB, remedy: 'Keep every heading and every verdict line, which the scorecard counts, and what the next agent needs; drop the rest: git history has every earlier version' },
   { name: /^slices\.json$/, maxBytes: 16 * KIB, remedy: 'Shorten the goals; detail belongs in the plan in task.md' },
-  { name: /^ledger\.jsonl$/, maxBytes: 64 * KIB, remedy: 'Close this task and continue in a new one' },
+  { name: /^ledger\.jsonl$/, maxBytes: 64 * KIB, remedy: 'The next `pnpm brain task check` drops the runs that a later one replaced' },
 ];
 
 const isPositiveInteger = (value) => Number.isInteger(value) && value > 0;
@@ -248,7 +248,8 @@ export function checkTaskFolders(root) {
   const active = join(root, ACTIVE_TASKS);
   const folders = existsSync(active) ? readdirSync(active, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
   for (const { name: id } of folders) {
-    const entries = readdirSync(join(active, id), { withFileTypes: true });
+    // The Finder leaves its file in every folder it opens; git ignores it.
+    const entries = readdirSync(join(active, id), { withFileTypes: true }).filter(({ name }) => name !== '.DS_Store');
     for (const entry of entries) {
       const target = `${ACTIVE_TASKS}/${id}/${entry.name}`;
       const budget = entry.isFile() ? TASK_BUDGETS.find(({ name }) => name.test(entry.name)) : undefined;
@@ -279,7 +280,9 @@ const FORBIDDEN_AGENT_FILES = new Set(['claude.md', 'gemini.md']);
  * @param root  repo root (absolute)
  */
 export function checkAgentFiles(root) {
-  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * KIB * KIB });
+  // Set in a git hook, where they would answer for another repository than `root`.
+  const { GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...env } = process.env;
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * KIB * KIB, env });
   if (listed.status !== 0) {
     return [`cannot list the tracked files of ${root} (${(listed.stderr || listed.error?.message || '').trim()}), so the one-instruction-file rule is unproven.`];
   }
