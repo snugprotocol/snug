@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — rows 1–10 and 12 done and verified; Q11.1 answered (rewrite the authors, force-push); the close-out (row 11) is open
+- **Status**: done — rows 1–12 done; this file is retired in the next commit and the pull request opened; the conductor merges on green CI
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -111,7 +111,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | 2d239f17 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | 172a68c2 |
 | 12 | The first half of the close-out, run ahead while Q11.1 waits: the swap (shims written, `.claude/commands/` removed); full test suite; AI review of the whole diff, findings fixed. No push, no PR, the task file stays. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | done | 029b09e5 |
-| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | in-progress |  |
+| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | done | 0b899089 |
 
 ## Owner questions
 
@@ -593,3 +593,16 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **Remapped**: every branch sha in this file (123 occurrences) now names the rewritten commit. The plan commit that sat on origin before the force-push was `ca3b317c` in the old history; it is `025bf9da` now.
 - **Not remapped**: `brain/scorecard/baseline.json` keeps `weightsAt` = `bcbe8e3b…` (old history; its twin is `635141a7`). The file is in the protected set, so an edit trips `check-brain`, and the field is written once and never resolved.
 - **Next**: force-push `feat/TASK-20261230-engineering-brain` with a lease on the old origin tip, then the close-out (row 11).
+
+### 2026-12-31 — slice 11 (opus/high)
+- **Changed**: documents only. `docs/next-steps/process-and-tests.md`: parts 2 and 3, the unanswered owner questions with their defaults, the verifiers' small left-overs, `weightsAt`. One lesson (`docs/lessons/process.md`: the git identity). Two stale pointers slice 12's verifier named (ADR-0080, the publish-starters runbook). `/code-review` of `029b09e5..HEAD`: 3 findings; two fixed (where the retired plan can be read; what a rewrite does not undo), the third is outside the repo and handed to the conductor.
+- **Tests**: `pnpm run check-context-budget` · tree 0b899089 · exit 0
+- **Tests**: `pnpm run check-website-sync` · tree 0b899089 · exit 0
+- **Tests**: `pnpm run check-brain` · tree 0b899089 · exit 0
+- **Tests**: `pnpm brain shims` · tree 0b899089 · exit 0
+- **Tests**: `pnpm brain doctor` · tree 0b899089 · exit 0
+- **Full suite**: `pnpm test` · tree 0b899089 · exit 0
+- **Also run**: turbo replayed all 30 package tasks from its cache (no package input changed since slice 12's uncached run); the root checks ran. `pnpm run gate:local --legs=workspace,smoke`: exit 0, PARTIAL PASS, 2/6 legs green; NOT VERIFIED: e2e, rust, desktop, release.
+- **Deviations**:
+  - The brief asked for two one-liners to be fixed in the run-slices playbook. They are not there: they were in `.claude/commands/run-slices.md`, removed in 88171a36. The playbook has no `grep`; `pnpm brain task` reads the table, and the plan review is looked for under Decisions in `task.md`. So no playbook or shim changed, and all 20 hits of `trail check` are false matches.
+  - The verifiers' small left-overs in `task.mjs` and `journal.mjs` are in next-steps, not fixed.
