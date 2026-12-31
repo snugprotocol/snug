@@ -1,6 +1,6 @@
 // journal.mjs — reads the entries the slice loop writes into a task's journal.
 //
-// The headings are the contract (`### <date> — <who and what>`):
+// The headings are the contract (`### <date> — <who and what>`; a time after the date is read too):
 //   — verify slice <k>[, second pass] (<model>/<effort>)    a verifier's entry
 //   — slice <k> verifier (<model>/<effort>)                 the same, as PR #225 wrote it
 //   — slice <k> (<model>/<effort>)                          what the slice did
@@ -9,10 +9,10 @@
 // entries of a slice, a `- **Tests**: `<command>`` line names a check, and in the close-out's a
 // `- **Full suite**: `<command>` · tree <sha> · exit <n>` line is a run of the whole suite.
 
-const VERIFIER = /^### \S+ — (?:verify slice (\d+)|slice (\d+) verifier)\b/;
-const FIX = /^### \S+ — slice \d+ fix \d+\b/;
-const BUILD = /^### \S+ — slice (\d+)(?: fix \d+)? \(/;
-const VERDICT = /^(?:- )?(?:\*\*Verdict\*\*: *)?(?:\*\*)?(PASS|FAIL)\b/m;
+const VERIFIER = /^### \S+(?: \d\d:\d\d)? — (?:verify slice (\d+)|slice (\d+) verifier)\b/;
+const FIX = /^### \S+(?: \d\d:\d\d)? — slice \d+ fix \d+\b/;
+const BUILD = /^### \S+(?: \d\d:\d\d)? — slice (\d+)(?: fix \d+)? \(/;
+const VERDICT = /^(?:- )?(?:\*\*Verdict(?:\*\*:|:\*\*) *)?(?:\*\*)?(PASS|FAIL)\b/m;
 
 /** The journal's `### ` entries: [{ heading, body }]. */
 function entries(text) {
@@ -55,6 +55,14 @@ export const hasSliceEntry = (text, k) => buildEntries(text, k).length > 0;
 export const readTestCommands = (text, k) => [
   ...new Set(buildEntries(text, k).flatMap((body) => [...body.matchAll(/^- \*\*Tests\*\*: *`([^`\n]+)`/gm)].map((match) => match[1]))),
 ];
+
+/** What slice `k`'s record leaves for the slices after it: the text of each `## For later slices`. */
+export const readNotes = (text) =>
+  text
+    .split(/^(?=###? )/m)
+    .filter((part) => /^## For later slices\n/.test(part))
+    .map((part) => part.slice(part.indexOf('\n')).trim())
+    .filter(Boolean);
 
 /** The last full-suite run slice `k` recorded: { tree, exit }, or undefined. */
 export function readFullSuite(text, k) {

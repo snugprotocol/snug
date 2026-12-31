@@ -19,19 +19,20 @@
 // Any <id> but `new`'s may be a part of the id.
 
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { BUDGETS, checkTaskFolders } from '../../check-context-budget.mjs';
+import { BUDGETS, checkTaskFolders, TASK_BUDGETS } from '../../check-context-budget.mjs';
 import { git, lines, resolveCommit } from '../lib/git.mjs';
-import { hasSliceEntry, headerField, readFullSuite, readTestCommands, readVerdicts } from '../lib/journal.mjs';
+import { hasSliceEntry, headerField, readFullSuite, readNotes, readTestCommands, readVerdicts } from '../lib/journal.mjs';
 import {
   ACTIVE,
   checkTable,
   commitOnBranch,
+  contains,
   isQuestionId,
   isTaskId,
   openRetired,
@@ -48,6 +49,7 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const TEMPLATE = 'docs/tasks/TEMPLATE';
 const INDEX = 'docs/tasks/done/INDEX.md';
 const RISKS = ['low', 'medium', 'high'];
+const LEDGER_BYTES = TASK_BUDGETS.find(({ name }) => name.test('ledger.jsonl')).maxBytes;
 const TASK_STATUSES = ['draft', 'planned', 'in-progress', 'blocked', 'done'];
 
 const today = () => new Date().toLocaleDateString('sv'); // the local date, as YYYY-MM-DD
@@ -125,13 +127,35 @@ function reply(task, id, line) {
 function missingEvidence(task, k, sha) {
   const record = recordOf(task, k);
   if (!hasSliceEntry(record, k)) return [`s${k}.md has no entry headed "### <date> — slice ${k} (…)"`];
-  const reasons = readTestCommands(record, k).flatMap((command) => {
+  const commands = readTestCommands(record, k);
+  const reasons = commands.length === 0 ? [namesNoTest(k)] : [];
+  for (const command of commands) {
     const last = readLedger(task).findLast((run) => run.slice === k && run.command === command && sha.startsWith(run.commit));
-    if (last === undefined) return [`\`${command}\` has not been checked at ${sha.slice(0, 8)}; run: pnpm brain task check`];
-    return last.exit === 0 ? [] : [`\`${command}\` ended with exit ${last.exit}`];
-  });
-  if (readVerdicts(record).at(-1)?.verdict === 'FAIL') reasons.push('its last verdict is FAIL');
-  return reasons;
+    if (last === undefined) reasons.push(`\`${command}\` has not been checked at ${sha.slice(0, 8)}; run: pnpm brain task check`);
+    else if (last.exit !== 0) reasons.push(`\`${command}\` ended with exit ${last.exit}`);
+  }
+  const verdict = readVerdicts(record).at(-1)?.verdict;
+  const needsPass = /^(?:medium|high)\b/.test(headerField(task.read('task.md'), 'Risk tier') ?? '');
+  if (verdict !== undefined && verdict !== 'PASS') reasons.push(`its last verdict is ${verdict}`);
+  else if (verdict === undefined && needsPass) reasons.push('it has no verdict, and at medium or high risk it needs a PASS');
+  return [...reasons, ...notSplit(task, k)];
+}
+
+const namesNoTest = (k) => `s${k}.md names no test ("- **Tests**: \`<command>\` …")`;
+
+/** The rows slice k left for the table and that nobody added to it yet, as a reason. */
+const notSplit = (task, k) =>
+  rowsToAdd(recordOf(task, k)).length > 0 && !task.rows.some((row) => row.from === k) ? [`s${k}.md has rows to add; run: pnpm brain task set ${task.id} --split ${k}`] : [];
+
+/** Copy what slice k left for later slices to the end of Decisions, unless it is there. */
+function carryNotes(task, k) {
+  const text = task.read('task.md');
+  const notes = readNotes(recordOf(task, k)).filter((note) => !text.includes(note));
+  if (notes.length === 0) return;
+  const [before, after] = text.split(/^(?=## Decisions)/m);
+  if (after === undefined) throw new Error('task.md has no "## Decisions" section');
+  const [section, ...rest] = after.split(/^(?=## )/m);
+  task.write('task.md', [before, `${section.trimEnd()}\n\n**From slice ${k}**\n\n${notes.join('\n\n')}\n${rest.length > 0 ? '\n' : ''}`, ...rest].join(''));
 }
 
 const refuse = (what, reasons) => {
@@ -302,15 +326,15 @@ function setSlice({ task, repo, k, values }) {
   return table;
 }
 
+/** The lines of the table under a record's `## Rows to add`. */
+const rowsToAdd = (record) =>
+  (record.split(/^## Rows to add$/m)[1]?.split(/^###? /m)[0] ?? '').split('\n').filter((line) => /^\| *[a-z] *\|/.test(line));
+
 /** The table with the rows of slice k's `## Rows to add` in it: `| # | Goal | After | Tier | Paths |`. */
 function split(task, k) {
   rowOf(task.rows, k);
   if (task.rows.some((row) => row.from === k)) throw new Error(`the rows of slice ${k} are already in the table`);
-  const section = recordOf(task, k).split(/^## Rows to add$/m)[1]?.split(/^###? /m)[0] ?? '';
-  const added = section
-    .split('\n')
-    .filter((line) => /^\| *[a-z] *\|/.test(line))
-    .map((line) => ({ line, cells: line.split('|').slice(1, -1).map((cell) => cell.trim()) }));
+  const added = rowsToAdd(recordOf(task, k)).map((line) => ({ line, cells: line.split('|').slice(1, -1).map((cell) => cell.trim()) }));
   if (added.length === 0) throw new Error(`s${k}.md has no rows under "## Rows to add" (| a | goal | after | tier | paths |)`);
 
   // The record numbers its rows a, b, …: two slices that split side by side cannot collide.
@@ -360,7 +384,10 @@ function set({ repo, positionals: [name, target], values }) {
     return;
   }
   if (splitOf !== undefined) throw new Error('--split stands alone: set <id> --split <k>');
-  saveRows(task, setSlice({ task, repo, k: sliceNumber(target), values }));
+  const k = sliceNumber(target);
+  const table = setSlice({ task, repo, k, values });
+  if (status === 'done') carryNotes(task, k);
+  saveRows(task, table);
 }
 
 function setTaskStatus(task, status) {
@@ -392,7 +419,7 @@ function check({ repo, positionals: [name, target], values }) {
   const record = recordOf(built, k);
   if (!hasSliceEntry(record, k)) throw new Error(`s${k}.md has no entry headed "### <date> — slice ${k} (…)"`);
   const commands = readTestCommands(record, k);
-  if (commands.length === 0) throw new Error(`s${k}.md names no test ("- **Tests**: \`<command>\` …")`);
+  if (commands.length === 0) throw new Error(namesNoTest(k));
   const dirty = uncommitted(dir, task.id);
   if (dirty.length > 0) throw new Error(`uncommitted changes in ${dir}, so a run would prove no commit: ${dirty.join(', ')}`);
   refuse(`slice ${k}'s record is not in order`, recordViolations(dir, task.id));
@@ -413,7 +440,16 @@ function check({ repo, positionals: [name, target], values }) {
     appendFileSync(join(repo, ACTIVE, task.id, 'ledger.jsonl'), `${JSON.stringify(run)}\n`);
     console.log(`exit ${String(exit).padEnd(3)} ${`${seconds.toFixed(1)}s`.padStart(8)}  ${command}  ${log}`);
   });
+  dropReplacedRuns(openTask(repo, task.id));
   return failed ? 1 : 0;
+}
+
+/** Keep a full ledger inside its budget: only the last run of each command, git history has the rest. */
+function dropReplacedRuns(task) {
+  if (statSync(join(task.dir, 'ledger.jsonl')).size <= LEDGER_BYTES) return;
+  const runs = readLedger(task);
+  const last = new Map(runs.map((run) => [`${run.slice} ${run.command}`, run]));
+  task.write('ledger.jsonl', runs.filter((run) => last.get(`${run.slice} ${run.command}`) === run).map((run) => `${JSON.stringify(run)}\n`).join(''));
 }
 
 // ------------------------------------------------------------------ close and retire
@@ -425,19 +461,22 @@ function close({ repo, positionals: [name] }) {
   const reasons = [];
   const before = unfinishedBefore(table, last);
   if (before.length > 0) reasons.push(`slices ${before.join(', ')} are not done`);
+  else if (last.status !== 'in-progress') reasons.push(`slice ${last.k}, the close-out, is ${last.status}${last.blocked ? ` on ${last.blocked}` : ''}, not in progress`);
+  for (const { k } of table) reasons.push(...notSplit(task, k));
   const suite = readFullSuite(recordOf(task, last.k), last.k);
   if (suite?.exit !== 0) {
     reasons.push(`the last "- **Full suite**: \`<command>\` · tree <sha> · exit <n>" line of s${last.k}.md is ${suite ? `exit ${suite.exit}` : 'missing'}`);
   } else if (resolveCommit(repo, suite.tree) === undefined) {
     reasons.push(`the full suite ran on ${suite.tree}, which is no commit here`);
   } else {
-    commitOnBranch(repo, suite.tree);
+    const tree = commitOnBranch(repo, suite.tree);
+    const later = table.filter(({ commit }) => commit !== undefined && !contains(repo, tree, commit)).map(({ k }) => k);
+    if (later.length > 0) reasons.push(`the full suite ran on ${suite.tree}, older than slice ${later.join(', ')}; run it again`);
   }
   reasons.push(...recordViolations(repo, task.id));
   refuse(`${task.id} cannot close`, reasons);
   last.status = 'done';
   last.commit = git(repo, ['rev-parse', 'HEAD']).trim().slice(0, 8);
-  delete last.blocked;
   saveRows(task, table);
   setTaskStatus(task, 'done');
   console.log(`${task.id}: every slice is done; commit, then \`pnpm brain task retire ${task.id} --line "<title> · PR · ADRs · <outcome>"\``);

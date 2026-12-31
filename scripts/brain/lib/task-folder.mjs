@@ -64,13 +64,13 @@ const parse = (id, read) => {
   return checkTable(rows);
 };
 
-/** A task of this checkout: { id, rows, read(file), write(file, text) }. */
+/** A task of this checkout: { id, dir, rows, read(file), write(file, text) }. */
 export function openTask(repo, name) {
   const id = findActive(repo, name);
   if (id === undefined) throw new Error(whereabouts(repo, name));
   const at = (file) => join(repo, ACTIVE, id, file);
   const read = (file) => (existsSync(at(file)) ? readFileSync(at(file), 'utf8') : undefined);
-  return { id, rows: parse(id, read), read, write: (file, text) => writeFileSync(at(file), text) };
+  return { id, dir: join(repo, ACTIVE, id), rows: parse(id, read), read, write: (file, text) => writeFileSync(at(file), text) };
 }
 
 /** The same for a task this branch has retired, as it last was: also { retiredIn }. */
@@ -91,11 +91,14 @@ export const saveRows = (task, rows) =>
 /** Every line of the ledger, oldest first. */
 export const readLedger = (task) => lines(task.read('ledger.jsonl') ?? '').map((line) => JSON.parse(line));
 
+/** Whether `commit` has `other` in its history (or is it). */
+export const contains = (dir, commit, other) => git(dir, ['merge-base', commit, other]).trim() === resolveCommit(dir, other);
+
 /** Whether `ref` is a commit HEAD of `dir` contains; the full sha if so, else a throw. */
 export function commitOnBranch(dir, ref) {
   const sha = resolveCommit(dir, ref);
   if (sha === undefined) throw new Error(`no commit "${ref}"`);
-  if (git(dir, ['merge-base', sha, 'HEAD']).trim() !== sha) throw new Error(`${ref} is not on this branch (${dir})`);
+  if (!contains(dir, 'HEAD', sha)) throw new Error(`${ref} is not on this branch (${dir})`);
   return sha;
 }
 
