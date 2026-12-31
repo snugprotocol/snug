@@ -14,7 +14,7 @@
 
 | Package / area | Location | Command |
 |---|---|---|
-| **What your change needs** | repo root | `pnpm test:affected` (`-- --no-legs` leaves out the gate legs; `pnpm brain affected` only prints the list) |
+| **What your change needs** | repo root | `pnpm test:affected` (`--no-legs` leaves out the gate legs; `pnpm brain affected` only prints the list) |
 | **Everything** | repo root | `pnpm test` |
 | One package | `packages/<name>` | `pnpm --filter @snugprotocol/<name> test` |
 | Playground | `apps/playground` | `pnpm --filter playground test` |
