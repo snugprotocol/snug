@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — slices 1 to 10 done; the close-out (slice 11) is next, and its push waits on Q11.1
+- **Status**: in-progress — slices 1 to 10 and 12 done (the swap, the full suite, the whole-diff review); the rest of the close-out (slice 11) waits on Q11.1
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -110,7 +110,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | xhigh | done | 87686434 |
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | ac86faf6 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | ba6e89b6 |
-| 12 | The first half of the close-out, run ahead while Q11.1 waits: the swap (shims written, `.claude/commands/` removed); full test suite; AI review of the whole diff, findings fixed. No push, no PR, the task file stays. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | in-progress | |
+| 12 | The first half of the close-out, run ahead while Q11.1 waits: the swap (shims written, `.claude/commands/` removed); full test suite; AI review of the whole diff, findings fixed. No push, no PR, the task file stays. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | done | 8cbb334e |
 | 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | blocked: owner — Q11.1 | |
 
 ## Owner questions
@@ -144,6 +144,7 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **D11 — Surprise: the Spec's verdict and commit counts for proven-updates are not that task's.** Its journal holds 37 verdicts, 20 PASS and 17 FAIL, and its branch 37 verifier commits. 34 PASS and 24 FAIL is the total over all the loop's tasks. `brain/scorecard/baseline.json` replaces the Spec's figures.
 - **D12 — For slice 8: the *records* bucket has nine verdicts, one short of the ten the rule asks for**, so it keeps its verifier. The margin depends on how two mixed slices are bucketed; `brain/scorecard/verifier-fails.md` shows both ways. *Other code* and *High-tier code* hold behaviour defects and keep theirs on any reading.
 - **D13 — For the close-out: the protected set is live.** `check-brain` turns red when any byte of `AGENTS.md` (its hard-constraints and process blocks are pinned by name as well), the stop list of `PROCESS.md`, `## The scorecard` of `brain/README.md`, `brain/scorecard/baseline.json` or anything under `.github/workflows/` changes, and when a nested `AGENTS.md` or an `AGENTS.override.md` appears. Where such a change is meant: `pnpm brain protected --write`, and name it in the PR body; never re-pin to get green. `check-brain` is not in CI, so the tripwire fires in `pnpm test` only. `PROCESS.md` has 4 bytes left of its 8 KiB and `run-slices.md` 3 of its 6 (both after slice 8's fix).
+- **D14 — For the close-out, after slice 12.** The swap is done: `/run-slices` and the others are now generated shims over `brain/commands/`, and the playbook sends a single-file task to `pickup`, so row 11 is finished by hand as the Plan says. Review only `git diff 8cbb334e..HEAD`. Still row 11's: lessons, `docs/next-steps`, the retirement, the push. `run-slices.md` has 5 bytes left of its 6 KiB. No pin changed in slice 12.
 
 ## Session journal (append-only, newest last)
 
@@ -540,3 +541,26 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 ### 2026-12-31 — conductor — the close-out is split so the run does not idle on Q11.1
 - Slice 8 passed its second verification (first FAIL fixed by fix 1 at fable/xhigh). Every row but the close-out is done.
 - **Ruling (conductor, 2026-12-31)**: Q11.1 has no answer and no default, and it gates only the push. Row 12 now carries the close-out's first half (the swap, the full suite, the whole-diff review and its fixes), which publishes nothing; row 11 keeps the retirement, the push and the PR and reads `blocked: owner — Q11.1` — not stop-list item 1–4 because it only reorders work the plan already assigns to the close-out. Row 11 reruns the full suite on its final tree and reviews only what changed after row 12.
+
+### 2026-12-31 — slice 12 (opus/high)
+- **Changed**: the swap: 16 generated shims, `.claude/commands/` gone; every command has its shim and playbook. `/code-review` on the whole diff: 21 findings, 20 fixed, tests first; again on the fixes: 11, all fixed.
+  - `task set … done`: refuses no readable test line, a verdict missing, unread or older than the last entry (low risk may have none), left-over rows not in the table; copies `## For later slices` to Decisions.
+  - `task close`: refuses a blocked close-out and a suite older than a slice.
+  - Ledger: a full one drops replaced runs.
+  - Scorecard: a commit shared by two PRs counts once (the live card still equals the baseline); the playbook prescribes the subjects it counts.
+  - Budget gate: skips `.DS_Store`, ignores a git hook's `GIT_DIR`, its record remedy keeps verdicts.
+  - `run-slices`: resuming, worktrees, split order. `pickup`: checks and a verifier for single-file tasks. `close-session`: no leg twice, the suite again after red CI, never `main`, a task made late. `handoff`: half-done is no entry.
+  - A wrong test line is corrected in place (template). `TDD.md`: `--no-legs`. A nested brain test fails `check-brain`. The website check names no tool.
+  - Not a defect: `route` finds no model when a middle one is out. ADR-0080's rule, pinned by a test; the playbook now says BLOCKED.
+- **Full suite**: `pnpm test` · tree 8cbb334e · exit 0
+- **Also run**: the same with `TURBO_FORCE=true`, exit 0, 30 of 30 tasks uncached. No gate legs (browser, rust, desktop).
+- **Tests**: `pnpm run check-brain` · tree 8cbb334e · exit 0
+- **Tests**: `pnpm brain shims` · tree 8cbb334e · exit 0
+- **Tests**: `pnpm brain doctor` · tree 8cbb334e · exit 0
+- **Tests**: `test ! -e .claude/commands` · tree 8cbb334e · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree 8cbb334e · exit 0
+- **Tests**: `pnpm run check-website-sync` · tree 8cbb334e · exit 0
+- **Deviations**:
+  - Fixes touch files of slices 1, 4, 6, 7 and 8, and `scripts/check-website-sync.mjs`.
+  - Existing `task` tests gained a PASS in their records: the rule is stricter.
+  - The last fixes (69caeac4, 8cbb334e) had no third review.
