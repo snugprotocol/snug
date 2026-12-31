@@ -1,0 +1,16 @@
+### 2026-12-31 — slice 4 (opus/high)
+- **Changed**: `pnpm brain affected` prints the packages, lone tests, root checks and gate legs a change needs; `--run` (`pnpm test:affected`) runs them. `brain/affected.json` holds the edges; its format heads `commands/affected.mjs`. The scan (`lib/edges.mjs`) found many edges beyond the plan's five. On a fixture, turbo's `...[<base>]` picks dependents but no package for a root file, so the map decides.
+- **Tests**: `pnpm run check-brain` · tree c93d6701 · exit 0
+- **Tests**: `pnpm brain affected --base origin/main` · tree c93d6701 · exit 0
+- **Tests**: `pnpm exec turbo run build && pnpm run check-host-mcp` · tree c93d6701 · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree c93d6701 · exit 0
+- **Unexplained**: `check-host-mcp` exited 1 once at load above 90; I overwrote that log. The seven runs since passed.
+- **Red first**: the test file failed on the missing command; the scan was drafted before its tests. Of 16 mutations 3 survived, now covered.
+- **Real runs**: a probe edit to `release-desktop.mjs`: 7 steps, exit 0. This branch, `--no-legs`: red on one playground test (`routerPackage.test.ts`, 5 s timeout, load 96, both runs overlapping); it passes alone. No gate leg was run.
+- **Deviations**:
+  - `check-host-mcp` was red since slice 1: its test-list rule could not read the `scripts/brain/*.test.mjs` pattern. Fixed in `scripts/check-host-mcp.test.mjs`, outside this slice's paths.
+  - Selections are wider than AC6's examples where the source says so: playground source also selects `host-mcp`; `examples/` also what embeds the shelf, and `auth`; `page-blocks.mjs` also `host-mcp` and `knowledge`.
+  - Three tests that read the whole tree run as single files.
+  - Turbo runs with `--force`: its cache does not know these edges.
+  - `test:affected` includes the gate legs, as AC6 says; `--no-legs` omits them and says so.
+  - The two turbo rows skip without `node_modules`.
