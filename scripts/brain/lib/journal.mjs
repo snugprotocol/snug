@@ -34,6 +34,23 @@ export function readVerdicts(text) {
   });
 }
 
+/**
+ * What the verifiers said of slice `k` as it now stands: { verdict } of the last entry, undefined
+ * when the slice or a fix wrote one after it, and whether the slice was ever `judged`.
+ */
+export function standingVerdict(text, k) {
+  let verdict;
+  let judged = false;
+  for (const { heading, body } of entries(text)) {
+    if (Number(BUILD.exec(heading)?.[1]) === k) verdict = undefined;
+    const [said] = readVerdicts(`${heading}\n${body}`);
+    if (said?.slice !== k) continue;
+    verdict = said.verdict;
+    judged = true;
+  }
+  return { verdict, judged };
+}
+
 export const countFixRounds = (text) => entries(text).filter(({ heading }) => FIX.test(heading)).length;
 
 /** A field of the task header (`- **Name**: value`), read above the first section only. */
@@ -56,13 +73,16 @@ export const readTestCommands = (text, k) => [
   ...new Set(buildEntries(text, k).flatMap((body) => [...body.matchAll(/^- \*\*Tests\*\*: *`([^`\n]+)`/gm)].map((match) => match[1]))),
 ];
 
-/** What slice `k`'s record leaves for the slices after it: the text of each `## For later slices`. */
+/**
+ * What a slice's record leaves for the slices after it: the text under each heading `## For
+ * later slices`, sub-headings included, up to the next section or entry. A heading that says
+ * more, or has nothing under it, gives an empty text: something was meant, and cannot be read.
+ */
 export const readNotes = (text) =>
   text
-    .split(/^(?=###? )/m)
-    .filter((part) => /^## For later slices\n/.test(part))
-    .map((part) => part.slice(part.indexOf('\n')).trim())
-    .filter(Boolean);
+    .split(/^(?=## |### \S+(?: \d\d:\d\d)? — )/m)
+    .filter((part) => /^## For later slices\b/i.test(part))
+    .map((part) => /^## For later slices *\n([\s\S]*)/i.exec(part)?.[1].trim() ?? '');
 
 /** The last full-suite run slice `k` recorded: { tree, exit }, or undefined. */
 export function readFullSuite(text, k) {

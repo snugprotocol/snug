@@ -610,7 +610,7 @@ test('check: a full ledger drops the runs a later one replaced, and never blocks
     // One that a cut-off run left over its budget is put in order too, not refused.
     t.write(`${DIR}/ledger.jsonl`, text + old(1, 'true').repeat(3));
     t.ok('check', ID, '1', '--commit', sha);
-    assert.equal(t.ledger().length, 2);
+    assert.deepEqual(t.ledger().map(({ slice, exit }) => [slice, exit]), [[2, 1], [1, 1], [1, 0]]);
   });
 });
 
