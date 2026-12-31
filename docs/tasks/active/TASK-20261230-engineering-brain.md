@@ -107,7 +107,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | done | fccab32b |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | done | d2afb921 |
 | 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | done | e5139089 |
-| 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | done | 1d3b1bba |
+| 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | xhigh | done | 1d3b1bba |
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | ac86faf6 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | ba6e89b6 |
 | 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | open | |
@@ -491,3 +491,6 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - Lesser, for the close-out — `brain/commands/pickup.md:13` still has a single-file task worked "yourself, one at a time", with no verifier. That contradicts Gate 5 and ADR-0084 decision 2 for `TASK-20260904-skill-only-snug` (High). Slice 7's verifier named it; the file is outside S8's paths.
 - Lesser, for the close-out — `brain/commands/close-session.md`, step 8: "Red: fix it on the branch" names no rerun of `pnpm test`, so a workflow edited to turn CI green would merge with the tripwire unasked.
 - **ADR-0084 and scope: hold.** Repo format; 0079, 0080 and 0081 changed in their status lines only, and in the index. Thirteen files, S8's paths plus the disclosed row of `tooling.md`, the three status lines and this file. C1 to C5 and the existing tests are untouched. `AGENTS.md`, `PROMPT_TEMPLATES.md`, `CONTRIBUTING.md` and the other playbooks do not contradict the new page; `CLAUDE.md` and `GEMINI.md` are gone since slice 2.
+
+### 2026-12-31 — conductor — slice 8 fix 1 started
+- The opus/high verifier returned FAIL on slice 8 (entry above). A fresh fix agent takes its findings. The builder ran at the ceiling model (fable), so the step up is in effort: row 8 now reads fable/xhigh.
