@@ -59,8 +59,11 @@ export const BUDGETS = [
   { dir: 'docs/code-map', maxBytes: 24 * KIB, index: 'docs/code-map.md' },
   // "One line per finished task" — a line, not a paragraph.
   { path: 'docs/tasks/done/INDEX.md', maxLineBytes: 400 },
+  // Read at Gate 2 and when designing: an index, then Components, the Dependency graph and
+  // the page for the area touched.
+  { path: 'docs/architecture.md', maxBytes: 8 * KIB },
+  { dir: 'docs/architecture', maxBytes: 24 * KIB, index: 'docs/architecture.md' },
   // Legacy ceilings: not yet distilled. Lower each one when its file shrinks.
-  { path: 'docs/architecture.md', maxBytes: 176 * KIB, legacy: true },
   { path: 'docs/next-steps.md', maxBytes: 165 * KIB, legacy: true },
 ];
 
