@@ -11,6 +11,8 @@
 // directory is linked from its index, and no index links to a page that is gone.
 // It also proves there is one instruction file: a tracked CLAUDE.md or GEMINI.md, anywhere,
 // is red, so `AGENTS.md` cannot quietly get a second, diverging copy.
+// And that a task's folder under docs/tasks/active/ holds only the files a task is made of,
+// each within its size. (Tasks from before the folders are single files; they are not graded.)
 //
 // What it does NOT prove: that what is left is the RIGHT content. Distilling is judgement;
 // this gate only makes sure someone exercises it.
@@ -60,6 +62,19 @@ export const BUDGETS = [
   // Legacy ceilings: not yet distilled. Lower each one when its file shrinks.
   { path: 'docs/architecture.md', maxBytes: 176 * KIB, legacy: true },
   { path: 'docs/next-steps.md', maxBytes: 165 * KIB, legacy: true },
+];
+
+const ACTIVE_TASKS = 'docs/tasks/active';
+
+/**
+ * What a task's folder is made of. An agent reads `task.md` and its own slice's record, so
+ * those two are what a slice costs to start; the other two are the conductor's.
+ */
+export const TASK_BUDGETS = [
+  { name: /^task\.md$/, maxBytes: 32 * KIB, remedy: 'Say it shorter, or split the task: what one slice alone needs belongs in its record' },
+  { name: /^s[1-9]\d*\.md$/, maxBytes: 12 * KIB, remedy: 'Keep what the next agent needs and drop the rest: git history has every earlier version' },
+  { name: /^slices\.json$/, maxBytes: 16 * KIB, remedy: 'Shorten the goals; detail belongs in the plan in task.md' },
+  { name: /^ledger\.jsonl$/, maxBytes: 64 * KIB, remedy: 'Close this task and continue in a new one' },
 ];
 
 const isPositiveInteger = (value) => Number.isInteger(value) && value > 0;
@@ -217,6 +232,39 @@ export function checkBudgets(root, budgets = BUDGETS) {
   return { violations, report };
 }
 
+/**
+ * Grade every task folder of a tree: each file against its budget, and nothing else in it.
+ *
+ * @param root  repo root (absolute)
+ * @returns { violations: string[], report: { target, bytes, budget }[] }
+ */
+export function checkTaskFolders(root) {
+  const violations = [];
+  const report = [];
+  const active = join(root, ACTIVE_TASKS);
+  const folders = existsSync(active) ? readdirSync(active, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+  for (const { name: id } of folders) {
+    const entries = readdirSync(join(active, id), { withFileTypes: true });
+    for (const entry of entries) {
+      const target = `${ACTIVE_TASKS}/${id}/${entry.name}`;
+      const budget = entry.isFile() ? TASK_BUDGETS.find(({ name }) => name.test(entry.name)) : undefined;
+      if (budget === undefined) {
+        violations.push(`${target} does not belong in a task folder, which holds task.md, slices.json, ledger.jsonl and one s<k>.md per slice, all plain files. Put what it says into one of those.`);
+        continue;
+      }
+      const { size: bytes } = statSync(join(root, target));
+      report.push({ target, bytes, budget: budget.maxBytes });
+      if (bytes > budget.maxBytes) {
+        violations.push(`${target} is ${bytes} bytes, over its budget of ${budget.maxBytes}. ${budget.remedy}. Do not raise the budget to get green (ADR-0079).`);
+      }
+    }
+    for (const needed of ['task.md', 'slices.json']) {
+      if (!entries.some((entry) => entry.name === needed)) violations.push(`${ACTIVE_TASKS}/${id}/ has no ${needed}. \`pnpm brain task new\` creates both.`);
+    }
+  }
+  return { violations, report };
+}
+
 /** Lower-cased, because a case-insensitive file system loads `claude.md` all the same. */
 const FORBIDDEN_AGENT_FILES = new Set(['claude.md', 'gemini.md']);
 
@@ -241,7 +289,9 @@ function main() {
   const rootArg = process.argv.slice(2).find((arg) => arg.startsWith('--root='));
   const root = rootArg === undefined ? resolve(dirname(fileURLToPath(import.meta.url)), '..') : resolve(rootArg.slice('--root='.length));
   const { violations, report } = checkBudgets(root);
-  violations.push(...checkAgentFiles(root));
+  const tasks = checkTaskFolders(root);
+  violations.push(...tasks.violations, ...checkAgentFiles(root));
+  report.push(...tasks.report);
   if (violations.length > 0) {
     console.error(`context-budget: FAILED — ${violations.length} problem(s)\n`);
     for (const violation of violations) console.error(`  ✖ ${violation}\n`);

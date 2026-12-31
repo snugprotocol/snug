@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { BUDGETS, checkAgentFiles, checkBudgets, validateBudgets } from './check-context-budget.mjs';
+import { BUDGETS, checkAgentFiles, checkBudgets, checkTaskFolders, TASK_BUDGETS, validateBudgets } from './check-context-budget.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-context-budget.mjs');
 const REPO = join(dirname(SCRIPT), '..');
@@ -379,6 +379,79 @@ test('the command exits 0 on a tree that satisfies the shipped table', () => {
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /context-budget: OK/);
   });
+});
+
+// ------------------------------------------------------------------ task folders
+
+const TASK = 'docs/tasks/active/TASK-20260301-sample';
+const folder = (files) => ({ [`${TASK}/task.md`]: 'x', [`${TASK}/slices.json`]: '[]', ...files });
+
+test('every file of a task folder is graded, each kind against its own budget', () => {
+  assert.equal(TASK_BUDGETS.find(({ name }) => name.test('task.md')).maxBytes, 32 * 1024);
+  assert.equal(TASK_BUDGETS.find(({ name }) => name.test('s12.md')).maxBytes, 12 * 1024);
+  for (const [name, kib] of [['task.md', 32], ['s1.md', 12], ['s12.md', 12], ['slices.json', 16], ['ledger.jsonl', 64]]) {
+    const rel = `${TASK}/${name}`;
+    withTree(folder({ [rel]: 'x'.repeat(kib * 1024) }), (root) => {
+      const { violations, report } = checkTaskFolders(root);
+      assert.deepEqual(violations, []);
+      assert.deepEqual(report.find(({ target }) => target === rel), { target: rel, bytes: kib * 1024, budget: kib * 1024 });
+    });
+    withTree(folder({ [rel]: 'x'.repeat(kib * 1024 + 1) }), (root) => {
+      const { violations } = checkTaskFolders(root);
+      assert.equal(violations.length, 1);
+      assert.ok(violations[0].startsWith(`${rel} `), violations[0]);
+      assert.match(violations[0], /do not raise the budget/i);
+    });
+  }
+});
+
+test('a file no budget covers cannot sit in a task folder, however small', () => {
+  const strays = ['notes.md', 's1-more.md', 's0.md', 'S1.md', 'log.txt', 'side/s1.md'];
+  withTree(folder(Object.fromEntries(strays.map((name) => [`${TASK}/${name}`, 'x']))), (root) => {
+    symlinkSync(join(root, TASK, 'task.md'), join(root, TASK, 's2.md'));
+    const { violations } = checkTaskFolders(root);
+    for (const stray of ['notes.md', 's1-more.md', 's0.md', 'S1.md', 'log.txt', 'side', 's2.md']) {
+      assert.ok(violations.some((v) => v.startsWith(`${TASK}/${stray} `)), `${stray} passed`);
+    }
+    assert.equal(violations.length, 7);
+  });
+});
+
+test('a task folder without its task.md or its slices.json fails', () => {
+  withTree({ [`${TASK}/s1.md`]: 'x' }, (root) => {
+    const text = checkTaskFolders(root).violations.join('\n');
+    assert.match(text, /no task\.md/);
+    assert.match(text, /no slices\.json/);
+  });
+});
+
+test('a single-file task is not graded, and a tree with no active task is fine', () => {
+  withTree({ 'docs/tasks/active/TASK-20260301-old.md': 'x'.repeat(200_000), 'docs/tasks/active/.gitkeep': '' }, (root) => {
+    assert.deepEqual(checkTaskFolders(root), { violations: [], report: [] });
+  });
+  withTree({ 'README.md': 'x' }, (root) => assert.deepEqual(checkTaskFolders(root), { violations: [], report: [] }));
+});
+
+test('the command exits 1 on a task folder over budget, and lists the ones within it', () => {
+  const shipped = {};
+  for (const budget of BUDGETS) {
+    if (budget.path !== undefined) shipped[budget.path] = budget.legacy ? 'x'.repeat(budget.maxBytes - 1) : 'ok\n';
+    else {
+      shipped[`${budget.dir}/page.md`] = 'page\n';
+      shipped[budget.index] = `[page](${budget.dir.split('/').at(-1)}/page.md)\n`;
+    }
+  }
+  const run = (files) =>
+    withTree({ ...shipped, ...files }, (root) => {
+      track(root);
+      return spawnSync(process.execPath, [SCRIPT, `--root=${root}`], { encoding: 'utf8' });
+    });
+  const green = run(folder({}));
+  assert.equal(green.status, 0, green.stderr);
+  assert.match(green.stdout, /TASK-20260301-sample\/task\.md/);
+  const red = run(folder({ [`${TASK}/s3.md`]: 'x'.repeat(12 * 1024 + 1) }));
+  assert.equal(red.status, 1);
+  assert.match(red.stderr, /TASK-20260301-sample\/s3\.md/);
 });
 
 // ------------------------------------------------------------------ one instruction file
