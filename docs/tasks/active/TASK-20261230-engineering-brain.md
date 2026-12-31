@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — rows 1–10 and 12 done and verified; the close-out (row 11: retire, push, PR) waits on owner question Q11.1
+- **Status**: in-progress — rows 1–10 and 12 done and verified; Q11.1 answered (rewrite the authors, force-push); the close-out (row 11) is open
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -111,7 +111,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | ac86faf6 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | ba6e89b6 |
 | 12 | The first half of the close-out, run ahead while Q11.1 waits: the swap (shims written, `.claude/commands/` removed); full test suite; AI review of the whole diff, findings fixed. No push, no PR, the task file stays. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | done | 8cbb334e |
-| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | blocked: owner — Q11.1 | |
+| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | open |  |
 
 ## Owner questions
 
@@ -128,6 +128,7 @@ Q8.1 (slice 8): Should the stop list gain one narrow item: a change to the prote
 Q10.1 (slice 10): Should the open backlog (156 KB under "Now / next") move into Linear, leaving a short index in the repo? The detailed backlog would stop being public, and Linear ids would appear in branch names and PR titles of this public repo. | yes / keep it in the repo | yes. Default: keep it in the repo, paged and pruned; no Linear issues are created in bulk and no Linear id is written into the repo.
 
 Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits made on this branch before the conductor noticed (the plan commit `ca3b317c`, already on origin, and slices 1–5) carry the fallback author git makes up: the macOS account's full name and its login at the machine's hostname. Pushing the branch publishes those in this public repo's PR commits for good, and a squash merge can copy them to `main` as `Co-authored-by` trailers. What should happen before the close-out pushes? | rewrite the author fields on the branch to the repo's usual identity and force-push the task branch (every sha changes; the sha references in this file are remapped) / push as it is and strip the trailers from the squash message / push as it is | rewrite and force-push: no PR is open yet and only the plan commit is on origin. No default: the close-out's push waits for this answer; slices 6–10 do not.
+  - Answer (owner, 2026-12-31): "rewrite the authors and force-push the task branch"
 
 ## Decisions & surprises
 
