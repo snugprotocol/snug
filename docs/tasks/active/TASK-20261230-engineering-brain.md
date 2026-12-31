@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress
+- **Status**: in-progress — slice 1 done: `pnpm brain scorecard`, its baseline and the FAIL table are committed; slices 2, 3 and 4 are ready
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -100,7 +100,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | Scorecard and baseline for the loop's tasks, CLI skeleton; classify every verifier FAIL in the baseline (AC1, input to AC8) | — | opus | high | in-progress | |
+| 1 | Scorecard and baseline for the loop's tasks, CLI skeleton; classify every verifier FAIL in the baseline (AC1, input to AC8) | — | opus | high | done | 5782d6bf |
 | 2 | One instruction file (AC2) | 1 | sonnet | medium | open | |
 | 3 | Routing table and `brain route`, any provider (AC5) | 1 | sonnet | high | open | |
 | 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | open | |
@@ -138,6 +138,8 @@ Q10.1 (slice 10): Should the open backlog (156 KB under "Now / next") move into 
 - **D8 — Surprise.** The request's premises about this repo were partly wrong (see Q1.1); the plan follows what was measured.
 - **D9 — Surprise.** `trail note` edits `.gitignore` in the main checkout by itself (a comment and a `/graft/` line). The owner keeps `trail` local-only and uncommitted (TASK-20261014-trail-setup; the paths are in the local exclude file), so that edit is never committed: if `git status` shows it, run `git restore .gitignore` before committing. The planning session restored it once. Learnings saved by `trail` stay local for the same reason.
 - **D10 — CI scoping moves to part 2.** The plan first skipped only the macOS job's steps. Measured, `workspace` is the longer job in three runs of four, so that saves little, and this PR would itself edit the workflow, so the skip path would first run after the merge. Scoping both jobs from the affected map comes once the map has run locally for a few tasks.
+- **D11 — Surprise: the Spec's verdict and commit counts for proven-updates are not that task's.** Its journal holds 37 verdicts, 20 PASS and 17 FAIL, and its branch 37 verifier commits. 34 PASS and 24 FAIL is the total over all the loop's tasks. `brain/scorecard/baseline.json` replaces the Spec's figures.
+- **D12 — For slice 8: the *records* bucket has nine verdicts, one short of the ten the rule asks for**, so it keeps its verifier. The margin depends on how two mixed slices are bucketed; `brain/scorecard/verifier-fails.md` shows both ways. *Other code* and *High-tier code* hold behaviour defects and keep theirs on any reading.
 
 ## Session journal (append-only, newest last)
 
@@ -165,3 +167,17 @@ Q10.1 (slice 10): Should the open backlog (156 KB under "Now / next") move into 
 - State: plan committed on the branch, Status `planned`, nothing implemented.
 - Next step: in a fresh session, `cd /Users/ji/SnugProtocol/snug-engineering-brain`, then `/run-slices TASK-20261230-engineering-brain`.
 - Open questions: Q1.1, Q2.1, Q2.2, Q8.1, Q10.1 above, each with a default.
+
+### 2026-12-31 — slice 1 (opus/high)
+- **Changed**: `scripts/brain/cli.mjs` finds one module per command in `commands/`; `commands/scorecard.mjs` measures the loop's tasks from git, with `--json`, `--out` and `--fetch`; `brain/README.md` defines every number. Root scripts `brain`, `check-brain` (in `test`) and `test:affected`, which fails as an unknown command until slice 4 adds `affected`. The baseline holds five tasks (PRs #225 to #231). FAILs by bucket: High-tier code 4 of 11 verdicts, all behaviour; other code 17 of 38 (15 behaviour, 1 test, 1 wording); records 3 of 9, all wording. See D11 and D12.
+- **Tests**: `pnpm run check-brain` · tree 5782d6bf · exit 0
+- **Tests**: `pnpm brain scorecard` · tree 5782d6bf · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree 5782d6bf · exit 0
+- **Red first**: the test file failed on the missing modules, then on the missing baseline; the later commit-kind rows failed before their rules. The `--fetch` test was added after its code.
+- **Deviations**:
+  - Q1.1 has no owner answer; its default (yes, proceed) is applied.
+  - Pull-request refs are fetched one by one. The planned `refs/pull/*` wildcard downloads the whole history: I stopped it after five minutes and removed its partial pack. Six `refs/remotes/pr/*` refs stay in this clone.
+  - Verdicts and fix rounds are read from journal entries, not commit subjects, which repeat a verdict.
+  - `conductor` also takes slices verified or folded, rulings and owner questions, not only in-progress rows.
+  - Bucketing, and two borderline classes marked in the table, are my judgement.
+  - `gate:local` lists root checks itself and does not run `check-brain`; it is outside this slice's paths.
