@@ -251,6 +251,10 @@ test('an edge the map does not declare is reported; so is one declared weaker th
   assert.equal(left([{ ...edge, only: 'src/b.test.ts' }]), 1);
   assert.equal(left([], { notEdges: [{ from: 'apps/app', to: 'docs/img/a.png' }] }), 0);
   assert.equal(left([], { notEdges: [{ from: 'apps/app', to: 'docs/img' }] }), 1);
+  const inBrowser = { references: [{ ...reference, kind: 'e2e' }], dynamic: [] };
+  const legs = { e2e: { packages: ['apps/app'] } };
+  const leftInBrowser = (kind, declared) => undeclared(inBrowser, { everything: [], edges: [{ ...edge, kind }], notEdges: [], dynamic: {}, legs: declared }).length;
+  assert.deepEqual([leftInBrowser('e2e', {}), leftInBrowser('source', legs), leftInBrowser('source', {}), leftInBrowser('test', legs)], [0, 0, 1, 1]);
   const walker = { references: [], dynamic: ['apps/app/src/walk.test.ts'] };
   const empty = { everything: [], edges: [], notEdges: [], dynamic: {}, legs: {} };
   assert.equal(undeclared(walker, empty).length, 1);
@@ -319,7 +323,12 @@ test('the steps are exactly what was selected, with the builds the checks read',
   // `--force`: turbo's cache does not know the edges the map declares, and would replay a pass.
   assert.equal(release.packages, 'pnpm exec turbo run desktop#test whatsapp-sidecar#build @snugprotocol/protocol#build --force');
   assert.equal(release['host oneKit.test.ts'], 'pnpm --filter host exec vitest run src/__tests__/oneKit.test.ts');
-  assert.equal(Object.fromEntries(steps('scripts/lib/page-blocks.mjs')).e2e, 'node scripts/gate-local.mjs --only=e2e');
+  const blocks = Object.fromEntries(steps('scripts/lib/page-blocks.mjs'));
+  assert.equal(blocks.e2e, 'node scripts/gate-local.mjs --only=e2e');
+  // The browser suite opens builds of packages whose tests were not selected.
+  for (const build of ['playground#build', 'server#build']) assert.ok(blocks.packages.split(' ').includes(build), build);
+  // A lone test file brings the builds it imports.
+  assert.equal(Object.fromEntries(steps('apps/share-relay/handler.mjs')).packages, 'pnpm exec turbo run share-relay#test @snugprotocol/protocol#build --force');
   assert.deepEqual(steps(), []);
 });
 
