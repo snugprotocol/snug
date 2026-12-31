@@ -110,7 +110,8 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | xhigh | done | 87686434 |
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | ac86faf6 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | ba6e89b6 |
-| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | open | |
+| 12 | The first half of the close-out, run ahead while Q11.1 waits: the swap (shims written, `.claude/commands/` removed); full test suite; AI review of the whole diff, findings fixed. No push, no PR, the task file stays. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | in-progress | |
+| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | blocked: owner — Q11.1 | |
 
 ## Owner questions
 
@@ -535,3 +536,7 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - **D13 is faithful to AC12.** The pin of `AGENTS.md` whole goes beyond the list there, on the stricter side. Its byte counts are right (4 and 3 left).
 - Lesser — `scripts/brain/protected.test.mjs`, the "stronger than the last one" test: it holds its own copy of the rule to the routing table. The playbook's prose is held only by phrase matches, so a reworded rule could drift from the tested one. Moving the step into `route` would close that; part 2 can take it.
 - Lesser — "nothing stronger exists, the pick stays" is in ADR-0084 only. The playbook does not say what to do at the top model and `max`; today's table never gets there.
+
+### 2026-12-31 — conductor — the close-out is split so the run does not idle on Q11.1
+- Slice 8 passed its second verification (first FAIL fixed by fix 1 at fable/xhigh). Every row but the close-out is done.
+- **Ruling (conductor, 2026-12-31)**: Q11.1 has no answer and no default, and it gates only the push. Row 12 now carries the close-out's first half (the swap, the full suite, the whole-diff review and its fixes), which publishes nothing; row 11 keeps the retirement, the push and the PR and reads `blocked: owner — Q11.1` — not stop-list item 1–4 because it only reorders work the plan already assigns to the close-out. Row 11 reruns the full suite on its final tree and reviews only what changed after row 12.
