@@ -1,0 +1,14 @@
+### 2026-12-31 — slice 3 (sonnet/high)
+- **Changed**: `pnpm brain route --tier <t> --role <r> [--ceiling <m>] [--unavailable <m>]… [--builder <m>] [--json]` prints `provider=… model=… effort=…` (plus `ceiling=…` when held). `brain/routing.json` holds the profiles; `providers` is the one setting (a second one verifies). Ceiling, one-rank fallback and the different-model verifier are code. A test keeps model names out of `PROCESS.md`, the task template and `brain/commands/`. `cli.mjs` and `package.json` are untouched.
+- **Tests**: `node --test scripts/brain/route.test.mjs` · tree 4690a40c · exit 0
+- **Tests**: `pnpm run check-brain` · tree 4690a40c · exit 0
+- **Tests**: `pnpm brain route --tier deep --role build` · tree 4690a40c · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree 4690a40c · exit 0
+- **Red first**: the test file failed on the missing module; the model-name test then failed on the template.
+- **Deviations**:
+  - `docs/tasks/TEMPLATE.md` (slice 6's path): its example rows named a model, which AC5 forbids; they are placeholders now, with a pointer to `brain route`.
+  - Fallback: the ceiling goes one rank below the *failed* model, so an opus failure under a fable ceiling holds every pick to sonnet. A fallback under sonnet is "no model available". A failed model under the floor is only skipped.
+  - Across providers, ceilings compare by distance from the top.
+  - Without `--ceiling` nothing is capped: slice 7's run-slices playbook must pass it.
+  - The other profiles' ids and ranks are my judgement and have never run live (openai from the repo's Codex fixture, google as CLI aliases I did not check against docs, local from repo ids).
+  - The plan, verify and review cells extend today's rules; fix escalation is not in code.
