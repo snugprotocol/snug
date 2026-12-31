@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { checkPins, FILE, format, listHash, pinned, readPins, repin } from './commands/protected.mjs';
+import { checkRouting, route, TIERS } from './commands/route.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..');
@@ -118,6 +119,19 @@ test('a block under a bold lead line runs to the next blank line', () => {
     }
     write('RULES.md', RULES.replace('After the block.', 'Reworded.').replace('1. One.', '1. Uno.'));
     assert.equal(problems(), '');
+  });
+});
+
+test('what a block\'s pin cannot see, a pin of the whole file does', () => {
+  const EVERY_BYTE = { what: 'the rules, every byte', path: 'RULES.md' };
+  withTree(TREE, [BLOCK, EVERY_BYTE], ({ write, problems }) => {
+    for (const [what, text] of [
+      ['an exception written after the blank line that ends the block', RULES.replace('After the block.', 'R1 does not hold for a demo.')],
+      ['the block inside a comment', RULES.replace('**Hard rules (never):**', '<!--\n**Hard rules (never):**').replace('After the block.', '-->')],
+    ]) {
+      write('RULES.md', text);
+      assert.equal(problems(), 'RULES.md (the rules, every byte): changed', what);
+    }
   });
 });
 
@@ -319,6 +333,10 @@ test('the pins cover what only the owner changes', () => {
   assert.match(rules, /Never commit or push directly to `main`/);
   assert.match(rules, /Never publish npm packages, deploy the Playground, push to `snugprotocol\/spec`, create\/edit a GitHub Release/);
 
+  // And the file whole: it is loaded into every session, so a line beside the two blocks, or a
+  // comment around one, has a rule's force and passes both of their pins.
+  assert.ok(pins.some((pin) => pin.path === 'AGENTS.md' && pin.section === undefined), 'AGENTS.md, every byte');
+
   // The stop list: four items, and it says it is the only one.
   const stops = textOf('docs/engineering/PROCESS.md', STOP_LIST);
   assert.deepEqual(stops.match(/^\d+\. /gm), ['1. ', '2. ', '3. ', '4. ']);
@@ -332,6 +350,63 @@ test('the pins cover what only the owner changes', () => {
   const workflows = pins.find((pin) => pin.path === '.github/workflows');
   assert.ok(workflows && workflows.section === undefined, 'the workflows, the whole folder');
   assert.ok(statSync(join(REPO, '.github/workflows')).isDirectory());
+});
+
+const lineOf = ({ what, path, section }) => `${path}${section === undefined ? '' : ` § "${section}"`} (${what}): changed`;
+
+test('each pin of this repo goes red when what it covers changes', () => {
+  const { pins } = readPins(REPO);
+  const root = mkdtempSync(join(tmpdir(), 'brain-protected-repo-'));
+  try {
+    for (const path of new Set([FILE, ...pins.map((pin) => pin.path)])) cpSync(join(REPO, path), join(root, path), { recursive: true });
+    assert.deepEqual(checkPins(root), []);
+    for (const pin of pins) {
+      const folder = statSync(join(root, pin.path)).isDirectory();
+      const file = folder ? filesUnder(join(root, pin.path))[0] : join(root, pin.path);
+      const before = readFileSync(file, 'utf8');
+      // One word more, at the end of what the pin covers.
+      const end = pin.section === undefined ? before.length : before.indexOf(pinned(root, pin).text) + pinned(root, pin).text.length;
+      writeFileSync(file, `${before.slice(0, end)} x${before.slice(end)}`);
+      assert.ok(checkPins(root).includes(lineOf(pin)), `no finding for ${lineOf(pin)}`);
+      writeFileSync(file, before);
+      assert.deepEqual(checkPins(root), []);
+      if (folder) {
+        writeFileSync(join(root, pin.path, 'one-more.yml'), 'on: push\n');
+        assert.deepEqual(checkPins(root), [lineOf(pin)], 'a file added');
+        rmSync(join(root, pin.path, 'one-more.yml'));
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** What a tool would load beside the root file, or in its place. Lower-cased: a case-blind disk loads `agents.md` all the same. */
+const strayInstructions = (paths) => paths.filter((path) => path !== 'AGENTS.md' && /(?:^|\/)agents(?:\.override)?\.md$/.test(path.toLowerCase()));
+
+test('the pinned AGENTS.md is the only instruction file of its name', () => {
+  assert.deepEqual(strayInstructions(['AGENTS.md', 'docs/INDEX.md', 'brain/commands/adr.md', 'docs/agents-and-tools.md']), []);
+  const strays = ['AGENTS.override.md', 'packages/runner/AGENTS.md', 'apps/server/agents.md', 'docs/AGENTS.override.md'];
+  assert.deepEqual(strayInstructions(['AGENTS.md', ...strays]), strays);
+
+  // Tracked, or about to be: everything git does not ignore.
+  const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(listed.status, 0, listed.stderr);
+  const paths = listed.stdout.split('\0').filter(Boolean);
+  assert.ok(paths.includes('AGENTS.md'));
+  assert.deepEqual(
+    strayInstructions(paths),
+    [],
+    'A second instruction file: a tool loads it beside the pinned AGENTS.md, or instead of it. Move what it says into a docs/ page, or into AGENTS.md with a re-pin, and delete it.',
+  );
+});
+
+test('brain/README.md says what the tripwire does not hold', () => {
+  const notPinned = read('brain/README.md').split('\n').find((line) => line.startsWith('Not pinned'));
+  assert.ok(notPinned, 'a paragraph that starts "Not pinned"');
+  // The check's own code: an edit there can skip a pin, and no hash can guard its own reader.
+  assert.match(notPinned, /scripts\/brain\/commands\/protected\.mjs/);
+  assert.match(notPinned, /scorecard/);
 });
 
 // ------------------------------------------------------------------ the process page
@@ -389,6 +464,9 @@ test('every relative link of the process page and of ADR-0084 resolves', () => {
 
 // ------------------------------------------------------------------ the verification policy, where agents read it
 
+// The efforts, weakest first, as `route` reads them.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 test('the process page states the policy of ADR-0084', () => {
   const text = read(PROCESS);
   assert.match(text, /ADR-0084/);
@@ -397,6 +475,19 @@ test('the process page states the policy of ADR-0084', () => {
   assert.match(text, /pnpm brain task check/);
   assert.match(text, /whole diff/);
   assert.match(text, /brain\/protected\.json/);
+});
+
+test('the fix rule reads the same in ADR-0084, the process page and the playbook', () => {
+  for (const page of ['docs/decisions/0084-verification-from-evidence.md', PROCESS, 'brain/commands/run-slices.md']) {
+    const text = read(page);
+    assert.match(text, /builder's own session/, page);
+    // A fresh fix agent is stronger than the last one: a tier up, and where that is the same model, an effort step.
+    assert.match(text, /stronger than/, page);
+    assert.match(text, /a tier up/, page);
+    assert.match(text, /one effort step up/, page);
+    // A red check is run again alone before it counts.
+    assert.match(text, /\balone\b/, page);
+  }
 });
 
 test('ADR-0084 is indexed, and the records it amends say so', () => {
@@ -431,6 +522,34 @@ test('the conductor is told the rules its agents run under', () => {
   // The fix: the builder's own session first, a fresh agent a tier up after that.
   assert.match(text, /builder's own session/);
   assert.match(text, /a tier up/);
+  // Where a tier up is the same model again, an effort step, on the scale the routing table uses.
+  assert.match(text, new RegExp(EFFORTS.map((effort) => `\`${effort}\``).join(', ')));
   assert.match(briefs, /\*\*Fix\*\*[^\n]*never weaken a test or a hard constraint/);
   assert.match(briefs, /\*\*Fix\*\*[^\n]*paths/);
+});
+
+test('a fresh fix agent is stronger than the last one, in every profile, tier and ceiling', () => {
+  const table = JSON.parse(read('brain/routing.json'));
+  for (const provider of Object.keys(table.profiles)) {
+    const config = checkRouting({ ...table, providers: [provider] });
+    const { models } = config.profiles[provider];
+    const strength = ({ model, effort }) => models.indexOf(model) * EFFORTS.length + EFFORTS.indexOf(effort);
+    // The playbook's rule: the build pick of the next tier; the same model again, or no tier
+    // above: that model, one effort step up.
+    const fresh = (tier, last, ceiling) => {
+      const above = TIERS[TIERS.indexOf(tier) + 1];
+      const pick = above === undefined ? last : route(config, { tier: above, role: 'build', ceiling });
+      return pick.model === last.model ? { model: last.model, effort: EFFORTS[EFFORTS.indexOf(last.effort) + 1] } : pick;
+    };
+    for (const ceiling of models) {
+      for (const tier of TIERS) {
+        const build = route(config, { tier, role: 'build', ceiling });
+        const first = fresh(tier, build, ceiling);
+        const second = fresh(tier, first, ceiling);
+        const said = `${provider}, ${tier} under ${ceiling}: ${[build, first, second].map(({ model, effort }) => `${model}/${effort}`).join(' → ')}`;
+        assert.ok(EFFORTS.includes(first.effort) && EFFORTS.includes(second.effort), `no effort is left above the build's: ${said}`);
+        assert.ok(strength(first) > strength(build) && strength(second) > strength(first), said);
+      }
+    }
+  }
 });
