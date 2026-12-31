@@ -352,6 +352,11 @@ test('the pins cover what only the owner changes', () => {
   assert.ok(statSync(join(REPO, '.github/workflows')).isDirectory());
 });
 
+const filesUnder = (path) => {
+  if (!existsSync(path)) return [];
+  return statSync(path).isDirectory() ? readdirSync(path).flatMap((name) => filesUnder(join(path, name))) : [path];
+};
+
 const lineOf = ({ what, path, section }) => `${path}${section === undefined ? '' : ` § "${section}"`} (${what}): changed`;
 
 test('each pin of this repo goes red when what it covers changes', () => {
@@ -359,6 +364,8 @@ test('each pin of this repo goes red when what it covers changes', () => {
   const root = mkdtempSync(join(tmpdir(), 'brain-protected-repo-'));
   try {
     for (const path of new Set([FILE, ...pins.map((pin) => pin.path)])) cpSync(join(REPO, path), join(root, path), { recursive: true });
+    // Pinned as copied, so this test asks one thing only: does a change show.
+    writeFileSync(join(root, FILE), format(repin(root, readPins(root))));
     assert.deepEqual(checkPins(root), []);
     for (const pin of pins) {
       const folder = statSync(join(root, pin.path)).isDirectory();
@@ -420,11 +427,6 @@ const anchorOf = (heading) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N} _-]/gu, '')
     .replace(/ /g, '-');
-
-const filesUnder = (path) => {
-  if (!existsSync(path)) return [];
-  return statSync(path).isDirectory() ? readdirSync(path).flatMap((name) => filesUnder(join(path, name))) : [path];
-};
 
 test('the process page fits its budget, and the stop list keeps its heading', () => {
   const text = read(PROCESS);
