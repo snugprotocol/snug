@@ -6,12 +6,15 @@
     "node": ">=20"
   },
   "scripts": {
+    "brain": "node scripts/brain/cli.mjs",
     "build": "turbo run build",
     "dev": "node scripts/dev.mjs",
     "check-dev": "node --test scripts/dev.test.mjs",
     "check-public-scrub": "node --test scripts/check-public-scrub.test.mjs && node scripts/check-public-scrub.mjs",
     "_comment-check-public-scrub": "LOCAL ONLY (gitignored, owner decision 2026-08-24) \u2014 deliberately NOT in `test`: the script is absent from a public clone, so wiring it into the root gate would fail every contributor. Run by hand before a flip or release.",
-    "test": "turbo run test && pnpm run check-threat-model && pnpm run check-sandbox-guard && pnpm run check-host-kit && pnpm run check-host-mcp && pnpm run check-gate-local && pnpm run check-release-desktop && pnpm run check-release-helper && pnpm run check-helper-pin && pnpm run check-website-sync && pnpm run check-dev && pnpm run check-deploy-web && pnpm run check-deploy-relay && pnpm run check-context-budget",
+    "test": "node scripts/brain/cli.mjs machine --run turbo run test && pnpm run check-threat-model && pnpm run check-sandbox-guard && pnpm run check-host-kit && pnpm run check-host-mcp && pnpm run check-gate-local && pnpm run check-release-desktop && pnpm run check-release-helper && pnpm run check-helper-pin && pnpm run check-website-sync && pnpm run check-dev && pnpm run check-deploy-web && pnpm run check-deploy-relay && pnpm run check-context-budget && pnpm run check-brain",
+    "test:affected": "node scripts/brain/cli.mjs machine --run node scripts/brain/cli.mjs affected --run",
+    "check-brain": "node --test scripts/brain/*.test.mjs",
     "lint": "turbo run lint",
     "smoke": "pnpm --filter server build >/dev/null && pnpm --filter server smoke",
     "update-code-map": "node --test scripts/update-code-map-counts.test.mjs && node scripts/update-code-map-counts.mjs",

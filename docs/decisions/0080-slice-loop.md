@@ -1,6 +1,6 @@
 # 0080 — A planned task runs to merge in a slice loop; the agent stops only for the owner's list
 
-- **Status:** accepted (amended by 0081)
+- **Status:** accepted (amended by 0081; amended by [0084](0084-verification-from-evidence.md), 2026-12-31 — a row carries a tier that code routes; a task is a folder; who verifies what; the mechanics live in `brain/commands/`)
 - **Date:** 2026-12-07
 - **Task:** TASK-20261207-slice-loop
 - **Amends:** [0001](0001-adopt-agentic-engineering-process.md) (the process: verification and the merge are no longer a human beat), [0041](0041-local-merge-gate.md) (§2's per-merge leg selection "under direct human control")
@@ -17,7 +17,7 @@ The owner wants a planned task to run to merge without them. Until now the proce
 6. **The agent merges its own PR** after an AI review of the diff and the task file (findings fixed), once CI (`workspace` + `desktop-shell (macos-latest)`, ADR-0058) and the gates are green. With no CI, it runs the full suite on the PR's head and journals the result. It never pushes to `main`. The `gate:local` legs are picked from the diff, not by the owner.
 7. **High tier keeps its second plan review** as a fresh-context AI review recorded in the journal, not as an owner stop.
 
-The mechanics, the briefs and the repo mapping (ticket = the task file's Status line; retirement per ADR-0027) are in [`.claude/commands/run-slices.md`](../../.claude/commands/run-slices.md).
+The mechanics, the briefs and the repo mapping (ticket = the task file's Status line; retirement per ADR-0027) are in `.claude/commands/run-slices.md` (since ADR-0084: [`brain/commands/run-slices.md`](../../brain/commands/run-slices.md)).
 
 ## Alternatives considered
 - **Keep owner approval of the plan and the merge.** Rejected: it is the wait the owner asked to remove, and it adds little that a fresh-context AI review and a required CI do not.

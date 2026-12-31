@@ -1,6 +1,6 @@
 # Runbook — publish `@snugprotocol/starters` to npm
 
-**What this covers:** the one-time npm setup, staging, the dry run, the publish, and what to do after — for the package every kit shelf loads its starters from ([ADR-0073](../decisions/0073-starters-package-lock.md)). Publishing is an **owner act** that needs an explicit ask in the session (CLAUDE.md rule 4). An npm version can **never** be republished, so nothing here has an undo.
+**What this covers:** the one-time npm setup, staging, the dry run, the publish, and what to do after — for the package every kit shelf loads its starters from ([ADR-0073](../decisions/0073-starters-package-lock.md)). Publishing is an **owner act** that needs an explicit ask in the session (`AGENTS.md`, process rule 4). An npm version can **never** be republished, so nothing here has an undo.
 
 ## Once: the npm org and your login
 

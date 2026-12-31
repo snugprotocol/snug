@@ -1,0 +1,3 @@
+[
+  {"k":1,"goal":"CLOSE-OUT: full test suite; AI review of the whole diff, findings fixed; docs and next-steps updated; the task closed and retired; push, open the PR. The conductor merges.","after":[],"tier":"routine","paths":[],"status":"open","closeOut":true}
+]

@@ -1,0 +1,113 @@
+{
+  "everything": ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "turbo.json"],
+
+  "nothing": {
+    "CODE_OF_CONDUCT.md": "prose",
+    "CONTRIBUTING.md": "prose",
+    ".gemini": "agent settings",
+    ".github/CODEOWNERS": "read by GitHub",
+    ".github/ISSUE_TEMPLATE": "read by GitHub",
+    ".github/PULL_REQUEST_TEMPLATE.md": "read by GitHub",
+    ".gitleaksignore": "read by the secret scan, which runs outside this repo's checks",
+    "scripts/audit-allowlist.json": "read by audit:deps, which is run by hand",
+    "scripts/audit-deps.mjs": "run by hand, with its own tests (audit:deps)",
+    "scripts/check-whitepaper.mjs": "run by hand",
+    "scripts/update-code-map-counts.mjs": "run by hand, with its own tests (update-code-map)"
+  },
+
+  "edges": [
+    { "from": "apps/desktop", "to": ["apps/playground/src"], "kind": "source", "why": "the shell's web bundle is the playground's source, through the @playground alias" },
+    { "from": "apps/desktop", "to": ["scripts/release-desktop.mjs", "scripts/deploy-web.mjs", "scripts/check-helper-pin.mjs"], "kind": "test", "why": "the EULA and relay-origin tests import the release script, which imports the other two" },
+    { "from": "apps/desktop", "to": ["scripts/release-desktop.d.mts"], "kind": "test", "byHand": true, "why": "its types, which tsc finds beside it" },
+    { "from": "apps/desktop", "to": ["LICENSE", "pnpm-lock.yaml"], "kind": "test", "why": "the EULA text and the Tauri plugin versions are checked against them" },
+    { "from": "apps/desktop", "to": ["apps/playground/e2e/fixtures/net-stub.mjs"], "kind": "desktop", "why": "the in-shell gate starts the playground's network stub" },
+    { "from": "apps/desktop", "to": ["apps/whatsapp-sidecar/package.json"], "kind": "rust", "why": "a cargo test pins the helper's version" },
+
+    { "from": "apps/host", "to": ["apps/playground/src"], "kind": "source", "why": "the kit is built from the playground's source, through the @playground alias" },
+    { "from": "apps/host", "to": ["scripts/lib/page-blocks.mjs"], "kind": "source", "why": "the kit reads and writes its page blocks with this module" },
+    { "from": "apps/host", "to": ["scripts/lib/page-blocks.d.mts"], "kind": "source", "byHand": true, "why": "its types, which tsc finds beside it" },
+    { "from": "apps/host", "to": ["scripts/build-starters-pkg.mjs"], "kind": "source", "why": "the build packs the starters with this script" },
+    { "from": "apps/host", "to": ["examples", "LICENSE"], "kind": "source", "byHand": true, "why": "what build-starters-pkg.mjs packs" },
+    { "from": "apps/host", "to": ["scripts/fixtures/viewer-wrapper.mjs", "scripts/fixtures/readback-0.2.67"], "kind": "test", "why": "fixtures of a page as the viewer returns it" },
+    { "from": "apps/host", "to": ["scripts/fixtures/viewer-wrapper.mjs", "scripts/fixtures/readback-0.2.67"], "kind": "e2e", "why": "the same fixtures, in the browser suite" },
+    { "from": "apps/host", "to": ["apps/host-mcp/src"], "kind": "test", "why": "the kit's half of the local protocol is pinned to the process's source and wire fixture" },
+    { "from": "apps/host", "to": ["apps/host-mcp/dist", "apps/playground/e2e/fixtures"], "kind": "e2e", "why": "the browser suite drives the real process, with the playground's identity and network fixtures" },
+    { "from": "apps/host", "to": [".", "!docs"], "kind": "test", "only": "src/__tests__/oneKit.test.ts", "why": "looks for the withdrawn second build in every file git tracks outside docs/" },
+
+    { "from": "apps/host-mcp", "to": ["apps/host/dist"], "kind": "source", "why": "the process serves the built kit page, and its tests open it (turbo.json builds host first)" },
+    { "from": "apps/host-mcp", "to": ["scripts/lib/plugin-manifests.mjs", "apps/whatsapp-sidecar/src/parent-watch.ts"], "kind": "test", "why": "the manifests' version and the helper's copy of the parent watch are held to this package" },
+
+    { "from": "apps/playground", "to": ["examples"], "kind": "source", "why": "the starter shelf is a glob over examples/" },
+    { "from": "apps/playground", "to": ["LICENSE", "NOTICE", "apps/host/src"], "kind": "test", "why": "legal text, and access copy the kit must not restate" },
+    { "from": "apps/playground", "to": ["apps/server/dist"], "kind": "e2e", "why": "the browser suite starts the reference server" },
+    { "from": "apps/playground", "to": ["apps", "packages", "pnpm-lock.yaml"], "kind": "test", "only": "src/__tests__/routerPackage.test.ts", "why": "looks for a second router package in every app and package" },
+
+    { "from": "apps/website", "to": ["apps/playground/src"], "kind": "source", "why": "legal text, release data and design tokens come from the playground, through the @playground alias" },
+    { "from": "apps/website", "to": ["docs/assets/social", "scripts/build-social-previews.mjs"], "kind": "test", "why": "the social images are measured, and their generator must exist" },
+
+    { "from": "examples", "to": ["apps/playground/src/starter", "packages/sdk/embedded/snug-hooks.js"], "kind": "test", "why": "each starter is held to the shelf's fields and to the embedded hooks it copies" },
+
+    { "from": "packages/adapters", "to": ["apps/host-mcp/src/brains/brain.ts"], "kind": "test", "why": "the model-id rule is written in both places" },
+    { "from": "packages/auth", "to": ["examples", "packages/adapters/package.json", "pnpm-lock.yaml"], "kind": "test", "why": "the registry is held to the starters' connection manifests; no forbidden dependency" },
+    { "from": "packages/db", "to": ["packages/knowledge/prompts/knowledge-base/app-authoring/87-cross-app-access.md"], "kind": "test", "why": "the page's example must be one the database accepts" },
+    { "from": "packages/knowledge", "to": ["apps/host-mcp/src", "apps/playground/src/schedule", "apps/playground/src/state", "packages/runner/src/csp.ts", "packages/sdk/src", "packages/sdk/embedded", "scripts/lib/plugin-launcher.mjs", "scripts/snug-embed.mjs", "scripts/lib/page-blocks.mjs"], "kind": "test", "why": "the prompts are held to the code they describe" },
+    { "from": "packages/knowledge", "to": ["apps", "packages"], "kind": "test", "only": "src/__tests__/centralization-lint.test.ts", "builds": ["packages/protocol"], "why": "looks for prompt text outside this package (ADR-0004)" },
+    { "from": "packages/sdk", "to": ["apps/website/docs-sync.json"], "kind": "test", "why": "types.ts must be the bytes the website's record pins" }
+  ],
+
+  "notEdges": [
+    { "from": "apps/desktop", "to": "apps/playground/package.json", "why": "the icon generator borrows Playwright; it is run by hand" },
+    { "from": "apps/host", "to": "packages", "why": "lists the packages the kit already depends on" },
+    { "from": "apps/host", "to": "docs", "why": "what oneKit.test.ts leaves out" },
+    { "from": "apps/server", "to": "apps/playground/dist", "why": "a default directory to serve when it exists; every test names its own" },
+    { "from": "apps/website", "to": "docs/product-vision.md", "why": "sync-spec.mjs is run by hand; check-website-sync watches its sources" },
+    { "from": "apps/website", "to": "docs/spec-drafts/SPEC.md", "why": "as above" },
+    { "from": "apps/website", "to": "docs/whitepaper/dist/snug-protocol-whitepaper.pdf", "why": "as above" },
+    { "from": "apps/website", "to": "packages/protocol/schemas", "why": "as above" },
+    { "from": "apps/website", "to": "packages/sdk/src/types.ts", "why": "as above" },
+    { "from": ["check-release-desktop", "check-release-helper", "check-deploy-web", "check-deploy-relay"], "to": ["apps/playground", "apps/playground/dist", "apps/website", "apps/website/dist"], "why": "deploy-web.mjs names the directories it builds; its tests bring their own" },
+    { "from": ["check-release-desktop", "check-release-helper", "check-deploy-relay"], "to": "docs/runbooks/deploy-web.md", "why": "named in a message of deploy-web.mjs" },
+    { "from": "check-deploy-relay", "to": "docs/runbooks/deploy-share-relay.md", "why": "named in a message" },
+    { "from": "check-host-mcp", "to": "scripts", "why": "lists the test files, each of which package.json must name" },
+    { "from": "check-host-kit", "to": "scripts", "why": "a directory that is not a kit build, for a refusal" },
+    { "from": "check-gate-local", "to": ["apps/host", "apps/host/dist", "apps/host-mcp/dist", "apps/playground", "apps/playground/index.html", "apps/playground/src/main.tsx", "apps/playground/vite.config.ts", "apps/server", "apps/desktop/src-tauri/Cargo.toml"], "why": "named in the legs' commands and preconditions, whose verdict the tests do not depend on" }
+  ],
+
+  "dynamic": {
+    "apps/desktop/gate/run-gate.mjs": "runs pnpm from the root",
+    "apps/playground/src/__tests__/railTabs.test.tsx": "two files of its own package",
+    "apps/website/scripts/sync-spec.mjs": "the sources it names at its top; run by hand",
+    "packages/auth/src/__tests__/chatgpt-plan-contracts.test.ts": "the two manifests it names in the loop"
+  },
+
+  "checks": {
+    "check-threat-model": { "paths": ["docs/threat-model.md", "docs/security", "SECURITY.md", "scripts/check-threat-model.mjs", "scripts/check-threat-model.test.mjs"], "sweeps": ["apps", "packages", "examples", "scripts"] },
+    "check-sandbox-guard": { "paths": ["scripts/check-sandbox-guard.test.mjs"], "sweeps": ["apps", "packages"] },
+    "check-host-kit": {
+      "packages": ["apps/host"],
+      "paths": ["scripts/lib", "scripts/snug-embed.mjs", "scripts/snug-embed.test.mjs", "scripts/build-starters-pkg.mjs", "scripts/build-starters-pkg.test.mjs", "scripts/check-host-kit.mjs", "scripts/check-host-kit.test.mjs", "scripts/runtime-probe.html", "scripts/runtime-probe.node-test.mjs", "scripts/check-starters-pin.mjs", "scripts/check-starters-pin.test.mjs", "scripts/publish-starters.mjs", "scripts/publish-starters.test.mjs", "scripts/sync-starter-hooks.mjs", "scripts/sync-starter-hooks.test.mjs", "scripts/fixtures/viewer-wrapper.mjs", "scripts/fixtures/readback-0.2.67", "LICENSE", "examples", "packages/sdk/embedded", "packages/protocol/src/app-bundle.ts", "apps/playground/e2e/fixtures"]
+    },
+    "check-host-mcp": {
+      "packages": ["apps/host", "apps/host-mcp", "packages/knowledge", "packages/protocol"],
+      "paths": ["scripts/check-host-mcp.mjs", "scripts/check-host-mcp.test.mjs", "scripts/build-plugin.mjs", "scripts/build-plugin.test.mjs", "scripts/lib", "scripts/walk-desktop-host.mjs", "scripts/walk-desktop-host.test.mjs", "scripts/snug-embed.mjs", "scripts/build-starters-pkg.mjs", "scripts/gate-local.mjs", ".github/workflows", "LICENSE", "examples"]
+    },
+    "check-gate-local": { "paths": ["scripts/gate-local.mjs", "scripts/gate-local.test.mjs", ".github/workflows"] },
+    "check-release-desktop": { "paths": ["scripts/release-desktop.mjs", "scripts/release-desktop.test.mjs", "scripts/release-desktop.d.mts", "scripts/release-helper.mjs", "scripts/check-helper-pin.mjs", "scripts/deploy-web.mjs", "scripts/fixtures/udifderez-no-sla.xml", "scripts/fixtures/udifderez-with-sla.xml", "apps/desktop", "apps/playground/src/desktop", "apps/whatsapp-sidecar/package.json"] },
+    "check-release-helper": { "packages": ["apps/whatsapp-sidecar", "packages/protocol"], "paths": ["scripts/release-helper.mjs", "scripts/release-helper.test.mjs", "scripts/release-desktop.mjs", "scripts/check-helper-pin.mjs", "scripts/deploy-web.mjs", "apps/desktop", "apps/playground/src/desktop"] },
+    "check-helper-pin": { "paths": ["scripts/check-helper-pin.mjs", "apps/desktop/src-tauri/helpers.json", "apps/whatsapp-sidecar/package.json"] },
+    "check-website-sync": { "paths": ["scripts/check-website-sync.mjs", "scripts/check-website-sync.test.mjs", "apps/website", "README.md", "docs/product-vision.md", "docs/spec-drafts/SPEC.md", "docs/whitepaper/dist", "packages/protocol/schemas", "packages/sdk/src/types.ts"] },
+    "check-dev": { "paths": ["scripts/dev.mjs", "scripts/dev.test.mjs"] },
+    "check-deploy-web": { "paths": ["scripts/deploy-web.mjs", "scripts/deploy-web.test.mjs", ".env.example", ".gitignore", "docs/runbooks/deploy-web.md"] },
+    "check-deploy-relay": { "paths": ["scripts/deploy-relay.mjs", "scripts/deploy-relay.test.mjs", "scripts/deploy-web.mjs", "apps/share-relay"] },
+    "check-context-budget": { "paths": ["scripts/check-context-budget.mjs", "scripts/check-context-budget.test.mjs", "docs", "AGENTS.md", "CLAUDE.md", "GEMINI.md"], "sweeps": ["."], "why": "refuses an agent file for one tool wherever it appears" },
+    "check-brain": { "paths": ["brain", "scripts/brain", ".claude", ".agents"], "sweeps": ["."], "why": "its scan reads every package and script, and its data describes the docs" }
+  },
+
+  "legs": {
+    "smoke": { "packages": ["apps/server"] },
+    "e2e": { "packages": ["apps/playground", "apps/host", "apps/host-mcp", "apps/server"] },
+    "rust": { "paths": ["apps/desktop/src-tauri"] },
+    "desktop": { "packages": ["apps/desktop"] },
+    "release": { "packages": ["apps/desktop"] }
+  }
+}

@@ -221,7 +221,7 @@
       "sources": [
         {
           "path": "README.md",
-          "sha256": "9272f98adc84df3b281a4d1edd09d10553d661ec0422842f498bfc231ae86d8a"
+          "sha256": "7aba44369a4f966a3ed9ab98beada644412deebdc44a4048a0c9edf46f4ae048"
         }
       ]
     },
@@ -245,7 +245,7 @@
       "sources": [
         {
           "path": "README.md",
-          "sha256": "9272f98adc84df3b281a4d1edd09d10553d661ec0422842f498bfc231ae86d8a"
+          "sha256": "7aba44369a4f966a3ed9ab98beada644412deebdc44a4048a0c9edf46f4ae048"
         },
         {
           "path": "docs/spec-drafts/SPEC.md",

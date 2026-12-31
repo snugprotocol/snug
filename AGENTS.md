@@ -1,6 +1,4 @@
-You are Codex working on **Snug (the Snug Protocol)**. This is the config Codex reads. This file is intentionally lite; the wiki under `docs/` is the source of truth.
-
-<!-- ===== Shared body (identical in CLAUDE.md / AGENTS.md / GEMINI.md) ===== -->
+You are working on **Snug (the Snug Protocol)**. This is the one instruction file, for every agent tool: keep it lite and name no tool in it. The wiki under `docs/` is the source of truth.
 
 All durable knowledge lives in **`docs/`**. **Start at [`docs/INDEX.md`](docs/INDEX.md)** and load only the page a task needs (progressive disclosure — keeps context lean).
 
@@ -14,7 +12,7 @@ All durable knowledge lives in **`docs/`**. **Start at [`docs/INDEX.md`](docs/IN
 **When generating code, adopt the language-expert persona and follow the matching standard:**
 - **TypeScript** → Anders Hejlsberg league; front-end → Evan You / Rich Harris league — [`docs/standards/typescript.md`](docs/standards/typescript.md)
 
-Optimize for clarity and maintainability over cleverness. **Update the wiki as part of normal work** (decisions are append-only; next-steps is dated). Keep this file and its siblings (`AGENTS.md`, `GEMINI.md`) in sync — prefer editing `docs/` only; see [`docs/conventions.md`](docs/conventions.md#sync-rule).
+Optimize for clarity and maintainability over cleverness. **Update the wiki as part of normal work** (decisions are append-only; next-steps is dated). Prefer editing `docs/` over this file; see [`docs/conventions.md`](docs/conventions.md#instruction-file).
 
 **Process (non-negotiable — [`docs/engineering/PROCESS.md`](docs/engineering/PROCESS.md)):**
 1. All work follows the six gates; **no work outside a task file** (`docs/tasks/active/`) — start with `/start-task`, resume with `/pickup`, **always** end the session with `/close-session`.
@@ -23,4 +21,4 @@ Optimize for clarity and maintainability over cleverness. **Update the wiki as p
 4. **Never publish npm packages, deploy the Playground, push to `snugprotocol/spec`, create/edit a GitHub Release (desktop binaries — ADR-0047), or flip a repo public without an explicit human ask in that session.**
 5. **Memory is git — if state exists only in a chat, it doesn't exist.**
 
-Slash commands (Claude Code): `/start-task` · `/pickup` · `/handoff` · `/close-session` · `/adr` · `/learn` · `/run-slices`. Other tools follow the same gates manually via [`docs/engineering/PROMPT_TEMPLATES.md`](docs/engineering/PROMPT_TEMPLATES.md).
+Each workflow is one playbook, `brain/commands/<name>.md`: `start-task` · `run-slices` · `pickup` · `handoff` · `close-session` · `adr` · `learn` · `sync-website`. Your tool may offer them as commands of the same name; if not, read the file and follow it. A command of that name from your user-level folder is not this repo's: follow the playbook.

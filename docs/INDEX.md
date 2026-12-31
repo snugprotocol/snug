@@ -1,6 +1,6 @@
 # Snug — Wiki Index
 
-> **This is the hub.** `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` all point here. All durable project knowledge lives under `docs/`. Load only the page a task needs — that keeps the context window lean (progressive disclosure).
+> **This is the hub.** `AGENTS.md`, the one instruction file, points here. All durable project knowledge lives under `docs/`. Load only the page a task needs — that keeps the context window lean (progressive disclosure).
 
 ---
 
@@ -27,7 +27,7 @@ Optimize for **clarity and maintainability** over cleverness.
 | Page | What it is | Load when |
 |------|-----------|-----------|
 | [product-vision.md](product-vision.md) | What Snug is, differentiators, v1 scope, roadmap | Any product/scope call |
-| [architecture.md](architecture.md) | Current architecture + dependency graph | Designing or changing structure — read Components, Dependency graph and the section for the area touched, not the whole file |
+| [architecture.md](architecture.md) | Current architecture + dependency graph — an index of pages under [architecture/](architecture/) | Designing or changing structure — read the index, then Components, Dependency graph and the page for the area touched |
 | [code-map.md](code-map.md) | "Where does X live" — an index of one page per package under [code-map/](code-map/) | Finding the right file to touch — read the index, then only the page for the package touched |
 
 ## Working agreements
@@ -38,15 +38,15 @@ Optimize for **clarity and maintainability** over cleverness.
 | [engineering/PROCESS.md](engineering/PROCESS.md) | **The six-gate process** — task files, the owner stop list, the slice loop (ADR-0080), risk tiers, release rules, Definition of Done | Starting, resuming, or closing any work |
 | [engineering/TDD.md](engineering/TDD.md) | Test-first policy + test command table | Before writing tests/implementation |
 | [engineering/SPEC_SYNC.md](engineering/SPEC_SYNC.md) | **How this repo drives the `spec` repo** | Any protocol/schema change |
-| [engineering/PROMPT_TEMPLATES.md](engineering/PROMPT_TEMPLATES.md) | Copy-paste prompts per workflow stage | Steering an agent manually |
+| [engineering/PROMPT_TEMPLATES.md](engineering/PROMPT_TEMPLATES.md) | Where the workflow playbooks are (`brain/commands/`) and how to run one in any tool | Steering an agent by hand |
 | [`packages/knowledge/prompts/README.md`](../packages/knowledge/prompts/README.md) | **The layered prompt store** (ADR-0004): tree, layers, placeholder rules, goldens — plus the external prompt-engineering references | Authoring or changing any LLM-bound prompt |
-| [tasks/](tasks/README.md) | **Task registry** — one file per work item | Any work session (`/start-task`, `/pickup`) |
+| [tasks/](tasks/README.md) | **Task registry** — one folder per work item | Any work session (`/start-task`, `/pickup`) |
 
 ## Living state
 
 | Page | What it is | Load when |
 |------|-----------|-----------|
-| [next-steps.md](next-steps.md) | Dated, ordered backlog | Picking up work / checking what's next |
+| [next-steps.md](next-steps.md) | Dated backlog: an index over one page per area | Picking up work / checking what's next |
 | [spec-changelog.md](spec-changelog.md) | Every change pushed to `snugprotocol/spec`, with task id | Any protocol change; preparing a spec release |
 | [whitepaper/](whitepaper/README.md) | The protocol whitepaper (PDF) — source, build, and the spec-conformance checker | Explaining *why* the protocol is shaped this way; any edit to the paper |
 | [decisions/](decisions/README.md) | Append-only ADRs | Understanding *why* |
@@ -64,7 +64,7 @@ Pre-launch strategy, market audits and launch operations are maintained **outsid
 
 ## Memory hygiene
 
-- **Edit the wiki, not the root files** ([conventions.md](conventions.md#sync-rule)).
+- **Edit the wiki, not the root file** ([conventions.md](conventions.md#instruction-file)).
 - **Decisions are append-only** — new ADR per decision; a superseding ADR updates the old one's status line in the same change.
 - **Distill, don't only append (ADR-0027).** Working tree = currently-true memory; git history = archive. Done tasks compact to one line in `tasks/done/INDEX.md`; lessons merge/drop when superseded; next-steps prunes shipped/superseded items on every touch.
 - **Budgets are a gate (ADR-0079).** `pnpm run check-context-budget` caps the docs loaded at planning time. A red budget is fixed by distilling or paging, never by raising the number.

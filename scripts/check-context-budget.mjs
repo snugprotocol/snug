@@ -9,6 +9,11 @@
 //
 // What a green DOES prove: every budgeted doc is within its size, every page under a paged
 // directory is linked from its index, and no index links to a page that is gone.
+// It also proves there is one instruction file: a tracked CLAUDE.md or GEMINI.md, anywhere,
+// is red, so `AGENTS.md` cannot quietly get a second, diverging copy.
+// And that a task's folder under docs/tasks/active/ holds only the files a task is made of,
+// each within its size. (Tasks from before the folders are single files; they are not graded.)
+//
 // What it does NOT prove: that what is left is the RIGHT content. Distilling is judgement;
 // this gate only makes sure someone exercises it.
 //
@@ -16,9 +21,10 @@
 // superseded — git history is the archive) or move a section to its own page. Raising a
 // number below is a decision, not a fix: it needs an amendment to ADR-0079.
 //
-// Dependency-free on purpose: node:fs + node:path. Run via `pnpm run check-context-budget`
+// Dependency-free on purpose: node built-ins (and `git` for the list of tracked files). Run via `pnpm run check-context-budget`
 // (which runs this script's own node:test suite first).
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -42,10 +48,8 @@ export const LEGACY_SLACK_BYTES = 8 * KIB;
  *                                      must be linked from the index file
  */
 export const BUDGETS = [
-  // The root agent files: loaded into every session of every tool.
-  { path: 'CLAUDE.md', maxBytes: 4 * KIB },
+  // The one root agent file: loaded into every session of every tool.
   { path: 'AGENTS.md', maxBytes: 4 * KIB },
-  { path: 'GEMINI.md', maxBytes: 4 * KIB },
   // The wiki hub.
   { path: 'docs/INDEX.md', maxBytes: 10 * KIB },
   // Read at Gate 2: an index, then only the pages for the area touched.
@@ -55,9 +59,26 @@ export const BUDGETS = [
   { dir: 'docs/code-map', maxBytes: 24 * KIB, index: 'docs/code-map.md' },
   // "One line per finished task" — a line, not a paragraph.
   { path: 'docs/tasks/done/INDEX.md', maxLineBytes: 400 },
-  // Legacy ceilings: not yet distilled. Lower each one when its file shrinks.
-  { path: 'docs/architecture.md', maxBytes: 176 * KIB, legacy: true },
-  { path: 'docs/next-steps.md', maxBytes: 165 * KIB, legacy: true },
+  // Read at Gate 2 and when designing: an index, then Components, the Dependency graph and
+  // the page for the area touched.
+  { path: 'docs/architecture.md', maxBytes: 8 * KIB },
+  { dir: 'docs/architecture', maxBytes: 24 * KIB, index: 'docs/architecture.md' },
+  // The backlog: an index, then the page for the area touched.
+  { path: 'docs/next-steps.md', maxBytes: 8 * KIB },
+  { dir: 'docs/next-steps', maxBytes: 24 * KIB, index: 'docs/next-steps.md' },
+];
+
+const ACTIVE_TASKS = 'docs/tasks/active';
+
+/**
+ * What a task's folder is made of. An agent reads `task.md` and its own slice's record, so
+ * those two are what a slice costs to start; the other two are the conductor's.
+ */
+export const TASK_BUDGETS = [
+  { name: /^task\.md$/, maxBytes: 32 * KIB, remedy: 'Say it shorter, or split the task: what one slice alone needs belongs in its record' },
+  { name: /^s[1-9]\d*\.md$/, maxBytes: 12 * KIB, remedy: 'Keep every heading and every verdict line, which the scorecard counts, and what the next agent needs; drop the rest: git history has every earlier version' },
+  { name: /^slices\.json$/, maxBytes: 16 * KIB, remedy: 'Shorten the goals; detail belongs in the plan in task.md' },
+  { name: /^ledger\.jsonl$/, maxBytes: 64 * KIB, remedy: 'The next `pnpm brain task check` drops the runs that a later one replaced' },
 ];
 
 const isPositiveInteger = (value) => Number.isInteger(value) && value > 0;
@@ -215,10 +236,69 @@ export function checkBudgets(root, budgets = BUDGETS) {
   return { violations, report };
 }
 
+/**
+ * Grade every task folder of a tree: each file against its budget, and nothing else in it.
+ *
+ * @param root  repo root (absolute)
+ * @returns { violations: string[], report: { target, bytes, budget }[] }
+ */
+export function checkTaskFolders(root) {
+  const violations = [];
+  const report = [];
+  const active = join(root, ACTIVE_TASKS);
+  const folders = existsSync(active) ? readdirSync(active, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+  for (const { name: id } of folders) {
+    // The Finder leaves its file in every folder it opens; git ignores it.
+    const entries = readdirSync(join(active, id), { withFileTypes: true }).filter(({ name }) => name !== '.DS_Store');
+    for (const entry of entries) {
+      const target = `${ACTIVE_TASKS}/${id}/${entry.name}`;
+      const budget = entry.isFile() ? TASK_BUDGETS.find(({ name }) => name.test(entry.name)) : undefined;
+      if (budget === undefined) {
+        violations.push(`${target} does not belong in a task folder, which holds task.md, slices.json, ledger.jsonl and one s<k>.md per slice, all plain files. Put what it says into one of those.`);
+        continue;
+      }
+      const { size: bytes } = statSync(join(root, target));
+      report.push({ target, bytes, budget: budget.maxBytes });
+      if (bytes > budget.maxBytes) {
+        violations.push(`${target} is ${bytes} bytes, over its budget of ${budget.maxBytes}. ${budget.remedy}. Do not raise the budget to get green (ADR-0079).`);
+      }
+    }
+    for (const needed of ['task.md', 'slices.json']) {
+      if (!entries.some((entry) => entry.name === needed)) violations.push(`${ACTIVE_TASKS}/${id}/ has no ${needed}. \`pnpm brain task new\` creates both.`);
+    }
+  }
+  return { violations, report };
+}
+
+/** Lower-cased, because a case-insensitive file system loads `claude.md` all the same. */
+const FORBIDDEN_AGENT_FILES = new Set(['claude.md', 'gemini.md']);
+
+/**
+ * Tracked files that would be a second instruction file, as violations. Fails closed: a tree
+ * git cannot list is a violation, not a pass.
+ *
+ * @param root  repo root (absolute)
+ */
+export function checkAgentFiles(root) {
+  // Set in a git hook, where they would answer for another repository than `root`.
+  const { GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...env } = process.env;
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * KIB * KIB, env });
+  if (listed.status !== 0) {
+    return [`cannot list the tracked files of ${root} (${(listed.stderr || listed.error?.message || '').trim()}), so the one-instruction-file rule is unproven.`];
+  }
+  return listed.stdout
+    .split('\0')
+    .filter((path) => FORBIDDEN_AGENT_FILES.has(posix.basename(path).toLowerCase()))
+    .map((path) => `${path} is tracked. AGENTS.md is the only instruction file: move what it says into AGENTS.md or a docs/ page and delete it.`);
+}
+
 function main() {
   const rootArg = process.argv.slice(2).find((arg) => arg.startsWith('--root='));
   const root = rootArg === undefined ? resolve(dirname(fileURLToPath(import.meta.url)), '..') : resolve(rootArg.slice('--root='.length));
   const { violations, report } = checkBudgets(root);
+  const tasks = checkTaskFolders(root);
+  violations.push(...tasks.violations, ...checkAgentFiles(root));
+  report.push(...tasks.report);
   if (violations.length > 0) {
     console.error(`context-budget: FAILED — ${violations.length} problem(s)\n`);
     for (const violation of violations) console.error(`  ✖ ${violation}\n`);

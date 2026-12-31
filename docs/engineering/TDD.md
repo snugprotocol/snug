@@ -14,6 +14,7 @@
 
 | Package / area | Location | Command |
 |---|---|---|
+| **What your change needs** | repo root | `pnpm test:affected` (`--no-legs` leaves out the gate legs; `pnpm brain affected` only prints the list) |
 | **Everything** | repo root | `pnpm test` |
 | One package | `packages/<name>` | `pnpm --filter @snugprotocol/<name> test` |
 | Playground | `apps/playground` | `pnpm --filter playground test` |
@@ -21,7 +22,7 @@
 | Local host (Binding B) | `apps/host-mcp` | `pnpm --filter host-mcp test` (tsc against `tsconfig.test.json` — stricter than vitest alone — then vitest: the child pool, the brain, the loopback gates, and an MCP interop suite that spawns the BUILT bundle) |
 | Host kit | `apps/host` | `pnpm --filter host test` (tsc + vitest: probe, platform, loader, plugins); `pnpm --filter host build` then `pnpm --filter host test:e2e` (Playwright on the BUILT page); root `pnpm run check-host-kit` (structural gate + two-build reproducibility) |
 
-Dependents rule (Gate 5): `protocol` changes → also run `runner`, `sdk`, `server`, `playground`. `db` changes → also `sdk`, `playground`. Playground SOURCE changes → also `desktop` and `host` (both alias it in; the kit's e2e opens the rebuilt page). In doubt: run everything.
+Dependents rule (Gate 5): `pnpm test:affected` runs the changed packages and their dependents, the root checks the changed paths trigger, and the gate legs, against `origin/main` (or `--base <ref>`), uncommitted work included. It prints one line per check; the log it names holds the rest. What the workspace graph cannot see (the desktop, the kit and the website build from playground source, a test reads another package's file) is declared in [`brain/affected.json`](../../brain/affected.json). `check-brain` fails on a path that leaves a package and is not declared there: add the edge, or a `notEdges` entry with the reason. A path nothing maps runs everything.
 
 ## Testing the hard-to-test parts
 - **LLM round-trips**: use the `mock` adapter in `packages/adapters` (scripted JSON replies) — never hit real APIs in tests.

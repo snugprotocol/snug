@@ -17,6 +17,8 @@ Per-package: `pnpm --filter @snugprotocol/<name> test` (packages), `pnpm --filte
 
 ## How this repo works (the short version)
 
+[`AGENTS.md`](AGENTS.md) is the one instruction file for coding agents; do not add a `CLAUDE.md` or `GEMINI.md` (the gate fails on them). Claude Code reads `AGENTS.md` from version 2.1.277, so update an older install.
+
 The full process is [`docs/engineering/PROCESS.md`](docs/engineering/PROCESS.md) — six gates from spec to close-out. What it means for you:
 
 - **Work is specified before it's coded.** Maintainer work happens in task files under `docs/tasks/`. As an outside contributor you don't need to write one: **for a small fix or a labeled issue, the issue is your spec** — link it from the PR. For anything Medium-sized or larger, open an issue first and get a nod before writing code; unsolicited large PRs are the most likely kind to be declined.

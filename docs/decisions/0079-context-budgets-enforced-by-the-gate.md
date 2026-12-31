@@ -1,6 +1,6 @@
 # 0079 — Context budgets are enforced by the gate; lessons and the code map are paged
 
-- **Status:** accepted (owner approved in session 2026-11-28)
+- **Status:** accepted (owner approved in session 2026-11-28); amended by [0084](0084-verification-from-evidence.md), 2026-12-31 — decision 8 is spent: `architecture.md` and `next-steps.md` are paged, and no legacy ceiling is left
 - **Date:** 2026-11-28
 - **Task:** TASK-20261128-context-budgets
 - **Amends:** [ADR-0027](0027-docs-memory-distilled-not-accumulated.md)

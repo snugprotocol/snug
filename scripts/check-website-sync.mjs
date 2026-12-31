@@ -7,10 +7,10 @@
 //
 // What a green DOES prove: no tracked source moved since the last sync.
 // What it does NOT prove: that the derived pages are GOOD — an authored page can be
-// stale in spirit with matching hashes if its update was sloppy. The /sync-website
-// command owns quality; this gate owns "nobody forgot".
+// stale in spirit with matching hashes if its update was sloppy. The sync-website
+// playbook (brain/commands/) owns quality; this gate owns "nobody forgot".
 //
-// Remedy when red: run the /sync-website Claude command (regenerates generated pages
+// Remedy when red: follow the sync-website playbook (regenerates generated pages
 // via `pnpm --filter website sync-docs`, walks authored pages, re-hashes the manifest).
 //
 // C4: a manifest source under internal/ is refused outright — the website must never
@@ -91,7 +91,7 @@ if (drifted.length > 0) {
     console.error(`  - ${d.source} → ${d.page} (${d.kind})`);
   }
   console.error('');
-  console.error('Remedy: run the /sync-website command in Claude Code');
+  console.error('Remedy: follow the sync-website playbook');
   console.error('  (generated pages: `pnpm --filter website sync-docs`; authored pages: update');
   console.error('   by hand against the changed source, then sync-docs re-hashes the manifest).');
   process.exit(1);

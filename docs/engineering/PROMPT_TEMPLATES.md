@@ -1,65 +1,22 @@
-# Snug — Prompt Templates
+# Snug — Prompts
 
-Short copy-paste prompts per workflow stage. The slash commands in `.claude/commands/` automate these; templates are for manual steering or non-Claude tools.
+Each workflow is one playbook in [`brain/commands/`](../../brain/commands/), written for any agent tool. The process they carry out: [PROCESS.md](PROCESS.md).
 
-## Start a task (Gate 1–2)
-```
-/start-task <short description>
-```
-or manually:
-```
-New task: <what and why, 2–5 sentences>.
-Acceptance criteria: <list>. Out of scope: <list>.
-Create the task file in docs/tasks/active/ from docs/tasks/TEMPLATE.md, read only what
-the task touches (the area's section of docs/architecture.md, its page under
-docs/code-map/, the theme pages docs/lessons.md selects, relevant docs/decisions/)
-and the actual code, write the plan into the task file (note spec-sync impact if
-packages/protocol is touched), add a Slices table (per slice: goal, After, model,
-effort), create the branch, commit the task file and plan with Status `planned`, push the
-branch, print the plan (<= 15 lines) and the start line (`cd <worktree>`, then `/run-slices <task-id>`), and END. Do not start the run in
-this session. Stop for me only for the list in
-docs/engineering/PROCESS.md#when-the-agent-stops-for-the-owner.
-```
-The run starts in a fresh session (`/run-slices <task-id>` or `/pickup <task-id>`), never
-in the session that planned the task.
+| To | Playbook |
+|---|---|
+| plan a new task (Gates 1 and 2) | [`start-task`](../../brain/commands/start-task.md) |
+| run a planned task's slices to merge, in a fresh session (Gates 3 to 6) | [`run-slices`](../../brain/commands/run-slices.md) |
+| resume a task | [`pickup`](../../brain/commands/pickup.md) |
+| leave a task for someone else | [`handoff`](../../brain/commands/handoff.md) |
+| check, record, open the pull request and merge (Gate 6) | [`close-session`](../../brain/commands/close-session.md) |
+| record a decision | [`adr`](../../brain/commands/adr.md) |
+| learn an area and correct its map | [`learn`](../../brain/commands/learn.md) |
+| bring the website's derived pages back in line | [`sync-website`](../../brain/commands/sync-website.md) |
 
-## Run the slice loop → implement (Gate 3–4)
-Use a fresh session, started from the saved task file (never the session that planned it).
-Slash-less tools: act as the conductor. Per ready row of the task file's Slices table,
-start one fresh agent with the slice brief below; read back only its one-line reply.
+Where a tool offers them as commands, use its form (`/start-task <what>`). In any other tool the prompt is one line:
+
 ```
-Run the slices of task <task-id> per docs/engineering/PROCESS.md#the-slice-loop.
-Pick each row whose After slices are done; use the row's Model and Effort. After each
-slice: check saved state (Slices row, commit), then go on. Proceed test-first per
-docs/engineering/TDD.md. Stop only for the stop list (PROCESS.md#when-the-agent-stops-for-the-owner).
+Read brain/commands/<name>.md and follow it. Its argument: <what you would type after the command>.
 ```
 
-### Slice brief (copy per slice)
-```
-You deliver ONE slice of <task-id>, row <n>, on branch <branch>. Cold start: read the
-task file's header, Spec, Plan, Slices, Decisions and last two journal entries, the root
-AI file, and the docs the plan names. Do exactly the Plan's S<n> bullet. Small
-task-id-prefixed commits; journal entry; set the Slices row to done with your last
-commit sha. Decide open points by the nearest faithful reading and record a deviation.
-Reply ONE line: DONE <n> <sha> | OWNER <n> | SPLIT <n> | BLOCKED <n>.
-```
-The full template (checks, owner-question format, split rule) is in `.claude/commands/run-slices.md`.
-
-## Resume (any gate)
-```
-/pickup <task-id or fuzzy name>
-```
-
-## Verify (Gate 5)
-```
-Run the suites of every package this task touched plus their dependents
-(docs/architecture.md dependency graph; in doubt run `pnpm test`).
-Then AI code review (a fresh-context agent given the diff and the task file); fix
-the findings; open the PR and merge it once required CI checks are green (ADR-0080).
-Report failures verbatim. Never push to main. Stop list: PROCESS.md#when-the-agent-stops-for-the-owner.
-```
-
-## Hand off / end session / record a decision
-```
-/handoff        /close-session        /adr <one-line decision>
-```
+The commands a tool offers are generated from the playbooks: change the playbook, then `pnpm brain shims --write`. `pnpm brain doctor` tells you when a file in your own tool folders has the name of a playbook and may run in its place.

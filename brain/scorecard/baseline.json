@@ -1,0 +1,203 @@
+{
+  "schema": "snug-brain-scorecard/1",
+  "main": "19a3a77c813cf6574f167e9068d5b4e9964561e7",
+  "weightsAt": "bcbe8e3b80c8fd967b825f095e86e765326c222f",
+  "tasks": [
+    {
+      "id": "TASK-20261207-slice-loop",
+      "pullRequests": [
+        225
+      ],
+      "firstCommitAt": "2026-12-07T19:33:18.000Z",
+      "mergedAt": "2026-12-07T20:07:37.000Z",
+      "leadTimeHours": 0.57,
+      "commits": {
+        "total": 30,
+        "work": 9,
+        "fix": 0,
+        "verify": 5,
+        "journal": 6,
+        "fold": 8,
+        "conductor": 2
+      },
+      "verifier": {
+        "pass": 5,
+        "fail": 0,
+        "unread": 0
+      },
+      "fixRounds": 0,
+      "taskFilePeakBytes": 39244,
+      "regressions": []
+    },
+    {
+      "id": "TASK-20261207-plan-then-fresh-session",
+      "pullRequests": [
+        226
+      ],
+      "firstCommitAt": "2026-12-07T23:36:12.000Z",
+      "mergedAt": "2026-12-08T00:57:56.000Z",
+      "leadTimeHours": 1.36,
+      "commits": {
+        "total": 27,
+        "work": 6,
+        "fix": 2,
+        "verify": 5,
+        "journal": 6,
+        "fold": 4,
+        "conductor": 4
+      },
+      "verifier": {
+        "pass": 4,
+        "fail": 1,
+        "unread": 0
+      },
+      "fixRounds": 2,
+      "taskFilePeakBytes": 32506,
+      "regressions": []
+    },
+    {
+      "id": "TASK-20261221-claude-key-models",
+      "pullRequests": [
+        228
+      ],
+      "firstCommitAt": "2026-12-21T19:24:33.000Z",
+      "mergedAt": "2026-12-22T02:07:20.000Z",
+      "leadTimeHours": 6.71,
+      "commits": {
+        "total": 57,
+        "work": 21,
+        "fix": 7,
+        "verify": 11,
+        "journal": 12,
+        "fold": 0,
+        "conductor": 6
+      },
+      "verifier": {
+        "pass": 5,
+        "fail": 6,
+        "unread": 0
+      },
+      "fixRounds": 6,
+      "taskFilePeakBytes": 208944,
+      "regressions": []
+    },
+    {
+      "id": "TASK-20261221-proven-updates",
+      "pullRequests": [
+        229
+      ],
+      "firstCommitAt": "2026-12-21T19:08:15.000Z",
+      "mergedAt": "2026-12-22T23:16:10.000Z",
+      "leadTimeHours": 28.13,
+      "commits": {
+        "total": 311,
+        "work": 96,
+        "fix": 66,
+        "verify": 37,
+        "journal": 52,
+        "fold": 23,
+        "conductor": 37
+      },
+      "verifier": {
+        "pass": 20,
+        "fail": 17,
+        "unread": 0
+      },
+      "fixRounds": 18,
+      "taskFilePeakBytes": 1028504,
+      "regressions": []
+    },
+    {
+      "id": "TASK-20261222-desktop-v0.1.5",
+      "pullRequests": [
+        230,
+        231
+      ],
+      "firstCommitAt": "2026-12-22T23:45:22.000Z",
+      "mergedAt": "2026-12-26T06:28:59.000Z",
+      "leadTimeHours": 78.73,
+      "commits": {
+        "total": 5,
+        "work": 5,
+        "fix": 0,
+        "verify": 0,
+        "journal": 0,
+        "fold": 0,
+        "conductor": 0
+      },
+      "verifier": {
+        "pass": 0,
+        "fail": 0,
+        "unread": 0
+      },
+      "fixRounds": 0,
+      "taskFilePeakBytes": 19670,
+      "regressions": []
+    }
+  ],
+  "skipped": [],
+  "weights": {
+    "rootAgentFiles": [
+      {
+        "path": "AGENTS.md",
+        "bytes": 3404
+      },
+      {
+        "path": "CLAUDE.md",
+        "bytes": 3427
+      },
+      {
+        "path": "GEMINI.md",
+        "bytes": 3406
+      }
+    ],
+    "planTimeDocs": [
+      {
+        "path": "docs/INDEX.md",
+        "bytes": 5740,
+        "pages": 0,
+        "pagesBytes": 0,
+        "largestPageBytes": 0
+      },
+      {
+        "path": "docs/architecture.md",
+        "bytes": 179305,
+        "pages": 0,
+        "pagesBytes": 0,
+        "largestPageBytes": 0
+      },
+      {
+        "path": "docs/code-map.md",
+        "bytes": 4569,
+        "pages": 18,
+        "pagesBytes": 122025,
+        "largestPageBytes": 21205
+      },
+      {
+        "path": "docs/lessons.md",
+        "bytes": 2945,
+        "pages": 8,
+        "pagesBytes": 80323,
+        "largestPageBytes": 13475
+      },
+      {
+        "path": "docs/next-steps.md",
+        "bytes": 168002,
+        "pages": 0,
+        "pagesBytes": 0,
+        "largestPageBytes": 0
+      },
+      {
+        "path": "docs/engineering/PROCESS.md",
+        "bytes": 9279,
+        "pages": 0,
+        "pagesBytes": 0,
+        "largestPageBytes": 0
+      }
+    ],
+    "largestActiveTask": {
+      "path": "docs/tasks/active/TASK-20260904-skill-only-snug.md",
+      "bytes": 81302
+    }
+  }
+}

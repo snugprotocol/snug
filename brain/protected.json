@@ -1,0 +1,13 @@
+{
+  "about": "What only the owner changes (ADR-0084; brain/README.md, \"The protected set\"). `pnpm brain protected` compares the tree with these hashes; `--write` re-pins after a change that is meant, named in the task's plan and in the pull request. Never re-pin to get a check green.",
+  "pins": [
+    { "what": "the hard constraints, C1 to C5", "path": "AGENTS.md", "section": "**Hard constraints (non-negotiable):**", "sha256": "be3c7331b77ba0efb07cb5e346dd50e72852c54ca8db4f1ec80917715910e8e9" },
+    { "what": "the rules of the process: never weaken a test, never commit to main, never publish unasked", "path": "AGENTS.md", "section": "**Process (non-negotiable", "sha256": "e7f4f3819c93b31519d2426ae92910d3da8a94421f7b013de744c4a5da5aa86b" },
+    { "what": "the one instruction file, every byte: a line beside the two blocks has a rule's force too", "path": "AGENTS.md", "sha256": "35bee62b532d697bcf4b55f8e77f5354a9f9740536f87f0905c027cf7307971a" },
+    { "what": "the stop list", "path": "docs/engineering/PROCESS.md", "section": "## When the agent stops for the owner", "sha256": "38d814f73effeceed576e582beba11dd0932163aaf3d2c0e5904e35d79de3b64" },
+    { "what": "what each number of the scorecard means", "path": "brain/README.md", "section": "## The scorecard", "sha256": "82386f32852e44c13cf79b5d664d9da7215b15b55550e2915f6cd9cbf5995168" },
+    { "what": "the baseline every later change is held against", "path": "brain/scorecard/baseline.json", "sha256": "3b1f217b76fabe520c46bb92a3cfd0c12cfc8a9b9c1726c957ed4e87787512c5" },
+    { "what": "the CI workflows", "path": ".github/workflows", "sha256": "4973fa7625cc7c57e01ad305bd6f9e58ff659726c5d990a3f45dc0156331a3b9" }
+  ],
+  "list": "711f8d153be57809343c0ed8a3ac787c9a8da1d0ea4ca81f22e858e9cc6725d2"
+}

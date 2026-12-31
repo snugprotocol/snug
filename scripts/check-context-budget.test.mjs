@@ -6,15 +6,27 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { BUDGETS, checkBudgets, validateBudgets } from './check-context-budget.mjs';
+import { BUDGETS, checkAgentFiles, checkBudgets, checkTaskFolders, TASK_BUDGETS, validateBudgets } from './check-context-budget.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-context-budget.mjs');
+const REPO = join(dirname(SCRIPT), '..');
+
+// Set when the tests run from a git hook; they would point git, below, at the real repository.
+const { GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...ENV } = process.env;
+
+/** Make a fixture tree a repository with everything in it tracked. */
+function track(root) {
+  for (const args of [['init', '--quiet'], ['add', '--all', '--force']]) {
+    const run = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env: ENV });
+    assert.equal(run.status, 0, run.stderr);
+  }
+}
 
 /** Build a throwaway tree: { 'docs/a.md': 'text', ... } → root path. */
 function tree(files) {
@@ -312,9 +324,7 @@ test('the shipped table is well-formed and covers the planning docs', () => {
   assert.doesNotThrow(() => validateBudgets(BUDGETS));
   const targets = BUDGETS.map((b) => b.path ?? b.dir);
   for (const expected of [
-    'CLAUDE.md',
     'AGENTS.md',
-    'GEMINI.md',
     'docs/INDEX.md',
     'docs/lessons.md',
     'docs/lessons',
@@ -322,11 +332,14 @@ test('the shipped table is well-formed and covers the planning docs', () => {
     'docs/code-map',
     'docs/tasks/done/INDEX.md',
     'docs/architecture.md',
+    'docs/architecture',
     'docs/next-steps.md',
+    'docs/next-steps',
   ]) {
     assert.ok(targets.includes(expected), `${expected} has no budget`);
   }
   assert.equal(new Set(targets).size, targets.length, 'a target is budgeted twice');
+  for (const gone of ['CLAUDE.md', 'GEMINI.md']) assert.ok(!targets.includes(gone), `${gone} is forbidden, not budgeted`);
 });
 
 test('the planning-doc budgets are the ones ADR-0079 records', () => {
@@ -336,8 +349,38 @@ test('the planning-doc budgets are the ones ADR-0079 records', () => {
   assert.equal(of('docs/code-map.md').maxBytes, 8192);
   assert.equal(of('docs/code-map').maxBytes, 24576);
   assert.equal(of('docs/tasks/done/INDEX.md').maxLineBytes, 400);
-  for (const legacy of ['docs/architecture.md', 'docs/next-steps.md']) {
-    assert.equal(of(legacy).legacy, true, `${legacy} must be a legacy ceiling`);
+});
+
+// ------------------------------------------------------------------ paged docs
+
+/** Docs that are an index over pages in the directory of the same name. */
+const PAGED_DOCS = ['docs/architecture.md', 'docs/next-steps.md'];
+
+test('the architecture doc and the backlog are indexes of at most 8 KiB over pages of at most 24 KiB', () => {
+  for (const path of PAGED_DOCS) {
+    const index = BUDGETS.find((b) => b.path === path);
+    assert.equal(index.maxBytes, 8 * 1024, path);
+    const pages = BUDGETS.find((b) => b.dir === path.replace(/\.md$/, ''));
+    assert.equal(pages?.maxBytes, 24 * 1024, path);
+    assert.equal(pages.index, path);
+  }
+});
+
+test('no legacy ceiling is left in the shipped table', () => {
+  assert.deepEqual(BUDGETS.filter((b) => b.legacy === true), []);
+});
+
+test('every relative link of a paged doc, in its index and in its pages, resolves', () => {
+  for (const index of PAGED_DOCS) {
+    const dir = index.replace(/\.md$/, '');
+    const files = [index, ...readdirSync(join(REPO, dir)).map((name) => `${dir}/${name}`)];
+    for (const file of files) {
+      const text = readFileSync(join(REPO, file), 'utf8').replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, '');
+      for (const [, href] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+        if (/^(?:[a-z]+:|#)/i.test(href)) continue;
+        assert.ok(existsSync(join(REPO, dirname(file), href.split('#')[0])), `${file} links to ${href}, which does not exist`);
+      }
+    }
   }
 });
 
@@ -366,8 +409,153 @@ test('the command exits 0 on a tree that satisfies the shipped table', () => {
     files[budget.index] = `[page](${name}/page.md)\n`;
   }
   withTree(files, (root) => {
+    track(root);
     const run = spawnSync(process.execPath, [SCRIPT, `--root=${root}`], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /context-budget: OK/);
   });
+});
+
+// ------------------------------------------------------------------ task folders
+
+const TASK = 'docs/tasks/active/TASK-20260301-sample';
+const folder = (files) => ({ [`${TASK}/task.md`]: 'x', [`${TASK}/slices.json`]: '[]', ...files });
+
+test('every file of a task folder is graded, each kind against its own budget', () => {
+  assert.equal(TASK_BUDGETS.find(({ name }) => name.test('task.md')).maxBytes, 32 * 1024);
+  assert.equal(TASK_BUDGETS.find(({ name }) => name.test('s12.md')).maxBytes, 12 * 1024);
+  for (const [name, kib] of [['task.md', 32], ['s1.md', 12], ['s12.md', 12], ['slices.json', 16], ['ledger.jsonl', 64]]) {
+    const rel = `${TASK}/${name}`;
+    withTree(folder({ [rel]: 'x'.repeat(kib * 1024) }), (root) => {
+      const { violations, report } = checkTaskFolders(root);
+      assert.deepEqual(violations, []);
+      assert.deepEqual(report.find(({ target }) => target === rel), { target: rel, bytes: kib * 1024, budget: kib * 1024 });
+    });
+    withTree(folder({ [rel]: 'x'.repeat(kib * 1024 + 1) }), (root) => {
+      const { violations } = checkTaskFolders(root);
+      assert.equal(violations.length, 1);
+      assert.ok(violations[0].startsWith(`${rel} `), violations[0]);
+      assert.match(violations[0], /do not raise the budget/i);
+    });
+  }
+});
+
+test('a file no budget covers cannot sit in a task folder, however small', () => {
+  const strays = ['notes.md', 's1-more.md', 's0.md', 'S1.md', 'log.txt', 'side/s1.md'];
+  withTree(folder(Object.fromEntries(strays.map((name) => [`${TASK}/${name}`, 'x']))), (root) => {
+    symlinkSync(join(root, TASK, 'task.md'), join(root, TASK, 's2.md'));
+    const { violations } = checkTaskFolders(root);
+    for (const stray of ['notes.md', 's1-more.md', 's0.md', 'S1.md', 'log.txt', 'side', 's2.md']) {
+      assert.ok(violations.some((v) => v.startsWith(`${TASK}/${stray} `)), `${stray} passed`);
+    }
+    assert.equal(violations.length, 7);
+  });
+});
+
+test('what the Finder leaves in a folder it opened is no file of the task', () => {
+  withTree(folder({ [`${TASK}/.DS_Store`]: 'x' }), (root) => assert.deepEqual(checkTaskFolders(root).violations, []));
+});
+
+test('the remedies keep what the tools count: verdicts and fix headings, and an open way to close', () => {
+  const remedy = (file) => TASK_BUDGETS.find(({ name }) => name.test(file)).remedy;
+  assert.match(remedy('s1.md'), /every heading and every verdict line/);
+  assert.match(remedy('ledger.jsonl'), /pnpm brain task check/);
+});
+
+test('a task folder without its task.md or its slices.json fails', () => {
+  withTree({ [`${TASK}/s1.md`]: 'x' }, (root) => {
+    const text = checkTaskFolders(root).violations.join('\n');
+    assert.match(text, /no task\.md/);
+    assert.match(text, /no slices\.json/);
+  });
+});
+
+test('a single-file task is not graded, and a tree with no active task is fine', () => {
+  withTree({ 'docs/tasks/active/TASK-20260301-old.md': 'x'.repeat(200_000), 'docs/tasks/active/.gitkeep': '' }, (root) => {
+    assert.deepEqual(checkTaskFolders(root), { violations: [], report: [] });
+  });
+  withTree({ 'README.md': 'x' }, (root) => assert.deepEqual(checkTaskFolders(root), { violations: [], report: [] }));
+});
+
+test('the command exits 1 on a task folder over budget, and lists the ones within it', () => {
+  const shipped = {};
+  for (const budget of BUDGETS) {
+    if (budget.path !== undefined) shipped[budget.path] = budget.legacy ? 'x'.repeat(budget.maxBytes - 1) : 'ok\n';
+    else {
+      shipped[`${budget.dir}/page.md`] = 'page\n';
+      shipped[budget.index] = `[page](${budget.dir.split('/').at(-1)}/page.md)\n`;
+    }
+  }
+  const run = (files) =>
+    withTree({ ...shipped, ...files }, (root) => {
+      track(root);
+      return spawnSync(process.execPath, [SCRIPT, `--root=${root}`], { encoding: 'utf8' });
+    });
+  const green = run(folder({}));
+  assert.equal(green.status, 0, green.stderr);
+  assert.match(green.stdout, /TASK-20260301-sample\/task\.md/);
+  const red = run(folder({ [`${TASK}/s3.md`]: 'x'.repeat(12 * 1024 + 1) }));
+  assert.equal(red.status, 1);
+  assert.match(red.stderr, /TASK-20260301-sample\/s3\.md/);
+});
+
+// ------------------------------------------------------------------ one instruction file
+
+test('a tracked CLAUDE.md or GEMINI.md fails wherever it is, in any letter case', () => {
+  const strays = ['CLAUDE.md', 'GEMINI.md', '.claude/CLAUDE.md', 'apps/web/gemini.md'];
+  withTree(Object.fromEntries([...strays, 'AGENTS.md'].map((rel) => [rel, 'x'])), (root) => {
+    track(root);
+    const violations = checkAgentFiles(root);
+    assert.equal(violations.length, strays.length);
+    for (const stray of strays) assert.ok(violations.some((v) => v.startsWith(`${stray} `)), `${stray} passed`);
+    assert.match(violations[0], /AGENTS\.md/);
+  });
+});
+
+test('an untracked CLAUDE.md, and a name that only contains it, are not violations', () => {
+  withTree({ 'AGENTS.md': 'x', 'docs/about-CLAUDE.md': 'x', 'CLAUDE.md.bak': 'x' }, (root) => {
+    track(root);
+    writeFileSync(join(root, 'CLAUDE.md'), 'x');
+    assert.deepEqual(checkAgentFiles(root), []);
+  });
+});
+
+test('the listing is of the tree it is given, also from a git hook, which names another repository', () => {
+  withTree({ 'AGENTS.md': 'x' }, (clean) => {
+    track(clean);
+    withTree({ 'CLAUDE.md': 'x' }, (stray) => {
+      track(stray);
+      const url = new URL('./check-context-budget.mjs', import.meta.url).href;
+      const code = `import(${JSON.stringify(url)}).then(({ checkAgentFiles }) => console.log(checkAgentFiles(${JSON.stringify(stray)}).length))`;
+      const run = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...ENV, GIT_DIR: join(clean, '.git') } });
+      assert.equal(run.stdout.trim(), '1', run.stderr);
+    });
+  });
+});
+
+test('a tree whose tracked files cannot be listed fails rather than passing', () => {
+  withTree({ 'AGENTS.md': 'x' }, (root) => {
+    const [violation] = checkAgentFiles(root);
+    assert.match(violation, /tracked files/);
+  });
+});
+
+test('the command exits 1 on a tree that is within budget but tracks a CLAUDE.md', () => {
+  withTree({ 'sub/CLAUDE.md': 'x' }, (root) => {
+    track(root);
+    const run = spawnSync(process.execPath, [SCRIPT, `--root=${root}`], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /sub\/CLAUDE\.md/);
+  });
+});
+
+test('AGENTS.md is the only root agent file and names no tool', () => {
+  assert.deepEqual(checkAgentFiles(REPO), []);
+  const text = readFileSync(join(REPO, 'AGENTS.md'), 'utf8');
+  assert.doesNotMatch(text, /claude|gemini|codex|cursor|copilot/i);
+});
+
+test('the project setting that names the context file names AGENTS.md', () => {
+  const settings = JSON.parse(readFileSync(join(REPO, '.gemini', 'settings.json'), 'utf8'));
+  assert.equal(settings.context.fileName, 'AGENTS.md');
 });
