@@ -111,7 +111,7 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | done | 2d239f17 |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | done | 172a68c2 |
 | 12 | The first half of the close-out, run ahead while Q11.1 waits: the swap (shims written, `.claude/commands/` removed); full test suite; AI review of the whole diff, findings fixed. No push, no PR, the task file stays. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | done | 029b09e5 |
-| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | open |  |
+| 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 | opus | high | in-progress |  |
 
 ## Owner questions
 
