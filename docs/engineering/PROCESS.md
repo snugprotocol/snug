@@ -2,11 +2,11 @@
 
 AI does the implementation, the review and the merge; the owner owns intent and the stop list below — and every session leaves the shared memory (git + `docs/`) richer than it found it (**compound engineering**).
 
-Working agreements on top: [conventions.md](../conventions.md) · [architecture.md](../architecture.md).
+Each workflow is a playbook in [`brain/commands/`](../../brain/commands/), run on `pnpm brain` ([README](../../brain/README.md)).
 
 ## The one rule
 
-**No work happens outside a task file.** Every feature, bugfix, refactor gets a file in [`docs/tasks/active/`](../tasks/active/). The task file is the durable memory: spec, plan, slices, decisions, session journal, next step. [next-steps.md](../next-steps.md) is the *queue*; the task file is the *workspace*.
+**No work happens outside a task.** Every feature, bugfix and refactor gets a folder in [`docs/tasks/active/`](../tasks/active/) ([its files](../tasks/README.md)). [next-steps.md](../next-steps.md) is the *queue*; the task folder is the *workspace*.
 
 ## When the agent stops for the owner
 
@@ -22,42 +22,47 @@ To stop: commit everything, set the slice row to `blocked: owner — <question>`
 This is the only stop list: every command, template and root AI file points here and carries no stop of its own.
 
 ## Gate 1 — Spec
-Create the task from [tasks/TEMPLATE/](../tasks/TEMPLATE/) with `pnpm brain task new` (or `/start-task`). WHAT and WHY, acceptance criteria, out-of-scope, risk tier. Only stop-list item 4 questions go to the owner (one batch); every other assumption is recorded in the spec.
+`start-task` makes the folder (`pnpm brain task new`). WHAT and WHY, acceptance criteria, out-of-scope, risk tier. Only stop-list item 4 questions go to the owner (one batch); every other assumption is recorded in the spec.
 
 ## Gate 2 — Plan
-Read only what the task touches (ADR-0079): in [architecture.md](../architecture.md) the Components and Dependency graph sections plus the section for the area touched; the [code-map.md](../code-map.md) index, then the page for each package touched; the [lessons.md](../lessons.md) index, then the theme pages its "load when" lines select; open ADRs, relevant [solutions/](../solutions/) **and the actual code**. Then write the plan INTO the task file: files to touch, test plan, cross-package impact, spec-sync implications (does this touch `packages/protocol` schemas? → [SPEC_SYNC.md](SPEC_SYNC.md)), and the `## Slices` table. High tier: a fresh-context AI review of the plan, recorded in the journal, runs in the planning session before the commit. Commit it, set the task **Status** to `planned`, push the branch, print the plan (≤ 15 lines) and the fresh-session start line (`cd <worktree>`, then `/run-slices <id>`), and end the session. The planning session never starts the run: the owner starts [the slice loop](#the-slice-loop) in a fresh session from saved state. No approval is awaited; printing the plan is not a stop.
+Read only what the task touches (ADR-0079): the [architecture](../architecture.md), [code-map](../code-map.md) and [lessons](../lessons.md) indexes, then the pages for the area touched (Components and Dependency graph always); open ADRs, [solutions/](../solutions/) **and the actual code**. The plan goes into `task.md`: files, test plan, cross-package impact, the [spec-sync](SPEC_SYNC.md) step if `packages/protocol` changes, and the slices, each with a tier and its paths. High tier: the plan's fresh-context AI review comes before the commit. Commit, Status `planned`, push, print the plan (≤ 15 lines) and the start line, end the session: the planning session never starts the run (ADR-0081).
 
 ## Gate 3 — Tests first
-Failing tests before implementation ([TDD.md](TDD.md)). One per acceptance criterion; regression test per bug; **negative tests for anything touching C1/C2** (e.g. an app envelope carrying an `Authorization` header must be stripped; an iframe with `allow-same-origin` must fail CI).
+Failing tests before implementation ([TDD.md](TDD.md)). One per acceptance criterion; regression test per bug; **negative tests for anything touching C1/C2**. Never delete or weaken a failing test to get green.
 
 ## Gate 4 — Implement
 One branch per task — `feat/TASK-<id>` or `fix/TASK-<id>` off `main`. Small task-id-prefixed commits. Never commit to `main`; never commit secrets.
 
 ## Gate 5 — Verify and review
-Run suites of every package touched **plus dependents** (graph in [architecture.md](../architecture.md); in doubt → `pnpm test` at root). AI review of the diff AND the task file (`/code-review`; other tools: a fresh-context review agent), and fix what it finds. Open the PR; the agent merges it itself (`gh pr merge --squash`) once CI (`workspace` + `desktop-shell (macos-latest)`) and the gates are green — with no CI, the full suite run locally on the PR's head and journaled. Never push to `main` directly.
+`pnpm test:affected` runs the changed packages **plus dependents**, the root checks their paths trigger and the gate legs; the close-out runs `pnpm test`. Who verifies what (ADR-0084, from [the baseline](../../brain/scorecard/verifier-fails.md)):
+
+- **Checks: the conductor, once** (`pnpm brain task check`, into the ledger). A slice is not done on its builder's word.
+- **Medium and High: a fresh verifier per slice**, documents too. It probes; it does not rerun the checks.
+- **A red check or a FAIL**: first the builder's own session, if the tool can resume it; else, and the second time, a fresh agent a tier up; after two, blocked.
+- **Every task: one AI review of the whole diff and `task.md`** at the close, by area and the seams between; findings fixed.
+
+A change to this list is an ADR citing `pnpm brain scorecard`. Open the PR; the agent merges it itself (`gh pr merge --squash`) once CI (`workspace` + `desktop-shell (macos-latest)`) and the gates are green — with no CI, the full suite run on the PR's head and recorded. Never push to `main` directly.
 
 ## Gate 6 — Close the loop (never skip)
-`/close-session`: journal entry → lessons → doc drift fixed in the same branch → ADR if a decision was made → **spec-changelog entry if `packages/protocol` changed** → `pnpm run check-context-budget` → commit this task's files. The close-out slice retires the task file on the branch before the merge: one line in `tasks/done/INDEX.md` and the file deleted (ADR-0027; git history is the archive).
+`close-session`: record → lessons → doc drift fixed in the same branch → ADR if a decision was made → **spec-changelog entry if `packages/protocol` changed** → `pnpm run check-context-budget` → commit. The close-out retires the task on the branch, before the merge: one line in `tasks/done/INDEX.md`, the folder removed.
 
-**Distill, don't only append (ADR-0027).** Memory the agent loads every session stays small: prune shipped/superseded `next-steps` items on every touch; merge or drop rules on the `lessons/` pages that later work superseded; a superseding ADR updates the old ADR's status line in the same change. Git keeps every historical byte — the working tree keeps only what is currently true. **The budget is a gate (ADR-0079):** `pnpm run check-context-budget` fails when a planning doc outgrows its budget; the fix is to distill or page the doc, never to raise the number.
+**Distill, don't only append (ADR-0027); the budget is a gate (ADR-0079):** a doc that outgrows it is distilled or paged, and the number is never raised.
 
 ## The slice loop
-A planned task runs to merge without the owner (ADR-0080), but never in the session that planned it: the run starts only from saved state (an existing ticket or task file, Status `planned`) in a fresh session, via `/pickup <id>` or `/run-slices <id>`, which then set Status `in-progress`. The plan's `## Slices` table cuts the work into reviewable increments, each with its own targeted tests, the rows it runs **After**, and a **Model** and **Effort** chosen at plan time — the cheapest model that does the slice well, never above the conductor's own model. The last row is always the close-out: full suite, AI review fixed, task file retired, PR opened.
-
-`/run-slices` is the conductor. It stays thin: it works only from saved state (the task file's header, Slices table and Owner questions; `git log --oneline`; exit codes), starts one fresh agent per ready slice — in sequence in the task worktree, or in parallel on `<branch>-s<k>` sub-branches when the plan says their paths are disjoint — verifies each on disk (plus a fresh AI verifier at Medium and High), relays stop-list questions to the owner in one batch once nothing else is ready, and merges the PR on green CI. Each agent replies with one line; everything else goes into the task file. A prod deploy is never part of the loop. Mechanics, briefs and the model ceiling: [`.claude/commands/run-slices.md`](../../.claude/commands/run-slices.md); tools without slash commands: [PROMPT_TEMPLATES.md](PROMPT_TEMPLATES.md).
+A planned task runs to merge without the owner (ADR-0080): a fresh session starts it from saved state with `run-slices <id>` or `pickup <id>`. A slice is a reviewable increment with its own targeted tests, its paths and a **tier**, which `pnpm brain route` turns into a model and an effort ([`brain/routing.json`](../../brain/routing.json)), never above the conductor's own. The last slice is the close-out (Gates 5 and 6). The conductor ([`run-slices`](../../brain/commands/run-slices.md)) works from saved state only and starts one fresh agent per slice. A prod deploy is never part of the loop.
 
 The gates are identical whoever drives — **autonomy changes who types, not what gets verified.**
 
-## Handoffs
-`/handoff` then `/pickup <task-id>`. A handoff to future-you is still a handoff.
+## The protected set
+[`brain/protected.json`](../../brain/protected.json) pins by hash what only the owner changes: the hard constraints and process rules of `AGENTS.md`, the stop list above, the scorecard's definitions and baseline, `.github/workflows/`. `pnpm run check-brain` is red when one no longer matches. A change that is meant is named in the plan and the PR and re-pinned (`pnpm brain protected --write`); never re-pin to get a check green. A tripwire, not a lock.
 
 ## Risk tiers
 
 | Tier | Snug areas | Extra requirements |
-|------|-----------|--------------------|
+|---|---|---|
 | **Low** | docs, `examples/`, Playground styling, marketing pages | Tests where practical; gates still apply |
-| **Medium** | `packages/sdk`, `packages/db`, `packages/knowledge`, `packages/adapters`, `apps/server`, Playground logic | Full TDD + AI review + a fresh-context AI verifier per slice |
-| **High** | `packages/protocol` (schemas = the public spec), `packages/runner` (sandbox/CSP), `packages/auth` (credential broker), anything touching C1/C2, npm publish config, CI/release workflows | Full TDD + negative tests + plan gets a fresh-context AI review **before implementation**, recorded in the journal + a fresh-context AI verifier per slice + explicit self-sign-off in the journal |
+| **Medium** | `packages/sdk`, `packages/db`, `packages/knowledge`, `packages/adapters`, `apps/server`, Playground logic | Full TDD + AI review + a fresh verifier per slice |
+| **High** | `packages/protocol` (schemas = the public spec), `packages/runner` (sandbox/CSP), `packages/auth` (credential broker), anything touching C1/C2, npm publish config, CI/release workflows | Full TDD + negative tests + plan gets a fresh-context AI review **before implementation**, recorded under Decisions + a fresh verifier per slice + explicit self-sign-off in the record |
 
 Auto-escalate: touching a High-tier area at all makes the task High.
 
@@ -71,4 +76,4 @@ Each is an instance of the stop list: npm publish, a Playground deploy and a Git
 - Spec pushes additionally require a [spec-changelog](../spec-changelog.md) entry and follow [SPEC_SYNC.md](SPEC_SYNC.md).
 
 ## Definition of Done
-Spec + plan with a Slices table · every slice done · tests first and green (touched + dependents) · docs/ADR/lessons/next-steps updated in-branch · spec-changelog updated if protocol changed · journal current · AI-reviewed, findings fixed · task file retired in `done/` · merged via PR by the agent on green CI.
+Spec + plan with slices · every slice done · tests first and green (touched + dependents) · docs, ADRs, lessons and next-steps updated in-branch · spec-changelog if protocol changed · AI-reviewed, findings fixed · task retired · merged via PR by the agent on green CI.
