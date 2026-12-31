@@ -106,9 +106,9 @@ Paths per slice (the conductor reads these lines; rows that share a path run in 
 | 4 | Affected checks and the edge scan (AC6) | 1 | opus | high | done | 375ff0ec |
 | 5 | Machine profile; the benchmark, run alone (AC7) | 2, 3, 4 | sonnet | high | done | fccab32b |
 | 6 | Task workspace and `brain task`, budgets for it (AC3, AC4) | 5 | opus | high | done | d2afb921 |
-| 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | open | |
+| 7 | Playbooks, shim generator, doctor; ticket binding (AC10, AC11) | 3, 4, 6 | opus | high | in-progress | |
 | 8 | Verification policy from slice 1's evidence; ADR-0084; `PROCESS.md` rewritten; protected set (AC8, AC12) | 1, 7 | fable | high | open | |
-| 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | open | |
+| 9 | `architecture.md` paged, no line lost (AC9) | 6 | sonnet | high | in-progress | |
 | 10 | `next-steps.md` paged and pruned; the done task retired (AC9) | 9 | opus | medium | open | |
 | 11 | CLOSE-OUT: first the swap (shims written, `.claude/commands/` removed); full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. (AC10, AC13) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | opus | high | open | |
 
