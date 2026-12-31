@@ -1,6 +1,6 @@
 # TASK-20261230-engineering-brain: The engineering brain, part 1 — a lean core that measures itself
 
-- **Status**: in-progress — slices 1 to 10 and 12 done (the swap, the full suite, the whole-diff review); the rest of the close-out (slice 11) waits on Q11.1
+- **Status**: in-progress — rows 1–10 and 12 done and verified; the close-out (row 11: retire, push, PR) waits on owner question Q11.1
 - **Owner**: Jeetu
 - **Risk tier**: high — by choice: no High-tier path is touched, but the task rewrites how every later merge is planned, run and verified
 - **Branch**: `feat/TASK-20261230-engineering-brain` (worktree `/Users/ji/SnugProtocol/snug-engineering-brain`, off `main` @ `19a3a77c`)
@@ -581,3 +581,8 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - `scripts/brain/lib/journal.mjs:81` — lesser, probed: under `## For later slices`, a sub-heading with a dash after its first word (`### Routing — notes`) is read as an entry, and `done` is refused as "cannot be read". Nothing is lost; the message does not say why.
 - `docs/tasks/TEMPLATE/s1.md:11` — lesser: a fix may now correct an earlier test line where it stands, and `check` runs what the record names. At Medium and High the verifier that follows sees the change in the diff; at Low only the review at the close does.
 - For row 11, as the entry says: the gate legs were not run, and close-session's step 4 asks for them before the pull request.
+
+### 2026-12-31 — conductor — owner questions
+- Open and blocking: **Q11.1** (the 28 commits with git's fallback author; gates the close-out's push). Rows 1–10 and 12 are done and verified; row 11 reads `blocked: owner — Q11.1` and is the only row left.
+- Unanswered at plan time, defaults applied by their slices: Q1.1, Q2.1, Q2.2, Q8.1, Q10.1.
+- Nothing is pushed: origin holds only the plan commit `ca3b317c`.
