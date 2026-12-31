@@ -1,6 +1,6 @@
 # 0081 — Planning a task ends the session; the run starts only from saved state in a fresh one
 
-- **Status:** accepted
+- **Status:** accepted (amended by [0084](0084-verification-from-evidence.md), 2026-12-31 — the commands are playbooks in `brain/commands/`; saved state is the task folder)
 - **Date:** 2026-12-07
 - **Task:** TASK-20261207-plan-then-fresh-session
 - **Amends:** [0080](0080-slice-loop.md) (a planned task no longer runs at once in the planning session)

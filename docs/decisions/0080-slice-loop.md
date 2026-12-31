@@ -1,6 +1,6 @@
 # 0080 — A planned task runs to merge in a slice loop; the agent stops only for the owner's list
 
-- **Status:** accepted (amended by 0081)
+- **Status:** accepted (amended by 0081; amended by [0084](0084-verification-from-evidence.md), 2026-12-31 — a row carries a tier that code routes; a task is a folder; who verifies what; the mechanics live in `brain/commands/`)
 - **Date:** 2026-12-07
 - **Task:** TASK-20261207-slice-loop
 - **Amends:** [0001](0001-adopt-agentic-engineering-process.md) (the process: verification and the merge are no longer a human beat), [0041](0041-local-merge-gate.md) (§2's per-merge leg selection "under direct human control")
