@@ -23,12 +23,12 @@ Files to touch, order, cross-package impact (dependency graph in [architecture.m
 
 ## Slices
 
-One row per reviewable increment with its own targeted tests, run by [the slice loop](../engineering/PROCESS.md#the-slice-loop). **After**: the rows that must be done first. **Model**/**Effort**: chosen at plan time — the cheapest model that does the slice well, never above the conductor's. **Status**: open / in-progress / done / blocked: owner — Q<k>.<n> / blocked: agent — <why>. The last row is always the close-out.
+One row per reviewable increment with its own targeted tests, run by [the slice loop](../engineering/PROCESS.md#the-slice-loop). **After**: the rows that must be done first. **Model**/**Effort**: chosen at plan time — the cheapest model that does the slice well, never above the conductor's; `pnpm brain route --tier <mechanical|routine|deep|critical> --role build` prints the pick. **Status**: open / in-progress / done / blocked: owner — Q<k>.<n> / blocked: agent — <why>. The last row is always the close-out.
 
 | # | Goal | After | Model | Effort | Status | Commit |
 |---|------|-------|-------|--------|--------|--------|
-| 1 | <one reviewable increment> | — | sonnet | medium | open | |
-| N | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1…N-1 | sonnet | medium | open | |
+| 1 | <one reviewable increment> | — | <model> | <effort> | open | |
+| N | CLOSE-OUT: full test suite; AI review, findings fixed; then on the branch this row done, the task file retired (`done/INDEX.md` line, file deleted), docs and next-steps updated, a closing journal entry; push, open the PR. The conductor merges. | 1…N-1 | <model> | <effort> | open | |
 
 ## Owner questions
 
