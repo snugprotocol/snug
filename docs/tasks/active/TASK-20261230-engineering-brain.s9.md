@@ -1,0 +1,14 @@
+### 2026-12-31 — slice 9 (sonnet/high)
+- **Changed**: `docs/architecture.md` is a 3,000 B index over 15 pages in `docs/architecture/` (largest 19,597 B of 24 KiB), moved by line ranges, not retyped. The gate grades index (8 KiB) and pages (24 KiB, each linked); the legacy ceiling is gone. A test resolves every relative link in index and pages. The `docs/INDEX.md` row says so.
+- **Tests**: `node -e 'const cp=require("child_process"),fs=require("fs");const index="docs/architecture.md";const base=cp.execFileSync("git",["show","19a3a77c:"+index],{encoding:"utf8"}).split("\n");const have=new Map();for(const f of [index,...fs.readdirSync("docs/architecture").map(n=>"docs/architecture/"+n)])for(let l of fs.readFileSync(f,"utf8").split("\n")){if(f!==index)l=l.split("](../").join("](");have.set(l,(have.get(l)||0)+1)}const lost=base.filter(l=>{const n=have.get(l)||0;have.set(l,n-1);return n<1});console.log(base.length+" base lines, "+lost.length+" lost");process.exit(lost.length?1:0)'` · tree b95215e6 · exit 0
+- **Tests**: `pnpm run check-context-budget` · tree b95215e6 · exit 0
+- **Tests**: `pnpm run check-brain` · tree b95215e6 · exit 0
+- **Tests**: `pnpm run check-threat-model` · tree b95215e6 · exit 0
+- **Tests**: `pnpm --filter host exec vitest run src/__tests__/oneKit.test.ts` · tree b95215e6 · exit 0
+- **Red first**: three tests failed before the change. Deleting one paragraph from a page made the line check exit 1.
+- **Deviations**:
+  - Scheduled tasks and Access between apps have no third-level headings: split between paragraphs, into 2 and 3 pages.
+  - Four page headings added. The status preamble is its own page. Sections are grouped by area, so order changed.
+  - Two relative links gained `../` (the line check strips it).
+  - The test asserting a legacy ceiling for this file now asserts the 8 and 24 KiB budgets (AC9).
+- **Follow-ups**: "see the section below" in moved text now means another page. Playbooks and `PROCESS.md` should say "page" where they say "section" (slices 7, 8). ADR-0084 should record that ADR-0079's ceiling for this file is replaced.
