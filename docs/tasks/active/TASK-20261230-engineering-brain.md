@@ -457,19 +457,19 @@ Q11.1 (slice 11): This machine has no git identity configured, so the 28 commits
 - `scripts/brain/task.test.mjs:542` (slice 6's file) — the first of four runs of the brain suite, at load 43, printed `ENOTEMPTY` from the removal of a fixture repository. I had piped that run and did not keep its exit code; the next three were clean.
 
 ### 2026-12-31 — slice 8 (fable/high)
-- **Changed**: ADR-0084 applies criterion 8's rule to slice 1's table: no bucket loses its fresh verifier (*records* has nine verdicts, one short; both code buckets hold defects). Two things get lighter, each from facts E1 to E3 of the ADR, read from the four retired task files: the verifier probes and no longer reruns the checks (0 of 24 FAILs came from a rerun), and a first fix goes back to the builder's session, as a trial. `PROCESS.md` is rewritten to the new mechanics in 8,164 B; its stop list and release rules are byte for byte those of `main`. `pnpm brain protected` holds the tree to `brain/protected.json` inside `check-brain`; `--write` re-pins. The conductor's playbook states the ceiling as a rule, the fix order and the fix brief's limits. Status lines of ADR-0079, 0080 and 0081 updated.
+- **Changed**: ADR-0084 applies criterion 8's rule to slice 1's table: no bucket loses its fresh verifier (*records* is one verdict short; both code buckets hold defects). Two things get lighter, from facts E1 to E3 of the ADR: the verifier no longer reruns the checks (0 of 24 FAILs came from a rerun), and a first fix goes back to the builder's session, as a trial. `PROCESS.md` is rewritten in 8,164 B; its stop list and release rules are byte for byte those of `main`. `pnpm brain protected` holds the tree to `brain/protected.json` inside `check-brain`. The conductor's playbook states the ceiling, the fix order and the fix brief's limits.
 - **Tests**: `pnpm run check-brain` · tree 1d3b1bba · exit 0
 - **Tests**: `pnpm brain protected` · tree 1d3b1bba · exit 0
 - **Tests**: `bash -c 'diff <(git show 19a3a77c:docs/engineering/PROCESS.md | sed -n "/^## When the agent stops/,/^## Gate 1/p") <(sed -n "/^## When the agent stops/,/^## Gate 1/p" docs/engineering/PROCESS.md)'` · tree 1d3b1bba · exit 0
 - **Tests**: `pnpm run check-context-budget` · tree 1d3b1bba · exit 0
 - **Tests**: `pnpm run check-threat-model` · tree 1d3b1bba · exit 0
 - **Tests**: `pnpm --filter host exec vitest run src/__tests__/oneKit.test.ts` · tree 1d3b1bba · exit 0
-- **Red first**: `3441cc4a` holds the tests alone, failing on the missing module; eight repo tests stayed red until the documents landed. 24 mutations of `protected.mjs`: none survives.
+- **Red first**: `3441cc4a` holds the tests alone, red. 24 mutations of `protected.mjs`: none survives.
 - **Deviations**:
-  - Q8.1 has no owner answer, so its written default applies: the tripwire lands and the stop list keeps items 1 to 4, with no fifth.
-  - Pinned beyond AC12's list: the whole process block of `AGENTS.md` (the never-weaken-a-test rule has no section of its own) and `baseline.json`. The scorecard's code is not pinned.
+  - Q8.1 has no owner answer, so its written default applies: the tripwire lands and the stop list keeps items 1 to 4, no fifth.
+  - Pinned beyond AC12's list: the whole process block of `AGENTS.md` (the never-weaken-a-test rule has no section of its own) and `baseline.json`.
   - Without a resumable session a fix stays a fresh agent one tier up: E3 is too thin for less.
-  - The close-out agent still runs `task close` and `retire` (it runs alone); AC3 names the conductor.
+  - The close-out agent still runs `task close` and `retire`; AC3 names the conductor.
   - Outside S8's paths: one row of `docs/code-map/tooling.md`.
-  - The two cited pages were re-read raw; only sentences found word for word are quoted.
+  - Only sentences found word for word in the two cited pages, fetched raw, are quoted.
 - **For the close-out**: D13.
