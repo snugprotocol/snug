@@ -1,0 +1,16 @@
+### 2026-12-31 — slice 2 (sonnet/medium)
+- **Changed**: `AGENTS.md` is the only root agent file and names no tool; `CLAUDE.md` and `GEMINI.md` are deleted; the hard-constraints block is unchanged. The budget gate fails on a tracked file of either name anywhere, in any letter case, and fails closed if git cannot list files. `.gemini/settings.json` sets `context.fileName` to `AGENTS.md` (confirmed in the Gemini CLI configuration reference; no Gemini CLI here, so not run live). `conventions.md`, `INDEX.md`, `CONTRIBUTING.md` updated; three "rule 4" pointers repointed.
+- **AC2, measured**: a fresh headless Claude Code 2.1.358 session in this worktree, tools off, named `AGENTS.md` as the one loaded project instruction file and quoted its new first sentences.
+- **Tests**: `pnpm run check-context-budget` · tree 91e9ccb7 · exit 0
+- **Tests**: `pnpm run check-brain` · tree 91e9ccb7 · exit 0
+- **Tests**: `node scripts/check-threat-model.mjs` · tree 91e9ccb7 · exit 0
+- **Tests**: `node scripts/check-website-sync.mjs` · tree 91e9ccb7 · exit 0
+- **Tests**: `node --test scripts/build-starters-pkg.test.mjs scripts/publish-starters.test.mjs` · tree 91e9ccb7 · exit 0
+- **Red first**: the test file failed on the missing `checkAgentFiles` export.
+- **Deviations**:
+  - Q2.1 and Q2.2 have no owner answer; defaults applied: nothing outside the repo deleted, plugin and user settings untouched.
+  - Untracked stray files are not caught until added (AC2 says tracked).
+  - The shipped-table test now expects no `CLAUDE.md`/`GEMINI.md` budgets; the command's exit-0 fixture became a git repository.
+  - `threat-model-delta-lean-runtime-data-chat.md` still says `CLAUDE.md`: the ledger pins its hash. `.claude/commands/` still names it until the close-out swap.
+  - Outside S2's paths: `.gemini/`, one runbook, two script comments.
+  - For slice 8: ADR-0079's two dropped budget entries are not yet recorded in an ADR.
