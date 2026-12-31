@@ -21,4 +21,4 @@ Optimize for clarity and maintainability over cleverness. **Update the wiki as p
 4. **Never publish npm packages, deploy the Playground, push to `snugprotocol/spec`, create/edit a GitHub Release (desktop binaries — ADR-0047), or flip a repo public without an explicit human ask in that session.**
 5. **Memory is git — if state exists only in a chat, it doesn't exist.**
 
-Commands, where your tool offers them: `/start-task` · `/pickup` · `/handoff` · `/close-session` · `/adr` · `/learn` · `/run-slices`. Without them, follow the same gates manually via [`docs/engineering/PROMPT_TEMPLATES.md`](docs/engineering/PROMPT_TEMPLATES.md).
+Each workflow is one playbook, `brain/commands/<name>.md`: `start-task` · `run-slices` · `pickup` · `handoff` · `close-session` · `adr` · `learn` · `sync-website`. Your tool may offer them as commands of the same name; if not, read the file and follow it. A command of that name from your user-level folder is not this repo's: follow the playbook.
