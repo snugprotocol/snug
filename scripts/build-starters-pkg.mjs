@@ -13,7 +13,7 @@
 //
 // A wrapper is a SCRIPT, never markup: every `<` in the JSON is emitted as `<`, so a
 // starter whose html carries `</script>` or `<!--` cannot end or escape whatever script
-// element happens to load it. The publishing itself is an OWNER ACT (CLAUDE.md rule 4).
+// element happens to load it. The publishing itself is an OWNER ACT (AGENTS.md rule 4).
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

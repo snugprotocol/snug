@@ -6,15 +6,24 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { BUDGETS, checkBudgets, validateBudgets } from './check-context-budget.mjs';
+import { BUDGETS, checkAgentFiles, checkBudgets, validateBudgets } from './check-context-budget.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-context-budget.mjs');
+const REPO = join(dirname(SCRIPT), '..');
+
+/** Make a fixture tree a repository with everything in it tracked. */
+function track(root) {
+  for (const args of [['init', '--quiet'], ['add', '--all', '--force']]) {
+    const run = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  }
+}
 
 /** Build a throwaway tree: { 'docs/a.md': 'text', ... } → root path. */
 function tree(files) {
@@ -312,9 +321,7 @@ test('the shipped table is well-formed and covers the planning docs', () => {
   assert.doesNotThrow(() => validateBudgets(BUDGETS));
   const targets = BUDGETS.map((b) => b.path ?? b.dir);
   for (const expected of [
-    'CLAUDE.md',
     'AGENTS.md',
-    'GEMINI.md',
     'docs/INDEX.md',
     'docs/lessons.md',
     'docs/lessons',
@@ -327,6 +334,7 @@ test('the shipped table is well-formed and covers the planning docs', () => {
     assert.ok(targets.includes(expected), `${expected} has no budget`);
   }
   assert.equal(new Set(targets).size, targets.length, 'a target is budgeted twice');
+  for (const gone of ['CLAUDE.md', 'GEMINI.md']) assert.ok(!targets.includes(gone), `${gone} is forbidden, not budgeted`);
 });
 
 test('the planning-doc budgets are the ones ADR-0079 records', () => {
@@ -366,8 +374,57 @@ test('the command exits 0 on a tree that satisfies the shipped table', () => {
     files[budget.index] = `[page](${name}/page.md)\n`;
   }
   withTree(files, (root) => {
+    track(root);
     const run = spawnSync(process.execPath, [SCRIPT, `--root=${root}`], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /context-budget: OK/);
   });
+});
+
+// ------------------------------------------------------------------ one instruction file
+
+test('a tracked CLAUDE.md or GEMINI.md fails wherever it is, in any letter case', () => {
+  const strays = ['CLAUDE.md', 'GEMINI.md', '.claude/CLAUDE.md', 'apps/web/gemini.md'];
+  withTree(Object.fromEntries([...strays, 'AGENTS.md'].map((rel) => [rel, 'x'])), (root) => {
+    track(root);
+    const violations = checkAgentFiles(root);
+    assert.equal(violations.length, strays.length);
+    for (const stray of strays) assert.ok(violations.some((v) => v.startsWith(`${stray} `)), `${stray} passed`);
+    assert.match(violations[0], /AGENTS\.md/);
+  });
+});
+
+test('an untracked CLAUDE.md, and a name that only contains it, are not violations', () => {
+  withTree({ 'AGENTS.md': 'x', 'docs/about-CLAUDE.md': 'x', 'CLAUDE.md.bak': 'x' }, (root) => {
+    track(root);
+    writeFileSync(join(root, 'CLAUDE.md'), 'x');
+    assert.deepEqual(checkAgentFiles(root), []);
+  });
+});
+
+test('a tree whose tracked files cannot be listed fails rather than passing', () => {
+  withTree({ 'AGENTS.md': 'x' }, (root) => {
+    const [violation] = checkAgentFiles(root);
+    assert.match(violation, /tracked files/);
+  });
+});
+
+test('the command exits 1 on a tree that is within budget but tracks a CLAUDE.md', () => {
+  withTree({ 'sub/CLAUDE.md': 'x' }, (root) => {
+    track(root);
+    const run = spawnSync(process.execPath, [SCRIPT, `--root=${root}`], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /sub\/CLAUDE\.md/);
+  });
+});
+
+test('AGENTS.md is the only root agent file and names no tool', () => {
+  assert.deepEqual(checkAgentFiles(REPO), []);
+  const text = readFileSync(join(REPO, 'AGENTS.md'), 'utf8');
+  assert.doesNotMatch(text, /claude|gemini|codex|cursor|copilot/i);
+});
+
+test('the project setting that names the context file names AGENTS.md', () => {
+  const settings = JSON.parse(readFileSync(join(REPO, '.gemini', 'settings.json'), 'utf8'));
+  assert.equal(settings.context.fileName, 'AGENTS.md');
 });

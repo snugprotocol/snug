@@ -9,6 +9,9 @@
 //
 // What a green DOES prove: every budgeted doc is within its size, every page under a paged
 // directory is linked from its index, and no index links to a page that is gone.
+// It also proves there is one instruction file: a tracked CLAUDE.md or GEMINI.md, anywhere,
+// is red, so `AGENTS.md` cannot quietly get a second, diverging copy.
+//
 // What it does NOT prove: that what is left is the RIGHT content. Distilling is judgement;
 // this gate only makes sure someone exercises it.
 //
@@ -16,9 +19,10 @@
 // superseded — git history is the archive) or move a section to its own page. Raising a
 // number below is a decision, not a fix: it needs an amendment to ADR-0079.
 //
-// Dependency-free on purpose: node:fs + node:path. Run via `pnpm run check-context-budget`
+// Dependency-free on purpose: node built-ins (and `git` for the list of tracked files). Run via `pnpm run check-context-budget`
 // (which runs this script's own node:test suite first).
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -42,10 +46,8 @@ export const LEGACY_SLACK_BYTES = 8 * KIB;
  *                                      must be linked from the index file
  */
 export const BUDGETS = [
-  // The root agent files: loaded into every session of every tool.
-  { path: 'CLAUDE.md', maxBytes: 4 * KIB },
+  // The one root agent file: loaded into every session of every tool.
   { path: 'AGENTS.md', maxBytes: 4 * KIB },
-  { path: 'GEMINI.md', maxBytes: 4 * KIB },
   // The wiki hub.
   { path: 'docs/INDEX.md', maxBytes: 10 * KIB },
   // Read at Gate 2: an index, then only the pages for the area touched.
@@ -215,10 +217,31 @@ export function checkBudgets(root, budgets = BUDGETS) {
   return { violations, report };
 }
 
+/** Lower-cased, because a case-insensitive file system loads `claude.md` all the same. */
+const FORBIDDEN_AGENT_FILES = new Set(['claude.md', 'gemini.md']);
+
+/**
+ * Tracked files that would be a second instruction file, as violations. Fails closed: a tree
+ * git cannot list is a violation, not a pass.
+ *
+ * @param root  repo root (absolute)
+ */
+export function checkAgentFiles(root) {
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * KIB * KIB });
+  if (listed.status !== 0) {
+    return [`cannot list the tracked files of ${root} (${(listed.stderr || listed.error?.message || '').trim()}), so the one-instruction-file rule is unproven.`];
+  }
+  return listed.stdout
+    .split('\0')
+    .filter((path) => FORBIDDEN_AGENT_FILES.has(posix.basename(path).toLowerCase()))
+    .map((path) => `${path} is tracked. AGENTS.md is the only instruction file: move what it says into AGENTS.md or a docs/ page and delete it.`);
+}
+
 function main() {
   const rootArg = process.argv.slice(2).find((arg) => arg.startsWith('--root='));
   const root = rootArg === undefined ? resolve(dirname(fileURLToPath(import.meta.url)), '..') : resolve(rootArg.slice('--root='.length));
   const { violations, report } = checkBudgets(root);
+  violations.push(...checkAgentFiles(root));
   if (violations.length > 0) {
     console.error(`context-budget: FAILED — ${violations.length} problem(s)\n`);
     for (const violation of violations) console.error(`  ✖ ${violation}\n`);

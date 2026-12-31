@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // publish-starters.mjs — TASK-20261008-p0-clearance W1 (ADR-0073). Publish
 // `@snugprotocol/starters` to npm — an OWNER ACT that needs an explicit ask in the session
-// (CLAUDE.md rule 4): a version can never be republished, and every kit bakes the published
+// (AGENTS.md rule 4): a version can never be republished, and every kit bakes the published
 // wrappers' sha384 as SRI, so a wrong byte is permanent.
 //
 //   node scripts/publish-starters.mjs                         # dry run: every preflight, PRINT the publish line
