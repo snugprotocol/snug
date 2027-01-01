@@ -100,6 +100,7 @@
     "check-deploy-web": { "paths": ["scripts/deploy-web.mjs", "scripts/deploy-web.test.mjs", ".env.example", ".gitignore", "docs/runbooks/deploy-web.md"] },
     "check-deploy-relay": { "paths": ["scripts/deploy-relay.mjs", "scripts/deploy-relay.test.mjs", "scripts/deploy-web.mjs", "apps/share-relay"] },
     "check-context-budget": { "paths": ["scripts/check-context-budget.mjs", "scripts/check-context-budget.test.mjs", "docs", "AGENTS.md", "CLAUDE.md", "GEMINI.md"], "sweeps": ["."], "why": "refuses an agent file for one tool wherever it appears" },
+    "check-overrides": { "paths": ["scripts/check-overrides.test.mjs", "package.json", "pnpm-lock.yaml"] },
     "check-brain": { "paths": ["brain", "scripts/brain", ".claude", ".agents"], "sweeps": ["."], "why": "its scan reads every package and script, and its data describes the docs" }
   },
 
