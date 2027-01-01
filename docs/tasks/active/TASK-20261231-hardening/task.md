@@ -156,3 +156,11 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 - **For the close-out**: the threat model is now v3.17 (header, one "What v3.17 added" bullet, the A5 row, one new §5 row); `pnpm run check-threat-model` passes (734). This machine has Node 24.16.0 only: every run below was on it, none on Node 22. The host e2e needs `pnpm --filter host build` first; the playground's e2e has no import step.
 - **Tests first**: commit `b28b539a` holds the 23 new tests alone, and all 23 failed on that tree (19 in `settingsImportConfirm.test.tsx`, 4 host rows in `hostSettings.test.tsx`). Afterwards that file changed in its harness only (named wait deadlines, the `load-failed` backend, `sql.js` typing); no assertion changed.
 - **Also green on this code**: `pnpm --filter playground test` (372 files, 9223 passed, 3 skipped), `pnpm --filter host test` (814), `pnpm --filter desktop test` (328), `pnpm run check-context-budget`.
+
+**From slice 2**
+
+- **S3**: transitive zod moved 4.6.4 to 4.6.6 (miniflare pins it) and 4.6.7 (astro asks `^4.6.7`); the three direct `^4` importers stay on 4.4.3.
+- **S6**: 28 blocking before, 5 left: tinypool ×2, zod, domutils ×2. Every other S2 alert is fixed, all build/dev-only; the table per alert is in `s2.md`, Notes.
+- **S6, domutils 3.2.2** (#196 GHSA-67qx-9g9r-35qr, #205 GHSA-42h4-gpjh-8xhf): allowlist as build/dev-only. Fixed in 4.1.0, but svgo 4.1.0 (newest) > css-select 6.0.0 asks `^3.2.2`. Not reached: astro loads svgo only in `svgoOptimizer`, which the site does not configure. Queue: the first svgo on css-select 7.
+- **Close-out**: lru-cache moved 11.5.2 to 11.6.6 in what `apps/server` and `apps/whatsapp-sidecar` run (in range; 140 and 177 tests pass).
+- **Close-out**: astro needs Node 22.23.4, jsdom 22.22.2; `engines.node` (`>=20`) and `docs/lessons/green-runs.md` (`v22.13.1`) are too old.
