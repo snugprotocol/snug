@@ -415,9 +415,9 @@ export {
 // app arrived with a file the user imported. Internal draft, OUT of the json-schemas SOURCES.
 export { appProvenanceSchema, type AppProvenance } from './app-provenance.js';
 
-// The one instant every frame and record carries (TASK-20261231-hardening S3): its accepted set is
-// stated in `instant.ts` and does not follow the installed zod. Exported for the playground's
-// persisted card, which re-admits a grant's `grantedAt`. Internal, OUT of the json-schemas SOURCES.
+// The one instant the frames and stored records share (TASK-20261231-hardening S3; a bundle's
+// `sharedAt` has its own rule): its accepted set is stated in `instant.ts` and does not follow the
+// installed zod. Exported for the playground's persisted card, which re-admits a grant's `grantedAt`. Internal, OUT of the json-schemas SOURCES.
 export { isoInstantSchema } from './instant.js';
 
 // The chat cards' answer vocabularies and the chat's fetch facts (TASK-20261010-host-broker PR-5

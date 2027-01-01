@@ -11,6 +11,7 @@ Part of the [lessons index](../lessons.md).
 - **An erasure needs a write tombstone: set a `forgotten` flag every writer checks before the wipe, and test by calling the real registered handler (`process.listeners('exit')`).** Letting timers elapse never reaches an exit handler; distinct from the 2026-08-18 rule on whether a flush handler runs at all. (2026-08-21)
 - **Re-derive a carry or merge rule for each direction of a symmetric operation, and stamp a sync's "since" at the instant both sides agreed (the export), not when the network answered.** Walk both directions with two devices and a mid-flight write. (2026-10-12)
 - **Under an input cap, send the html whole or refuse the edit turn by name; never send a cut context with "write the ENTIRE file".** Only read-only context may truncate; measure on the exact string the adapter sends. (2026-09-06)
+- **Before you refuse a state, list every way into it, your own rescue included; and try a backup in memory before you write it.** Refusing to replace a file from a newer Snug was right, but a restore wrote the picked file first, so a too-new backup put the user in that state with no way out. Found by the close-out review, not by the slice's tests. (2026-12-31)
 
 ### Write gates, caps and refusals
 

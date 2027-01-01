@@ -20,7 +20,7 @@
 1. **Build the plugin from the branch, under Node 22** (the gates' Node — `better-sqlite3` is built for it):
 
    ```sh
-   export PATH="$HOME/.nvm/versions/node/v22.13.1/bin:$PATH"
+   export PATH="$HOME/.nvm/versions/node/v22.23.4/bin:$PATH"   # or a later 22: the website's build refuses an older one
    pnpm build && node scripts/build-plugin.mjs
    ```
 

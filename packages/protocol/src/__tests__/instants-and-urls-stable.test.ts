@@ -175,7 +175,7 @@ describe('an instant is admitted and refused as z.iso.datetime() did on zod 4.4.
     }
   });
 
-  it('no module states its own instant: every seat shares the one in instant.ts', () => {
+  it('no module calls z.iso.datetime(): an instant follows instant.ts, not the installed zod', () => {
     const own = readdirSync(srcDir)
       .filter((file) => file.endsWith('.ts') && file !== 'instant.ts')
       .filter((file) => readFileSync(join(srcDir, file), 'utf8').includes('iso.datetime('));

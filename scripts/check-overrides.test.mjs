@@ -10,7 +10,11 @@ const CARET = /^\^(\d+\.\d+\.\d+)$/;
 const KEY = /^((?:@[^/@\s]+\/)?[^/@\s>]+)@(?:>=(\d+\.\d+\.\d+) )?<(\d+\.\d+\.\d+)$/;
 
 const parse = (version) => version.split('.').map(Number);
-const major = (version) => parse(version)[0];
+/** What a caret stays inside: the major, and below 1.0 the minor too. */
+const line = (version) => {
+  const [major, minor] = parse(version);
+  return major === 0 ? `0.${minor}` : `${major}`;
+};
 const below = (a, b) => {
   const [left, right] = [parse(a), parse(b)];
   const at = left.findIndex((part, i) => part !== right[i]);
@@ -34,7 +38,7 @@ function overrideProblems(overrides, versions) {
     const [, name, from, to] = KEY.exec(key) ?? [];
     if (!name) return [`${key}: the key must name the vulnerable range, as "name@>=1.0.0 <1.2.3"`];
     const problems = [];
-    if ([from, to].some((edge) => edge && major(edge) !== major(floor))) {
+    if ([from, to].some((edge) => edge && line(edge) !== line(floor))) {
       problems.push(`${key}: the target "${target}" is another major than the range it replaces`);
     }
     for (const version of versions.get(name) ?? []) {
@@ -63,6 +67,9 @@ test('a key without its vulnerable range is refused: it would pin every copy for
 test('a target in another major than the range it replaces is refused', () => {
   assert.match(problems({ 'parse5@>=7.0.0 <8.1.1': '^8.1.1' }).join(), /another major/);
   assert.match(problems({ 'nanoid@<3.3.18': '^6.0.1' }).join(), /another major/);
+  // Below 1.0 the minor is the breaking step.
+  assert.match(problems({ 'sharp@<0.35.5': '^0.36.0' }).join(), /another major/);
+  assert.deepEqual(problems({ 'sharp@<0.35.5': '^0.35.5' }), []);
 });
 
 test('a version still inside the vulnerable range is refused: the lockfile did not follow', () => {

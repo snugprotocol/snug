@@ -52,7 +52,8 @@ tokio = { version = "1", default-features = false, features = ["net", "io-util"]
 # name, and `zip`, which put an unused `zip` crate with a critical and a high advisory in
 # Cargo.lock. macOS unpacks its .app.tar.gz without that feature. A future Windows build
 # would need it back to read a zipped installer, and a future Linux build to read a
-# .tar.gz AppImage; neither is a shipped target (ADR-0021 D8).
+# .tar.gz AppImage: without it the archive passes the signature check and is written over
+# the AppImage as it is. Neither is a shipped target (ADR-0021 D8).
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-plugin-process = "2"
 # ADR-0064 / TASK-20260904: the `snug://` scheme for share links. The plugin registers

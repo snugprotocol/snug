@@ -63,7 +63,7 @@ describe('a persisted cross-app card’s grantedAt is admitted and refused as on
     else expect(read).toBeUndefined();
   });
 
-  it('no module here states its own instant: the card shares the protocol’s', () => {
+  it('no module here calls z.iso.datetime(): the card shares the protocol’s instant', () => {
     const src = path.resolve(__dirname, '..');
     const own = sourceFiles(src)
       .filter((file) => readFileSync(file, 'utf8').includes('iso.datetime('))

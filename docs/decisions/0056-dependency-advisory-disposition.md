@@ -98,7 +98,7 @@ Task: TASK-20261231-hardening. 138 alerts were open on the default branch: 6 cri
 ### Evidence by package
 
 - **Build/dev-only, fixed.** Parents, from `pnpm why <pkg> -r --json`: vite 6, the four apps' direct dev dependency and vitest's; vite 8, devalue, js-yaml and http-cache-semantics, astro and Starlight; parse5, jsdom and Astro's markdown packages; source-map-js, postcss and jsdom's css-tree; undici, wrangler, jsdom and astro's unifont; the MCP SDK, with cross-spawn and body-parser under it, a dev dependency of `apps/host-mcp`, used only by `mcp-interop.test.ts`; sharp, astro, wrangler's miniflare and baileys. The website ships as static files. None of the seven built apps (`apps/*/dist`) names undici.
-- **sharp and the WhatsApp helper.** baileys declares sharp as a peer, and the helper's install leaves peers out. Neither published helper archive holds sharp.
+- **sharp and the WhatsApp helper.** baileys declares sharp as a peer, and the release build of the helper leaves peers out. Neither published helper archive holds sharp.
 - **react-router** ships in the Playground, the desktop app and the host kit. Both advisories are in its server-side code. The apps import only from `react-router`; `SingleFetchRedirect` and `__manifest` are in the package's own `dist` and in none of the three built apps.
 - **brace-expansion** comes from `@fastify/static` in `apps/server`, which calls glob only with `wildcard: false`; `apps/server/src/app.ts` passes `root` alone.
 - **ws is reachable, and the released helper still has the vulnerable version.** baileys opens a WebSocket to WhatsApp's servers, so an attacker must be WhatsApp or sit inside its TLS. Both published archives of `helper-whatsapp-sidecar-v0.1.0` (sha256 equal to the pins in `apps/desktop/src-tauri/helpers.json`) hold ws 8.21.3. The helper is not built from the lockfile but by a fresh `npm install` (`apps/whatsapp-sidecar/helper-tree.mjs`); a tree built that way on 2026-12-31 holds ws 8.23.4.
@@ -141,7 +141,7 @@ What the zod fix covers: it stops an array that is over its own `.max()`. `array
 
 Not an advisory; found while the zod boundaries were listed. The runner parses an app's frame (`parseFrame`, called in `packages/runner/src/host.ts`) and checks the frame size limits only afterwards, and some arrays in the frame schemas have no `.max()`.
 
-Heap growth of `parseFrame` on a `snug:access-response` with N empty grants:
+Heap growth of `parseFrame` on a `snug:access-response` with N empty grants (one run each; a second run at the close gave about 700 and 440 MB at 100,000, and 1,193 MB at 300,000 on 4.4.3):
 
 | N | zod 4.4.3 | zod 4.6.7 |
 |---|---|---|
@@ -151,7 +151,7 @@ Heap growth of `parseFrame` on a `snug:access-response` with N empty grants:
 
 `parseFrame`'s own comment says it never throws, and the runner's message handler does not catch it. `main` has the same source and the same zod, so this is not a regression.
 
-**Disposition: accepted for now, and queued as its own task.** Every frame is still validated; it is the size check that comes late. The threat model puts denial of service against the user's own browser tab out of scope. The fix is a size cap before the parse; it needs no zod move.
+**Disposition: accepted for now, and queued as its own task.** Every frame is still validated; it is the size check that comes late. The threat model puts denial of service against the user's own browser tab out of scope. The runner is also in the desktop app and the host kit, which that line does not name; the owner may overrule this. The fix is a size cap before the parse; it needs no zod move.
 
 ### What follows
 

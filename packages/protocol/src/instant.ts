@@ -1,5 +1,7 @@
 /**
- * TASK-20261231-hardening S3 — the one instant every frame and record here carries.
+ * TASK-20261231-hardening S3 — the one instant the frames and stored records here share. (A shared
+ * app bundle's `sharedAt` has its own, narrower rule in `app-bundle.ts`: seconds always, at most
+ * three fraction digits. It never came from zod.)
  *
  * A UTC instant in the `new Date().toISOString()` shape: a date that exists, `T`, `HH:MM`, then
  * optionally the seconds and a fraction of any length, then `Z`. An offset is refused, so a stored

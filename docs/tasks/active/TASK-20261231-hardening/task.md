@@ -1,4 +1,4 @@
-# TASK-20261231-hardening: Clear the critical and high dependency advisories; confirm before a Settings import replaces the file
+# TASK-20261231-hardening: Fix or disposition the critical and high dependency advisories; confirm before a Settings import replaces the file
 
 - **Status**: in-progress
 - **Owner**: Jeetu
@@ -19,7 +19,7 @@ Part A
 1. `pnpm audit:deps` exits 0 at the branch head. The gate's own 17 tests pass unchanged.
 2. Every critical or high Dependabot alert open at the slice's re-measure (48 on 2026-12-31, Cargo included) has a row in a dated outcome section of ADR-0056: fixed (resolved version, lockfile evidence) or dispositioned (class, evidence, `reviewBy`). A row for a runtime-reachable package says "fixed in the tree" and names what delivers it to users (helper release, desktop release, Playground deploy): none of those is part of this task.
 3. Every `pnpm.overrides` target starts with `^`, pinned by a test in `scripts/`, and the lockfile shows no major jump for an overridden package.
-4. zod resolves to 4.6.6 or later everywhere, the transitive copies included (astro, `@astrojs/sitemap` and the MCP SDK sit on 4.6.4). `git diff main -- packages/protocol/schemas` is empty, `schemas-stable.test.ts` is untouched and green, and a table test written first shows (a) the five datetime call sites accept and refuse exactly what they do on zod 4.4.3 (`2026-01-01T10:00Z` accepted, an offset refused) and (b) every `z.url()` site in `packages/protocol/src` returns the same parse output as on 4.4.3 for URLs carrying a tab, CR or LF, or the difference is a recorded decision with the auth and db negative suites green.
+4. **First sentence not met: S3 took the fallback, zod stays at 4.4.3, GHSA-mrhx-c7xc-m3w5 is open.** zod resolves to 4.6.6 or later everywhere, the transitive copies included (astro, `@astrojs/sitemap` and the MCP SDK sit on 4.6.4). `git diff main -- packages/protocol/schemas` is empty, `schemas-stable.test.ts` is untouched and green, and a table test written first shows (a) the five datetime call sites accept and refuse exactly what they do on zod 4.4.3 (`2026-01-01T10:00Z` accepted, an offset refused) and (b) every `z.url()` site in `packages/protocol/src` returns the same parse output as on 4.4.3 for URLs carrying a tab, CR or LF, or the difference is a recorded decision with the auth and db negative suites green.
 5. No runtime dependency moves more than one major, and vitest stays on 3.x.
 6. What ships still builds and behaves: the website's rendered prose is identical to the pre-change build; the playground, host kit, desktop and server builds and their tests pass with `turbo --force` on Node 22; `cargo test` passes if `Cargo.lock` moves.
 
@@ -87,8 +87,8 @@ Final list (S6, 2026-12-31), for after the merge. Evidence: ADR-0056, outcome of
 - **Releases**: a WhatsApp helper release (ws 8.23.4; both published archives hold the vulnerable 8.21.3), then a desktop release that pins it. react-router goes out with any Playground deploy, desktop or host kit release; the vulnerable code is in none of those bundles. No release delivers a zod fix.
 - **Dismiss**: tinypool #94 #95 (tolerable risk, until vitest 4); domutils #196 #205 (not used).
 - **Leave open**: zod #130. It is reachable at runtime and not fixed.
-- **Accepted by the run, yours to overrule**: (a) the five open advisories (tinypool ×2, domutils ×2, zod) until 2027-02-28; `pnpm audit:deps` is red from the day after. (b) App frames, for now, with no date: the runner parses an untrusted app's frame before it checks the size, so one frame can cost about 720 MB, and a 1.2 MB one throws uncaught. The ground is that the threat model excludes denial of service on the user's own browser tab; the runner is also in the desktop app and the host kit.
-- **Four tasks queued** (`next-steps/process-and-tests.md`, 2026-12-31), to approve: vitest 4, zod 4.6 and svgo on css-select 7, which end the entries in (a), so before 2027-02-28; and a size cap before `parseFrame`, which ends (b).
+- **Accepted by the run, yours to overrule**: (a) the five open advisories (tinypool ×2, domutils ×2, zod) until 2027-02-28; `pnpm audit:deps` is red from the day after. (b) App frames, for now, with no date: the runner parses an untrusted app's frame before it checks the size, so one frame can cost 720 MB to 2 GB (ADR-0056), and a 1.2 MB one throws uncaught. The ground is that the threat model excludes denial of service on the user's own browser tab; the runner is also in the desktop app and the host kit.
+- **Four tasks queued** (`next-steps/process-and-tests.md`, 2026-12-31), to approve: vitest 4, zod 4.6 and svgo on css-select 7, which end the entries in (a), so before 2027-02-28 (svgo has no such release yet: re-date domutils if none comes); and a size cap before `parseFrame`, which ends (b).
 
 ## Owner questions
 
@@ -99,11 +99,11 @@ None. Three choices were decided instead of asked (tinypool, the zod wire, `unsu
 - **tinypool: a time-boxed allowlist entry, not vitest 4 here.** tinypool 1.1.1 has one parent, vitest 3.2.7; the fixes are 2.1.1 and 2.1.2, so an override would push a new major under vitest 3, and vitest 4 drops tinypool. But vitest 4 is not a bump: the plan filed 2026-10-08 (`TASK-20261008-vitest-4-upgrade`, on the `macbook` remote only, 36 commits behind) counts 89 `vi.restoreAllMocks` and about 570 `vi.fn`/`vi.spyOn` sites whose meaning changes, and rates itself High. Changing the test runner in the task whose other slices rely on it for their evidence (a protocol library bump, a data-loss fix) weakens that evidence. The advisory needs attacker-controlled options inside the test runner process, on a developer machine or CI, never in a shipped artifact: build/dev-only. `reviewBy` 2027-02-28, the glib entry's date; run the vitest 4 task next (take 4.1.12 or later: it also fixes a `@vitest/mocker` alert).
 - **zod: keep the wire, do not tighten the spec.** `isoInstant` is documented as the `toISOString()` shape, so zod's new strictness matches the intent, but it is still a change to a published schema and refuses stored values that are valid today. That is a spec decision with its own task (C3), not a side effect of an advisory fix.
 - **The task's public name says "hardening" only** (C4: nothing about timing or positioning is committed).
-- **Two learnings are committed on this branch with `git add -f`**: `.trail/` is in `.git/info/exclude`, at the owner's ask for the first and by the session hook for the second.
+- **Learnings are committed with `git add -f`** (`.trail/` is in `.git/info/exclude`): the first at the owner's ask, the rest by the run.
 - **`main` is intermittently red**: `apps/host/src/__tests__/textWorkspaceKit.test.ts` AC20 times out at 5000 ms (runs 53033581794 and 51203837382). Rerun alone per Gate 5; do not raise a timeout to pass.
 - **`unsupported` refuses a restore, on both routes.** The open-file route offers "restore, nothing to lose" for a file written by a newer Snug, which is healthy. Once Settings shares the function that would be reachable from a visible button. Fixed in the shared function with a test; it narrows the owner's "behave as the open-file route" and can be struck before the run.
 - **Plan review (High tier, fresh agent, 2026-12-31): PASS WITH CHANGES, 12 findings, all folded in.** (1, blocker) Settings would reach the raw restore path with no secret stripping: AC 10's limits, S5 raised to critical, `state/userdb.ts` in its paths. (2) An override does not reach the shipped WhatsApp helper: S1 evidence from a built tree, delivery named in AC 2 and the owner list. (3) `z.url()` output changes too: AC 4 (b). (4) The zod fallback needs the list of parse boundaries and covers transitive copies: S3. (5) The same-file test could not fail: AC 11. (6) Settings had no magic check: AC 12. (7) A post-confirm failure could land on an unmounted card: AC 12. (8) S4 is tied to `pnpm-lock.yaml` by the tauri pair test: S4. (9) "every replace route" overclaimed: AC 14. (10) S2 and S4 raised to deep. (11) vitest 4 queued by name: S6. (12) The close-out says why no spec-changelog entry is due.
-- **The review did not verify**: zod 4.6.6 itself (4.4.3 and 4.6.4 were installed), the `ws` inside the released helper, `cargo tree --target all` (offline), finding 1 by running it. No suite was run. Each is a first step of its slice.
+- **The review did not verify**: zod 4.6.6 itself (4.4.3 and 4.6.4 were installed), the `ws` inside the released helper, `cargo tree --target all` (offline), finding 1 by running it.
 
 **From slice 4**
 
@@ -127,7 +127,7 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 - `better-sqlite3` in a worktree is built for the Node that installed it (24 here). For Node 22, run its `prebuild-install` under 22, and put the old file back afterwards.
 
 **S3**
-- A helper tree built today resolves **zod 4.6.7**: `helper-tree.mjs` passes the protocol's `^4` range to a fresh npm install. The next helper release has zod's new datetime behaviour whatever the lockfile says, so the fallback (stay on 4.4.3) would also have to narrow that range.
+- `helper-tree.mjs` passes the protocol's zod range to a fresh npm install, so the fallback had to narrow it. S3's exact pin did: a tree built since holds 4.4.3.
 
 **S6, evidence per advisory** (48 alerts re-measured 2026-12-31, the same set as the plan's)
 
@@ -156,7 +156,7 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 - **Open, not changed (item 2's other half)**: a restore adopts the picked file whole. No reconciliation, no F15. That is the desktop open route's behaviour since before this task; it is now also reachable from Settings while the file is `corrupt`, on the desktop and the local runner. F15 is pinned for the import route only. `docs/next-steps/security.md` item 2 says so. A candidate for its own task with R-20.
 - **Seen, left alone**: the banner's fixed sentence "Nothing was changed" is untrue after a restore that failed to open (the backend was already written); "add shared app" does not clear its input, so the same bundle cannot be re-picked after a refusal.
 - **For S3**: `apps/playground/src/__tests__/settingsImportConfirm.test.tsx` is new; it renders the whole `App` and mocks `../run/wasm.js`. It must stay green under zod 4.6.6.
-- **For the close-out**: the threat model is now v3.17 (header, one "What v3.17 added" bullet, the A5 row, one new §5 row); `pnpm run check-threat-model` passes (734). This machine has Node 24.16.0 only: every run below was on it, none on Node 22. The host e2e needs `pnpm --filter host build` first; the playground's e2e has no import step.
+- **For the close-out**: the threat model is now v3.17 (header, one "What v3.17 added" bullet, the A5 row, one new §5 row); `pnpm run check-threat-model` passes (734). Every S5 run was on Node 24.16.0. The host e2e needs `pnpm --filter host build` first; the playground's e2e has no import step.
 - **Tests first**: commit `b28b539a` holds the 23 new tests alone, and all 23 failed on that tree (19 in `settingsImportConfirm.test.tsx`, 4 host rows in `hostSettings.test.tsx`). Afterwards that file changed in its harness only (named wait deadlines, the `load-failed` backend, `sql.js` typing); no assertion changed.
 - **Also green on this code**: `pnpm --filter playground test` (372 files, 9223 passed, 3 skipped), `pnpm --filter host test` (814), `pnpm --filter desktop test` (328), `pnpm run check-context-budget`.
 

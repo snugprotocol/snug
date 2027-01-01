@@ -27,7 +27,7 @@ import { isEncryptedContainer, sniffSnugFile, unwrapUserFile } from '@snugprotoc
 import { receiveSharedBundle, sharedInboxNoteStore, sharedOpenRequestStore } from '../share/sharedInbox.js';
 import { receiveShareLinkUrl, type ShareLinkFailure } from '../share/receiveShareLink.js';
 
-import { restoreUserDbFromBytes, userDbNeedsRestore, userDbReplaceRefusal } from '../state/userdb.js';
+import { restoreUserDbFromBytes, userDbLeftOpening, userDbNeedsRestore, userDbReplaceRefusal } from '../state/userdb.js';
 import { createStore, type Store } from '../state/store.js';
 import { getPlatform } from './platform.js';
 
@@ -89,6 +89,11 @@ export type UserFileReplaceResult =
  * `userDbReplaceRefusal` owns that table (locked; written by a newer Snug; a restore this
  * platform cannot make safely).
  *
+ * THE ASK MATCHES WHAT THE YES DOES. "Replace, your data will be overwritten" and "restore,
+ * there is nothing to lose" are different questions. The database may change state while one
+ * is on screen — a boot open still running, a retry that landed — so after a yes the state is
+ * read again once it is settled, and if the answer was to the other question, it is asked anew.
+ *
  * TWO FAILURE MODES MUST REACH THE USER (whole-surface review finding 5). A file that
  * passes the magic check can still be rejected downstream (BAD_IMPORT for
  * magic-valid-but-unopenable bytes or a too-new schema version, TOO_LARGE past the
@@ -113,16 +118,19 @@ export async function confirmThenReplaceUserFile(
   // same for every other state the table refuses.
   const refusal = userDbReplaceRefusal();
   if (refusal !== undefined) return { outcome: 'refused', message: refusal };
-  if (!(await confirm({ path: name, needsRestore: userDbNeedsRestore() }))) return { outcome: 'declined' };
-  // Re-read the state: the user may have sat on the confirm while a retry landed, or
-  // while the file turned into one that may not be replaced.
-  const refusalNow = userDbReplaceRefusal();
-  if (refusalNow !== undefined) throw new Error(refusalNow);
+  let needsRestore: boolean;
+  do {
+    needsRestore = userDbNeedsRestore();
+    if (!(await confirm({ path: name, needsRestore }))) return { outcome: 'declined' };
+    await userDbLeftOpening();
+    const refusalNow = userDbReplaceRefusal();
+    if (refusalNow !== undefined) throw new Error(refusalNow);
+  } while (userDbNeedsRestore() !== needsRestore);
   // Copy into a fresh ArrayBuffer-backed view — importUserFile wants an ArrayBuffer
   // and the incoming view may sit on a shared/offset buffer.
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
-  if (userDbNeedsRestore()) {
+  if (needsRestore) {
     await restoreUserDbFromBytes(new Uint8Array(buffer));
   } else {
     await importUserFile({ arrayBuffer: () => Promise.resolve(buffer) });

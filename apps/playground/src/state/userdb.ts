@@ -4,6 +4,7 @@
 // restore-from-origin once sync ships). Tests inject a memory-backed instance.
 
 import {
+  createMemoryBackend,
   openUserDb,
   type ConnectionAdmissionGate,
   type ContainerSecrets,
@@ -184,6 +185,22 @@ export async function unlockUserDb(secrets: ContainerSecrets): Promise<boolean> 
 }
 
 /**
+ * Resolves once the boot open has an answer, whatever it is. `getUserDb()` resolves only for
+ * a good one, so a caller that must act on a failed open too cannot wait on it.
+ */
+export async function userDbLeftOpening(): Promise<void> {
+  void bootUserDb();
+  if (userDbStatusStore.get().state !== 'opening') return;
+  await new Promise<void>((resolve) => {
+    const stop = userDbStatusStore.subscribe(() => {
+      if (userDbStatusStore.get().state === 'opening') return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+/**
  * Is the database in a state a BACKUP is the way out of?
  *
  * `importUserFile` starts by awaiting `getUserDb()`, and that promise deliberately
@@ -219,8 +236,9 @@ export function userDbNeedsRestore(): boolean {
  *     bytes raw — none of `importUserFile`'s reconciliation, none of its secret stripping.
  *     So it is refused where there is nothing to write to (web/OPFS: no direct-write seam),
  *     and where no credential can be used (C1: the host kit — a file's `snug_secrets` would
- *     go live in a store nothing reads). Both point at the route that does work there:
- *     start fresh, then import, which reconciles and strips.
+ *     go live in a store nothing reads). Both name the way in that works there: for
+ *     `corrupt`, start fresh and then import, which reconciles and strips; for
+ *     `load-failed`, which offers no fresh start, put the file back and try again.
  */
 export function userDbReplaceRefusal(): string | undefined {
   const state = userDbStatusStore.get().state;
@@ -248,9 +266,10 @@ export function userDbReplaceRefusal(): string | undefined {
  *
  * The ordinary import route is unavailable here by construction (see
  * `userDbNeedsRestore`), so this writes the backup bytes straight to the persistence
- * backend and re-runs the SAME boot open over them. The open applies every
- * magic/version/quarantine guard, so a bad backup lands back in a failure state rather
- * than being trusted. What it does NOT apply is the import's reconciliation and secret
+ * backend and re-runs the SAME boot open over them, with every magic/version/quarantine
+ * guard. THE BACKUP IS TRIED IN MEMORY FIRST (`backupProblem`): one that is damaged, or from a
+ * newer Snug, is refused with nothing written. Written first, a too-new one would leave the
+ * database `unsupported`, which no later pick may replace — a rescue that locks the user out. What it does NOT apply is the import's reconciliation and secret
  * stripping — the bytes are the user's own backup, adopted whole — which is why
  * `userDbReplaceRefusal` is checked HERE, in the writer, and not only by the callers.
  *
@@ -258,11 +277,10 @@ export function userDbReplaceRefusal(): string | undefined {
  * must import through `importUserFile`, which arms the F15 endpoint re-confirmation.
  */
 export async function restoreUserDbFromBytes(bytes: Uint8Array): Promise<void> {
-  const refusal = userDbReplaceRefusal();
-  if (refusal !== undefined) throw new Error(refusal);
-  if (!userDbNeedsRestore()) {
-    throw new Error('restoreUserDbFromBytes: the database is not in a failed state — use importUserFile');
-  }
+  assertRestorable();
+  const problem = await backupProblem(bytes);
+  if (problem !== undefined) throw new Error(`your data still could not be opened: ${problem}`);
+  assertRestorable(); // the trial took a moment; a retry may have landed
   // `userDbReplaceRefusal` already refused a platform with no backend; this is the type's proof.
   const backend = getPlatform().userdbBackend;
   if (backend === undefined) throw new Error('restoreUserDbFromBytes: no backend to write to');
@@ -280,7 +298,8 @@ export async function restoreUserDbFromBytes(bytes: Uint8Array): Promise<void> {
       const status = userDbStatusStore.get();
       if (status.state === 'opening') return;
       stop();
-      if (status.state === 'ready') resolve();
+      // A protected backup lands on the unlock screen: restored, and waiting for its secret.
+      if (status.state === 'ready' || status.state === 'locked') resolve();
       else reject(new Error(`the restored file still could not be opened (${status.state})`));
     });
     attemptOpen();
@@ -292,6 +311,24 @@ export async function restoreUserDbFromBytes(bytes: Uint8Array): Promise<void> {
   // read that never answers cannot leave the restored file without a scheduler (G5-C1).
   await chatgptPlanReadyBounded();
   void initScheduler();
+}
+
+function assertRestorable(): void {
+  const refusal = userDbReplaceRefusal();
+  if (refusal !== undefined) throw new Error(refusal);
+  if (!userDbNeedsRestore()) {
+    throw new Error('restoreUserDbFromBytes: the database is not in a failed state — use importUserFile');
+  }
+}
+
+/** Why a backup cannot be restored, from the same open over a throwaway copy in memory; `undefined` when it can. */
+async function backupProblem(bytes: Uint8Array): Promise<string | undefined> {
+  const scratch = createMemoryBackend();
+  await scratch.save(USERDB_FILE, bytes);
+  const result = await openUserDb({ ...sqlJsEngineOptions(), admissionGate, backend: scratch });
+  if (result.status === 'ok') await result.userDb.close();
+  if (result.status === 'unsupported') return 'this backup was written by a newer version of Snug — update Snug to open it, or pick an older backup';
+  return result.status === 'corrupt' ? 'this backup is damaged — pick another one' : undefined;
 }
 
 /** Resolves when the user DB is usable. Never resolves while status is corrupt/unsupported. */
