@@ -5,6 +5,7 @@
     "CODE_OF_CONDUCT.md": "prose",
     "CONTRIBUTING.md": "prose",
     ".gemini": "agent settings",
+    ".trail": "learnings of earlier sessions, read by agents",
     ".github/CODEOWNERS": "read by GitHub",
     ".github/ISSUE_TEMPLATE": "read by GitHub",
     ".github/PULL_REQUEST_TEMPLATE.md": "read by GitHub",
