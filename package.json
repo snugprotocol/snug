@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@9.0.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "brain": "node scripts/brain/cli.mjs",
@@ -12,7 +12,7 @@
     "check-dev": "node --test scripts/dev.test.mjs",
     "check-public-scrub": "node --test scripts/check-public-scrub.test.mjs && node scripts/check-public-scrub.mjs",
     "_comment-check-public-scrub": "LOCAL ONLY (gitignored, owner decision 2026-08-24) \u2014 deliberately NOT in `test`: the script is absent from a public clone, so wiring it into the root gate would fail every contributor. Run by hand before a flip or release.",
-    "test": "node scripts/brain/cli.mjs machine --run turbo run test && pnpm run check-threat-model && pnpm run check-sandbox-guard && pnpm run check-host-kit && pnpm run check-host-mcp && pnpm run check-gate-local && pnpm run check-release-desktop && pnpm run check-release-helper && pnpm run check-helper-pin && pnpm run check-website-sync && pnpm run check-dev && pnpm run check-deploy-web && pnpm run check-deploy-relay && pnpm run check-context-budget && pnpm run check-brain",
+    "test": "node scripts/brain/cli.mjs machine --run turbo run test && pnpm run check-threat-model && pnpm run check-sandbox-guard && pnpm run check-host-kit && pnpm run check-host-mcp && pnpm run check-gate-local && pnpm run check-release-desktop && pnpm run check-release-helper && pnpm run check-helper-pin && pnpm run check-website-sync && pnpm run check-dev && pnpm run check-deploy-web && pnpm run check-deploy-relay && pnpm run check-context-budget && pnpm run check-overrides && pnpm run check-brain",
     "test:affected": "node scripts/brain/cli.mjs machine --run node scripts/brain/cli.mjs affected --run",
     "check-brain": "node --test scripts/brain/*.test.mjs",
     "lint": "turbo run lint",
@@ -30,20 +30,23 @@
     "check-website-sync": "node --test scripts/check-website-sync.test.mjs && node scripts/check-website-sync.mjs",
     "check-deploy-web": "node --test scripts/deploy-web.test.mjs",
     "check-deploy-relay": "node --test scripts/deploy-relay.test.mjs",
+    "check-overrides": "node --test scripts/check-overrides.test.mjs",
     "check-context-budget": "node --test scripts/check-context-budget.test.mjs && node scripts/check-context-budget.mjs",
     "audit:deps": "node --test scripts/audit-deps.test.mjs && node scripts/audit-deps.mjs",
     "check-host-mcp": "node --test scripts/check-host-mcp.test.mjs scripts/build-plugin.test.mjs scripts/lib/zip.test.mjs scripts/lib/plugin-launcher.test.mjs scripts/lib/skill-build.test.mjs scripts/walk-desktop-host.test.mjs && node scripts/check-host-mcp.mjs"
   },
   "pnpm": {
     "overrides": {
-      "nanoid@<3.3.18": "^3.3.18"
+      "nanoid@<3.3.18": "^3.3.18",
+      "sharp@<0.35.5": "^0.35.5",
+      "ws@>=8.0.0 <8.23.4": "^8.23.4"
     }
   },
   "devDependencies": {
-    "jsdom": "^30.0.1",
+    "jsdom": "^30.1.3",
     "turbo": "^2.0.0",
     "typescript": "^5.5.0",
     "vitest": "^3.2.7",
-    "wrangler": "^4"
+    "wrangler": "^4.177.0"
   }
 }

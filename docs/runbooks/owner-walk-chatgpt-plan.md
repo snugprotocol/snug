@@ -19,8 +19,8 @@
 2. **Build and start the branch's desktop, under Node 22** (the gates' Node):
 
    ```sh
-   export PATH="$HOME/.nvm/versions/node/v22.13.1/bin:$PATH"
-   node --version            # EXPECT v22.13.1
+   export PATH="$HOME/.nvm/versions/node/v22.23.4/bin:$PATH"
+   node --version            # EXPECT v22.23.4 or a later 22: the website's build refuses an older one
    pnpm install --frozen-lockfile && pnpm run build
    pnpm --filter desktop dev
    ```

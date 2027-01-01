@@ -37,6 +37,7 @@
 
 import { z } from 'zod';
 import { LIMITS } from './constants.js';
+import { isoInstantSchema as isoInstant } from './instant.js';
 import {
   canonicalJson,
   findRecordCredential,
@@ -379,7 +380,6 @@ export const accessParamsSchema = z.array(accessParamSchema).max(ACCESS_MAX_PARA
 // ------------------------------------------------------------------ the grant VIEW (wire, tolerant)
 
 const frameId = z.string().min(1).max(LIMITS.ID_CHARS);
-const isoInstant = z.iso.datetime();
 
 /**
  * What the reader LEARNS about a grant — the source's display name and icon, the granted

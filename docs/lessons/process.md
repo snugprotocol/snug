@@ -66,6 +66,7 @@ Part of the [lessons index](../lessons.md).
 - **After editing a package's src, rebuild it before trusting a dependent app's tests.** Apps resolve `@snugprotocol/*` through `dist/`; root `turbo run test --force` rebuilds, bare `vitest` does not. (2026-08-15)
 - **Classify a dependency advisory by reachability in what you ship, not severity.** Read `pnpm why` and the config first. (2026-08-24)
 - **Pin `pnpm.overrides` to the line you mean (`"^3.3.18"`), never `>=`, and check the lockfile for what resolved.** `>=` installs the newest major. (2026-08-24)
+- **Before you write "fixed" beside an advisory, find what builds the artifact that ships.** The WhatsApp helper is built by a fresh `npm install` and pinned by hash, so a lockfile bump changed nothing for its users. Say "fixed in the tree" and name the release that delivers it. (2026-12-31)
 - **Diagnose a wrong module with `createRequire(cwd).resolve('<pkg>')`, and declare the dependency in-repo.** Node resolution walks above the repo, so a `node_modules` in `$HOME` can win. (2026-08-24)
 - **Test a dependency upgrade by diffing rendered output, not the exit code.** Strip styles and normalize hashes, but do not normalize whitespace; check inline-element adjacency. (2026-08-24)
 - **When `gate-local` fails the desktop leg locally, read the FATAL line first; a running `Snug.app` holds the single-instance lock.** Quit it gracefully and re-run `--legs=desktop`. (2026-08-27)

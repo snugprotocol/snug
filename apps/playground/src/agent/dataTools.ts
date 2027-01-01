@@ -88,7 +88,7 @@
 
 import type { AgentTool, ToolDef } from '@snugprotocol/adapters';
 import { dmlTargetTable, nonDataStatementReason, ownCapturable, renameDmlTarget, type ScratchAttachTable, type UserDb, type ScratchStatementResult } from '@snugprotocol/db';
-import { SCHEDULE_PROPOSALS_PER_RUN, SCHEDULE_PROPOSAL_SQL_MAX_CHARS, accessSqlSchema, findRecordCredential, type ScheduleProposalItem } from '@snugprotocol/protocol';
+import { SCHEDULE_PROPOSALS_PER_RUN, SCHEDULE_PROPOSAL_SQL_MAX_CHARS, accessSqlSchema, findRecordCredential, isoInstantSchema, type ScheduleProposalItem } from '@snugprotocol/protocol';
 import { getToolPrompt } from '@snugprotocol/knowledge';
 
 import { ACCESS_APP_MESSAGES, CHAT_DOOR, rowsWord } from '../access/copy.js';
@@ -356,9 +356,6 @@ const NOT_STAGED = [
 /** SQLite's names compare without case, ASCII only. */
 const sameName = (a: string, b: string): boolean => a.replace(/[A-Z]/g, (ch) => ch.toLowerCase()) === b.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 
-/** An ISO instant, as the card's strict reader re-admits `grantedAt` (`z.iso.datetime()`). */
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
-
 /**
  * Whether the access the plan ran under is STILL the one a card may bind to (G5-16 ii-7, SB-8): there,
  * live, and allowed at the same instant (a renewal keeps the id, so `grantedAt` too — S9). A stop, a
@@ -366,7 +363,8 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
  * a card that could only answer *ended* — and, with no instant, one the strict reader drops on reload.
  */
 async function stillPlannedUnder(db: UserDb, grantId: string, grantedAt: string): Promise<boolean> {
-  if (!ISO_INSTANT.test(grantedAt) || Number.isNaN(Date.parse(grantedAt))) return false;
+  // The rule the card's strict reader re-admits `grantedAt` with: what passes here survives a reload.
+  if (!isoInstantSchema.safeParse(grantedAt).success) return false;
   const { accessDeps, findAccessGrant, isLive } = await import('../access/grants.js');
   const found = findAccessGrant(db, grantId);
   return found !== undefined && found.grant.grantedAt === grantedAt && isLive(found.grant, accessDeps().now(), db);

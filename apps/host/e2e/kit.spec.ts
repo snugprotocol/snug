@@ -135,10 +135,25 @@ test.describe('the host kit served over http — the artifact shape', () => {
     page.on('dialog', (dialog) => void dialog.accept());
     await page.goto(`${KIT_URL}#/settings`);
     const file = await buildProbeUserFile();
-    await page
-      .locator('label.file-btn', { hasText: 'import snug file' })
-      .locator('input[type="file"]')
-      .setInputFiles({ name: 'probe.snug', mimeType: 'application/octet-stream', buffer: file });
+    // An import replaces the whole file, so the kit asks first (TASK-20261231-hardening S5) — in
+    // its own in-page dialog: a sandboxed frame has no native confirm. Declined, nothing is
+    // imported and the input is empty again, so the SAME file can be picked a second time (a
+    // browser fires no `change` for the file an input already holds).
+    const picker = page.locator('label.file-btn', { hasText: 'import snug file' }).locator('input[type="file"]');
+    const probe = { name: 'probe.snug', mimeType: 'application/octet-stream', buffer: file };
+    const ask = page.getByRole('dialog', { name: 'replace your snug data' });
+    await picker.setInputFiles(probe);
+    await expect(ask).toContainText('probe.snug');
+    await ask.getByRole('button', { name: 'keep my current data' }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(picker).toHaveValue('');
+    await page.goto(`${KIT_URL}#/`);
+    await expect(page.getByTestId('installed-tile').filter({ hasText: 'caps probe' })).toHaveCount(0);
+
+    await page.goto(`${KIT_URL}#/settings`);
+    await picker.setInputFiles(probe);
+    await ask.getByRole('button', { name: 'replace', exact: true }).click();
+    await expect(ask).toHaveCount(0);
 
     await page.goto(`${KIT_URL}#/`);
     // The file says mode:local + a BYOK key; the platform brain seat outranks it (AC3).

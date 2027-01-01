@@ -25,7 +25,7 @@
 import { z } from 'zod';
 
 import type { UserDb } from '@snugprotocol/db';
-import { ACCESS_WRITE_OUTCOMES, LIMITS, accessSqlSchema, accessTableNameSchema, type AccessWriteOutcome } from '@snugprotocol/protocol';
+import { ACCESS_WRITE_OUTCOMES, LIMITS, accessSqlSchema, accessTableNameSchema, isoInstantSchema, type AccessWriteOutcome } from '@snugprotocol/protocol';
 
 import { ACCESS_WRITE_FAILED_WHYS, writeChatApproved, type AccessWriteFailedWhy, type ChatAccessCaller } from '../access/chatWrite.js';
 import { readerGeneration } from '../access/grants.js';
@@ -76,7 +76,7 @@ const persistedSchema = z
     appId: appIdSchema,
     target: z.strictObject({
       grantId: z.uuid(),
-      grantedAt: z.iso.datetime(),
+      grantedAt: isoInstantSchema,
       sourceAppId: appIdSchema,
       table: accessTableNameSchema,
     }),

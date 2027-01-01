@@ -4,7 +4,7 @@ Welcome. This project runs an unusual, documented engineering process — readin
 
 ## Dev setup
 
-Node **>= 20** and pnpm **9** (the repo pins `packageManager: pnpm@9` — `corepack enable` gets you the right one). Then:
+Node **>= 22.23.4** (CI runs the newest 22) and pnpm **9** (the repo pins `packageManager: pnpm@9` — `corepack enable` gets you the right one). Then:
 
 ```bash
 pnpm install

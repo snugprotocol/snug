@@ -382,8 +382,10 @@ export function App(): ReactElement {
           running app — app-level because a chat beside an app lives on more than one route,
           and its turn outlives the view (ADR-0062). Never the app's live host. */}
       <RehearsalHost />
-      {/* Desktop .snug open-with confirm (W2b): app-level for the same reason as the
-          wizard — an OS open event can arrive on any route. Renders nothing on web. */}
+      {/* The replace-your-file confirm: a desktop `.snug` open-with (W2b) and Settings'
+          "import snug file" on every platform (TASK-20261231-hardening S5). App-level because
+          an OS open event can arrive on any route, and because a Settings import's failure
+          after the confirm must outlive the Settings card. Renders nothing until asked. */}
       <OpenUserFileConfirmDialog />
       {/* A received bundle asks to be previewed from a non-React caller (the open
           seam, the Settings picker); this navigates and clears the request (ADR-0063). */}
@@ -419,9 +421,11 @@ function SharedOpenNavigator(): null {
 }
 
 /**
- * The `.snug` open-with replace prompt (TASK-20260812 Decision 8): a platform open
- * event already passed the extension + sqlite-magic gates before this parks — the
- * dialog's only job is the explicit user decision. Never a silent import.
+ * The replace-your-file prompt (TASK-20260812 Decision 8; Settings' import since
+ * TASK-20261231-hardening S5): the file already proved to be a user file before this
+ * parks — a platform open event through the extension + magic gates, a Settings pick
+ * through the sniff — so the dialog's only job is the explicit user decision. Never a
+ * silent import.
  */
 export function OpenUserFileConfirmDialog(): ReactElement | null {
   const pending = useStore(openUserFileConfirmStore);

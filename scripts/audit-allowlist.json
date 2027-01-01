@@ -9,6 +9,46 @@
       "reason": "Tauri 2's gtk-0.18 Linux stack pins glib 0.18.5 (via gdk 0.18.2); the fix is in glib 0.20. Re-checked 2026-10-09 on crates.io: gtk 0.19 (glib ^0.22) exists upstream, but the newest tauri 2.12.2 / tao 0.37.1 / wry 0.57.0 (and tauri 3.0.0-alpha.4) still require gtk ^0.18, so Snug cannot take it yet. Snug ships a macOS DMG only — Linux is compiled in the CI workspace leg but never released. The finding is local Iterator unsoundness, not a remotely reachable path.",
       "task": "TASK-20261008-p0-clearance (re-dated; first decided by TASK-20260824-dependabot-triage)",
       "reviewBy": "2027-02-28"
+    },
+    {
+      "ghsa": "GHSA-5gmw-xhrv-c9v3",
+      "package": "tinypool",
+      "class": "build/dev-only",
+      "reason": "Not in a shipped artifact: `pnpm why tinypool -r` shows one parent, vitest 3.2.7 (a dev dependency; wrangler, also dev, reaches the same copy), and no built app holds it. No fix inside vitest 3: 3.2.7 is its newest release and asks for ^1.1.1, whose newest is 1.1.1, while the fix is in tinypool 2. vitest 4 does not use tinypool; that upgrade is its own task (queued in docs/next-steps/process-and-tests.md, 2026-12-31). The advisory turns a prototype pollution that already exists in the process that starts the workers into code execution in them: here the test runner, on a developer machine or in CI. Fixed in 2.1.1.",
+      "task": "TASK-20261231-hardening",
+      "reviewBy": "2027-02-28"
+    },
+    {
+      "ghsa": "GHSA-85c8-ppgw-ccpr",
+      "package": "tinypool",
+      "class": "build/dev-only",
+      "reason": "Not in a shipped artifact: `pnpm why tinypool -r` shows one parent, vitest 3.2.7 (a dev dependency; wrangler, also dev, reaches the same copy), and no built app holds it. No fix inside vitest 3: 3.2.7 is its newest release and asks for ^1.1.1, whose newest is 1.1.1, while the fix is in tinypool 2. vitest 4 does not use tinypool; that upgrade is its own task (queued in docs/next-steps/process-and-tests.md, 2026-12-31). The advisory needs Object.prototype.filename to be polluted already in the process that calls pool.run() with options: here the test runner. Fixed in 2.1.2.",
+      "task": "TASK-20261231-hardening",
+      "reviewBy": "2027-02-28"
+    },
+    {
+      "ghsa": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "class": "runtime-reachable",
+      "reason": "Reachable in what Snug ships, and not fixed: packages/protocol, apps/playground and apps/server are pinned to zod 4.4.3 and parse outside input with it (app frames, imported files, bundles, model replies, server request bodies); ADR-0056, outcome of 2026-12-31, lists each boundary and the size cap before it. No fix inside this task's limits: the fix is in 4.6.6, and 4.6.6 and 4.6.7 count a string's .max(n) in code points, not UTF-16 units, so they admit strings that 4.4.3 refuses, and z.url() returns its text without tab, CR and LF. That changes what the protocol accepts and returns (C3), so the move is its own task (docs/next-steps/process-and-tests.md, 2026-12-31). The gate matches by GHSA, so this entry also covers the transitive copies, which are on fixed versions today (4.6.6 and 4.6.7).",
+      "task": "TASK-20261231-hardening",
+      "reviewBy": "2027-02-28"
+    },
+    {
+      "ghsa": "GHSA-42h4-gpjh-8xhf",
+      "package": "domutils",
+      "class": "build/dev-only",
+      "reason": "Reached only through astro 7.4.14 > svgo 4.1.0 > css-select 6.0.0, in the static site build. Not run there: astro imports svgo only inside `svgoOptimizer`, which apps/website/astro.config.mjs does not configure, and no source or built app names domutils. svgo also passes css-select its own removeSubsets, not the one in domutils. Fixed in domutils 4.1.0; svgo 4.1.0 (the newest) asks for css-select ^6, which asks for domutils ^3.2.2. Take the first svgo on css-select 7.",
+      "task": "TASK-20261231-hardening",
+      "reviewBy": "2027-02-28"
+    },
+    {
+      "ghsa": "GHSA-67qx-9g9r-35qr",
+      "package": "domutils",
+      "class": "build/dev-only",
+      "reason": "Reached only through astro 7.4.14 > svgo 4.1.0 > css-select 6.0.0, in the static site build. Not run there: astro imports svgo only inside `svgoOptimizer`, which apps/website/astro.config.mjs does not configure, and no source or built app names domutils. Neither svgo nor css-select calls getFeed. Fixed in domutils 4.1.0; svgo 4.1.0 (the newest) asks for css-select ^6, which asks for domutils ^3.2.2. Take the first svgo on css-select 7.",
+      "task": "TASK-20261231-hardening",
+      "reviewBy": "2027-02-28"
     }
   ]
 }

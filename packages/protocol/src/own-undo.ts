@@ -42,6 +42,7 @@ import {
   type AccessLogVia,
   type AccessWriteAuthority,
 } from './access.js';
+import { isoInstantSchema as isoInstant } from './instant.js';
 import { SCHEDULE_ID_MAX_CHARS } from './schedule.js';
 
 /** Who let an own write happen: the user's approval of one change, or a schedule's standing authority over its own app's data. */
@@ -71,7 +72,6 @@ export const OWN_UNDO_ROW_MAX_BYTES = 256 * 1024;
 
 /** A run or task id, under the scheduler's own id bound. */
 const scheduleIdSchema = z.string().min(1).max(SCHEDULE_ID_MAX_CHARS);
-const isoInstant = z.iso.datetime();
 
 /**
  * A schedule's change names the task whose authority made it — its bucket's name — and the user's

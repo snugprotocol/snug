@@ -31,6 +31,7 @@
 import { z } from 'zod';
 import { ACCESS_WRITE_MAX_ROWS, uuidV4Schema } from './access.js';
 import { CONNECTION_SLOT_RULE } from './connection-requirement.js';
+import { isoInstantSchema as isoInstant } from './instant.js';
 import {
   DML_PREFIX_RULE,
   FORBIDDEN_TOKEN_RULE,
@@ -203,8 +204,6 @@ export type FetchedOutcome = (typeof FETCHED_OUTCOMES)[number];
 /** `HH:MM`, 24-hour, zero-padded — what the editor writes and the cron compiler reads. */
 const TIME_RULE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
-/** `new Date().toISOString()` shape — `z.iso.datetime()` refuses offsets, so a stored instant is always UTC. */
-const isoInstant = z.iso.datetime();
 const isoDate = z.iso.date();
 const id = z.string().min(1).max(SCHEDULE_ID_MAX_CHARS);
 const appId = z.string().min(1).max(SCHEDULE_ID_MAX_CHARS);

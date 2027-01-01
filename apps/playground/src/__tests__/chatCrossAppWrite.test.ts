@@ -945,6 +945,13 @@ describe('G5-16 (ii-7, SB-8) the card binds to the plan’s grantedAt; an access
     expect(h.staged[0]!.target.grantedAt).toBe(FAKE_GRANTED_AT);
   });
 
+  it('an access whose grantedAt carries no seconds — valid in every stored record — still gets its card', async () => {
+    const h = fakeHarness({ plan: { ok: true, changes: 1, table: 'transactions', grantedAt: '2026-10-12T08:00Z' } });
+    db.putAccessGrant({ ...db.getAccessGrant(G_LEDGER)!, grantedAt: '2026-10-12T08:00Z' });
+    await propose(h, { statements: [UPDATE_TX] });
+    expect(h.staged.map((card) => card.target.grantedAt)).toEqual(['2026-10-12T08:00Z']);
+  });
+
   it('G5-16 the access revoked INSIDE the plan → Error: …ended…; onAccessWriteProposal never called, nothing staged', async () => {
     const h = fakeHarness({
       onPlan: async () => {

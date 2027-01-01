@@ -135,6 +135,8 @@ test.describe('A1 — the hosted artifact runtime (faked on the built page)', ()
     await page.goto(`${KIT_URL}#/settings`);
     page.on('dialog', (dialog) => void dialog.accept());
     await page.locator('label.file-btn', { hasText: 'import snug file' }).locator('input[type="file"]').setInputFiles({ name: 'probe.snug', mimeType: 'application/octet-stream', buffer: file });
+    // An import replaces the whole file, so the kit asks first, in its own in-page dialog (TASK-20261231-hardening S5).
+    await page.getByRole('dialog', { name: 'replace your snug data' }).getByRole('button', { name: 'replace', exact: true }).click();
     await page.goto(`${KIT_URL}#/`);
     await page.getByTestId('installed-tile').filter({ hasText: 'caps probe' }).locator('a.tile-link').click();
     const app = appFrame(page);

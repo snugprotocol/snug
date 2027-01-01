@@ -21,7 +21,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createMemoryBackend, openUserDb, type PersistenceBackend } from '@snugprotocol/db';
-import { USERDB_FILE } from '@snugprotocol/protocol';
+import { USERDB_FILE, USERDB_LIMITS } from '@snugprotocol/protocol';
 
 import type { SnugPlatform } from '../platform/platform.js';
 import { locateWasm } from './userdbTestHelper.js';
@@ -118,8 +118,8 @@ describe('finding 5 — import failures on the open-file path surface something'
     const harness = await fresh(backend);
     expect(await bootAndSettle(harness)).toBe('ready');
 
-    // Past the 5 MiB import cap, with a valid header so it clears the magic gate.
-    const huge = new Uint8Array(6 * 1024 * 1024);
+    // One byte past the import cap, with a valid header so it clears the magic gate.
+    const huge = new Uint8Array(USERDB_LIMITS.MAX_USERDB_BYTES + 1);
     huge.set(SQLITE_MAGIC);
 
     harness.openFile.registerPlatformOpenFile();
@@ -130,7 +130,7 @@ describe('finding 5 — import failures on the open-file path surface something'
     harness.openFile.resolveOpenUserFileConfirm(true);
 
     await vi.waitFor(() => {
-      expect(harness.openFile.openUserFileErrorStore.get()).not.toBeNull();
+      expect(harness.openFile.openUserFileErrorStore.get()).toMatch(/cap is/);
     }, 15_000);
   });
 });
