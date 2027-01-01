@@ -356,7 +356,7 @@ const NOT_STAGED = [
 /** SQLite's names compare without case, ASCII only. */
 const sameName = (a: string, b: string): boolean => a.replace(/[A-Z]/g, (ch) => ch.toLowerCase()) === b.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 
-/** An ISO instant, as the card's strict reader re-admits `grantedAt` (`z.iso.datetime()`). */
+/** An ISO instant, as the card's strict reader re-admits `grantedAt` (the protocol's `isoInstantSchema`). */
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
 /**

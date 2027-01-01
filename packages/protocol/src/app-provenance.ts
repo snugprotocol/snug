@@ -11,10 +11,11 @@
  */
 
 import { z } from 'zod';
+import { isoInstantSchema } from './instant.js';
 
 export const appProvenanceSchema = z.strictObject({
   imported: z.literal(true),
   /** When the import that brought it landed (ISO instant, UTC). */
-  at: z.iso.datetime(),
+  at: isoInstantSchema,
 });
 export type AppProvenance = z.infer<typeof appProvenanceSchema>;

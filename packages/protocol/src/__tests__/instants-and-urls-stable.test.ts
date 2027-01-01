@@ -1,14 +1,21 @@
-// TASK-20261231-hardening S3 (AC 4) — what a newer zod must not change here.
+// TASK-20261231-hardening S3 (AC 4) — what a newer zod would change on the wire and at rest.
 //
-// Both tables were measured on zod 4.4.3, the version every published schema and every stored
-// record was written under, and written before the floor moved to ^4.6.6.
+// Every row was measured on zod 4.4.3, the version every published schema and every stored record
+// was written under. zod stays at 4.4.3, exactly, because three things differ on zod 4.6, and
+// each is an accepted set or a stored value (C3):
 //
-//  - INSTANTS. zod 4.5 made the seconds mandatory in `z.iso.datetime()`. That refuses
-//    `2026-01-01T10:00Z`, which every seat below admits, and it changes the pattern in
-//    `schemas/access-response.json`, a published schema (C3). The table holds the admitted and the
-//    refused set at one seat of each module that declares an instant, the wire seat first.
-//  - URLS. zod 4.5 deletes every tab, CR and LF from a URL it returns. The table holds the parse
-//    output of every `z.url()` seat in `auth-schema.ts` and `connection-requirement.ts`.
+//  - STRING CAPS. `.max(n)` counts Unicode code points, not UTF-16 code units, so every capped
+//    string seat admits up to twice the text: a family emoji (11 units, 7 code points) passes an
+//    `iconEmoji` capped at 8. The schema files do not change, so nothing else notices.
+//  - INSTANTS. `z.iso.datetime()` makes the seconds mandatory. That refuses `2026-01-01T10:00Z`
+//    and changes the pattern in `schemas/access-response.json`. The seats no longer call it: they
+//    share `instant.ts`, whose rule is written out, so this one holds on either zod.
+//  - URLS. `z.url()` deletes every tab, CR and LF from the text it returns (the safer output: on
+//    4.4.3 `https://good.example` + LF + `@evil.example/` is kept as written and reaches
+//    evil.example), and the https seats then count their 300 characters after the deletion.
+//
+// A red row here after a zod move is that move changing the protocol: it goes through SPEC_SYNC
+// with its own task, never through a dependency bump.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -31,6 +38,45 @@ import {
 } from '../index.js';
 
 const srcDir = join(__dirname, '..');
+const repoRoot = join(srcDir, '..', '..', '..');
+
+describe('zod is one exact version for every package that builds a schema', () => {
+  it('a range would let a fresh install (the WhatsApp helper tree reads this one) take a zod that moves the rows below', () => {
+    const pinned = ['packages/protocol', 'apps/playground', 'apps/server'].map((dir) => {
+      const manifest = JSON.parse(readFileSync(join(repoRoot, dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+      return manifest.dependencies.zod;
+    });
+    expect(pinned).toEqual(['4.4.3', '4.4.3', '4.4.3']);
+  });
+});
+
+// ---------------------------------------------------------------------------- string caps
+
+const BOOK = '\u{1F4D2}'; // one code point, two UTF-16 code units
+const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}'; // seven code points, eleven code units
+
+const announce = (over: Record<string, unknown>): boolean => parseFrame({ v: PROTOCOL_VERSION, type: FRAME_TYPES.announce, appId: 'a', displayName: 'X', ...over }).ok;
+const hostEvent = (event: string): boolean => parseFrame({ v: PROTOCOL_VERSION, type: FRAME_TYPES.hostEvent, event }).ok;
+
+describe('a string cap counts UTF-16 code units, as on zod 4.4.3', () => {
+  it('the fixtures are the lengths they say', () => {
+    expect([BOOK.length, [...BOOK].length, FAMILY.length, [...FAMILY].length]).toEqual([2, 1, 11, 7]);
+  });
+
+  it.each([
+    ['snug:app-announce iconEmoji, cap 8: eight units', announce({ iconEmoji: BOOK.repeat(4) }), true],
+    ['snug:app-announce iconEmoji, cap 8: a family emoji, 7 code points in 11 units', announce({ iconEmoji: FAMILY }), false],
+    ['snug:app-announce iconEmoji, cap 8: 5 code points in 10 units', announce({ iconEmoji: BOOK.repeat(5) }), false],
+    ['snug:app-announce displayName, cap 80: 80 units', announce({ displayName: BOOK.repeat(40) }), true],
+    ['snug:app-announce displayName, cap 80: 41 code points in 82 units', announce({ displayName: BOOK.repeat(41) }), false],
+    ['snug:host-event event, cap 64: 64 units', hostEvent(BOOK.repeat(32)), true],
+    ['snug:host-event event, cap 64: 33 code points in 66 units', hostEvent(BOOK.repeat(33)), false],
+    ['authSpecHints providerName, cap 120: 120 units', authSpecHintsSchema.safeParse({ providerName: BOOK.repeat(60) }).success, true],
+    ['authSpecHints providerName, cap 120: 61 code points in 122 units', authSpecHintsSchema.safeParse({ providerName: BOOK.repeat(61) }).success, false],
+  ])('%s → %j', (_seat, admitted, expected) => {
+    expect(admitted).toBe(expected);
+  });
+});
 
 // ------------------------------------------------------------------------------- instants
 
@@ -45,7 +91,7 @@ const INSTANTS: ReadonlyArray<readonly [unknown, boolean]> = [
   ['2026-01-01T10:00:00.123456789Z', ADMITTED],
   ['2024-02-29T00:00:00Z', ADMITTED],
   ['9999-12-31T23:59:59.999Z', ADMITTED],
-  // No seconds: admitted today, refused by `z.iso.datetime()` from zod 4.5.
+  // No seconds: admitted, where `z.iso.datetime()` refuses them on zod 4.6.
   ['2026-01-01T10:00Z', ADMITTED],
   ['2000-02-29T00:00Z', ADMITTED],
   ['0000-01-01T00:00Z', ADMITTED],
@@ -115,7 +161,7 @@ const INSTANT_SEATS: Record<string, (instant: unknown) => boolean> = {
   'schedule.ts: the scheduler state’s watermark': (instant) => schedulerStateSchema.safeParse({ watermark: instant, daily: { date: '2026-01-01', ai: 0, net: 0 } }).success,
 };
 
-describe('an instant is admitted and refused as on zod 4.4.3 (AC 4a)', () => {
+describe('an instant is admitted and refused as z.iso.datetime() did on zod 4.4.3 (AC 4a)', () => {
   for (const [seat, admits] of Object.entries(INSTANT_SEATS)) {
     it.each(INSTANTS)(`${seat} · %j → %j`, (instant, admitted) => {
       expect(admits(instant)).toBe(admitted);
@@ -237,7 +283,7 @@ const URLS: ReadonlyArray<readonly [unknown, Expected, Expected]> = [
   ['  https://example.com/a  ', 'https://example.com/a', 'https://example.com/a'],
   ['\thttps://example.com/a\n', 'https://example.com/a', 'https://example.com/a'],
   ['https://example.com/a\r\n', 'https://example.com/a', 'https://example.com/a'],
-  // A tab, CR or LF inside: returned as written on zod 4.4.3.
+  // A tab, CR or LF inside: returned as written (on zod 4.6: deleted).
   ['https://exa\tmple.com/a', SAME, SAME],
   ['https://exa\nmple.com/a', SAME, SAME],
   ['https://exa\rmple.com/a', SAME, SAME],
@@ -251,7 +297,7 @@ const URLS: ReadonlyArray<readonly [unknown, Expected, Expected]> = [
   ['https://example.com/a\u0000b', SAME, SAME],
   ['\u0000https://example.com/', SAME, SAME],
   ['https://example.com/\u0001', SAME, SAME],
-  // The https seats' cap of 300 characters, counted after the trim.
+  // The https seats' cap of 300 characters, counted after the trim (on zod 4.6: and after the deletion).
   [long(300), SAME, SAME],
   [long(301), SAME, REFUSED],
   [`  ${long(300)}\n`, long(300), long(300)],

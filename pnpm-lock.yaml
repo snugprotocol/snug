@@ -236,7 +236,7 @@ importers:
         specifier: ^1.13.0
         version: 1.14.1
       zod:
-        specifier: ^4
+        specifier: 4.4.3
         version: 4.4.3
     devDependencies:
       '@playwright/test':
@@ -297,7 +297,7 @@ importers:
         specifier: ^6.8.4
         version: 6.8.4
       zod:
-        specifier: ^4
+        specifier: 4.4.3
         version: 4.4.3
     devDependencies:
       '@types/better-sqlite3':
@@ -407,7 +407,7 @@ importers:
   packages/protocol:
     dependencies:
       zod:
-        specifier: ^4
+        specifier: 4.4.3
         version: 4.4.3
 
   packages/runner:

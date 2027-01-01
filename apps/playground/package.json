@@ -25,7 +25,7 @@
     "react-dom": "^18",
     "react-router": "^7.18.5",
     "sql.js": "^1.13.0",
-    "zod": "^4"
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@playwright/test": "^1.50.0",

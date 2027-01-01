@@ -1,10 +1,11 @@
 // TASK-20261231-hardening S3 (AC 4a) — the fifth seat that declares an instant: a persisted
 // cross-app card's `target.grantedAt` (`agent/accessWriteCard.ts`).
 //
-// Measured on zod 4.4.3 and written before the floor moved to ^4.6.6: zod 4.5 made the seconds
-// mandatory in `z.iso.datetime()`, so a card stored with `…T10:00Z` would be dropped on reload.
-// The full table is the protocol's (`instants-and-urls-stable.test.ts`); this one holds the rows
-// that tell the two zods apart, at this seat.
+// Measured on zod 4.4.3. On zod 4.6 `z.iso.datetime()` makes the seconds mandatory, so a card
+// stored with `…T10:00Z` would be dropped on reload; the seat shares the protocol's
+// `isoInstantSchema`, whose rule does not follow the installed zod. The full table is the
+// protocol's (`instants-and-urls-stable.test.ts`); this one holds the rows that tell the two zods
+// apart, at this seat.
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -28,7 +29,7 @@ const INSTANTS: ReadonlyArray<readonly [unknown, boolean]> = [
   ['2026-10-12T09:00:00Z', ADMITTED],
   ['2026-10-12T09:00:00.123456789Z', ADMITTED],
   ['2024-02-29T00:00:00Z', ADMITTED],
-  // No seconds: admitted today, refused by `z.iso.datetime()` from zod 4.5.
+  // No seconds: admitted, where `z.iso.datetime()` refuses them on zod 4.6.
   ['2026-10-12T09:00Z', ADMITTED],
   ['2000-02-29T00:00Z', ADMITTED],
   ['2026-10-12T09:00:00+00:00', REFUSED],
