@@ -233,6 +233,116 @@ describe('importUserFile under the host platform strips snug_secrets before adop
   });
 });
 
+// TASK-20261231-hardening S5 (AC 10, C1). Settings renders while the database is `corrupt`,
+// and the kit has a backend to write to, so "import snug file" reaches the RESTORE path —
+// which writes the picked bytes raw, with none of `importUserFile`'s stripping. Where no
+// credential can be used that path is refused, before any prompt and in the writer itself;
+// the way in is "start fresh", then the ordinary import, which strips. The positive twin —
+// a restore that keeps the backup's secrets where they have a use — is the restore test in
+// `settingsImportConfirm.test.tsx`.
+describe('a restore under the host platform never brings a file’s secrets in (C1)', () => {
+  const SECRET = 'sk-ant-must-never-be-restored-into-the-kit';
+
+  async function backupWithSecret(): Promise<Uint8Array> {
+    const opened = await openUserDb({ backend: createMemoryBackend(), locateWasm, persistDebounceMs: 1 });
+    if (opened.status !== 'ok') throw new Error('donor open failed');
+    opened.userDb.installApp({ displayName: 'From The Backup', html: '<html>backup</html>' });
+    opened.userDb.setSecret('byok:anthropic', SECRET);
+    const bytes = await opened.userDb.exportUserDb({ includeSecrets: true });
+    await opened.userDb.close();
+    return bytes;
+  }
+
+  const asFile = (bytes: Uint8Array): File => new File([bytes.slice().buffer as ArrayBuffer], 'backup.snug');
+  const unreadable = { state: 'corrupt', quarantinedFile: 'user.snug.bak', message: 'unreadable' } as const;
+  const yourFileNote = (): string => section('your-file')?.querySelector('.error-note')?.textContent ?? '';
+
+  function pickImport(file: File): void {
+    const input = ([...(container?.querySelectorAll('label.file-btn') ?? [])] as HTMLElement[])
+      .find((label) => /^import snug file/.test(label.textContent ?? ''))
+      ?.querySelector<HTMLInputElement>('input[type="file"]');
+    if (input === null || input === undefined) throw new Error('no "import snug file" picker');
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    act(() => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  async function until(done: () => boolean, label: string): Promise<void> {
+    const deadline = Date.now() + 4_000;
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for: ${label}`);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+    }
+  }
+
+  it('host: Settings refuses a restore over unreadable data before any prompt, and writes nothing', async () => {
+    const backend = createMemoryBackend();
+    const g = await fresh(hostFixture({ userdbBackend: backend }));
+    const userdb = await import('../state/userdb.js');
+    const openFile = await import('../platform/openFile.js');
+    await render(<g.SettingsView />);
+    act(() => {
+      userdb.userDbStatusStore.set(unreadable);
+    });
+
+    pickImport(asFile(await backupWithSecret()));
+    await until(() => yourFileNote() !== '', 'the refusal');
+
+    expect(yourFileNote()).toMatch(/start fresh/);
+    expect(openFile.openUserFileConfirmStore.get(), 'a restore this host cannot make is never offered').toBeNull();
+    expect(backend.files.size, 'nothing reached the backend').toBe(0);
+  });
+
+  it('host: the open-file route refuses the same restore, with no prompt', async () => {
+    const backend = createMemoryBackend();
+    await fresh(hostFixture({ userdbBackend: backend }));
+    const userdb = await import('../state/userdb.js');
+    const openFile = await import('../platform/openFile.js');
+    userdb.userDbStatusStore.set(unreadable);
+    const confirm = vi.fn(async () => true);
+
+    await openFile.dispatchOpenedSnugFile(await backupWithSecret(), '/Users/g/backup.snug', confirm);
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(openFile.openUserFileErrorStore.get()).toMatch(/start fresh/);
+    expect(backend.files.size).toBe(0);
+  });
+
+  it('host: restoreUserDbFromBytes itself refuses — no caller can write a file’s secrets raw', async () => {
+    const backend = createMemoryBackend();
+    await fresh(hostFixture({ userdbBackend: backend }));
+    const userdb = await import('../state/userdb.js');
+    userdb.userDbStatusStore.set(unreadable);
+
+    await expect(userdb.restoreUserDbFromBytes(await backupWithSecret())).rejects.toThrow(/start fresh/);
+
+    expect(backend.files.size).toBe(0);
+    expect(userdb.userDbStatusStore.get().state).toBe('corrupt');
+  });
+
+  it('host: a Settings import the user confirmed still loses every secret — a byte scan finds no trace', async () => {
+    const g = await fresh(hostPlatform());
+    const openFile = await import('../platform/openFile.js');
+    await render(<g.SettingsView />);
+
+    pickImport(asFile(await backupWithSecret()));
+    await until(() => openFile.openUserFileConfirmStore.get() !== null, 'the replace prompt');
+    expect(g.db.listApps(), 'nothing imports before the user decides').toEqual([]);
+    act(() => {
+      openFile.resolveOpenUserFileConfirm(true);
+    });
+    await until(() => g.db.listApps().length === 1, 'the import');
+
+    expect(g.db.listApps()[0]?.displayName).toBe('From The Backup');
+    expect(g.db.listSecretKeys()).toEqual([]);
+    const adopted = await g.db.exportUserDb({ includeSecrets: true });
+    expect(new TextDecoder('latin1').decode(adopted)).not.toContain(SECRET);
+  });
+});
+
 describe('the share-link route under the host platform (the relay is unreachable)', () => {
   it('host: /s/:id renders no shared-link view', async () => {
     const g = await fresh(hostPlatform());
