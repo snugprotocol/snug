@@ -6,3 +6,6 @@
 {"at":"2027-01-01T02:34:36.645Z","slice":8,"commit":"01c27c740e26","tree":"01c27c740e26","command":"G=$(cargo tree --locked --target all --prefix none --manifest-path apps/desktop/src-tauri/Cargo.toml) && echo \"$G\" | grep -q \"^tauri-plugin-updater v\" && ! echo \"$G\" | grep -q \"^zip v\"","exit":0,"seconds":0.5}
 {"at":"2027-01-01T02:34:37.127Z","slice":8,"commit":"01c27c740e26","tree":"01c27c740e26","command":"test \"$(git diff --numstat 0eddb2bc 3fb16894 -- apps/desktop/src-tauri/Cargo.lock | cut -f1,2 | tr '\\t' ' ')\" = \"0 33\"","exit":0,"seconds":0}
 {"at":"2027-01-01T02:34:37.166Z","slice":8,"commit":"01c27c740e26","tree":"01c27c740e26","command":"cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml","exit":0,"seconds":1.3}
+{"at":"2027-01-01T02:36:36.501Z","slice":1,"commit":"795715952c41","tree":"795715952c41","command":"pnpm run check-overrides","exit":0,"seconds":0.2}
+{"at":"2027-01-01T02:36:36.716Z","slice":1,"commit":"795715952c41","tree":"795715952c41","command":"pnpm run check-brain","exit":0,"seconds":48}
+{"at":"2027-01-01T02:37:24.733Z","slice":1,"commit":"795715952c41","tree":"795715952c41","command":"pnpm exec turbo run test --force --filter=desktop --filter=host --filter=host-mcp --filter=playground --filter=server --filter=whatsapp-sidecar","exit":0,"seconds":80.6}
