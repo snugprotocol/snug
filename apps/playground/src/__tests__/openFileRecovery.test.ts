@@ -130,7 +130,7 @@ describe('finding 5 — import failures on the open-file path surface something'
     harness.openFile.resolveOpenUserFileConfirm(true);
 
     await vi.waitFor(() => {
-      expect(harness.openFile.openUserFileErrorStore.get()).not.toBeNull();
+      expect(harness.openFile.openUserFileErrorStore.get()).toMatch(/cap is/);
     }, 15_000);
   });
 });

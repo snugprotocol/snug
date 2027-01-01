@@ -269,7 +269,10 @@ export function userDbReplaceRefusal(): string | undefined {
  * backend and re-runs the SAME boot open over them, with every magic/version/quarantine
  * guard. THE BACKUP IS TRIED IN MEMORY FIRST (`backupProblem`): one that is damaged, or from a
  * newer Snug, is refused with nothing written. Written first, a too-new one would leave the
- * database `unsupported`, which no later pick may replace — a rescue that locks the user out. What it does NOT apply is the import's reconciliation and secret
+ * database `unsupported`, which no later pick may replace — a rescue that locks the user out.
+ * LIMIT: a passphrase-protected backup cannot be read without its secret, so the trial answers
+ * `locked` and it is written unproven; a protected AND too-new one still ends in that state
+ * (queued in docs/next-steps/security.md, 2026-12-31). What it does NOT apply is the import's reconciliation and secret
  * stripping — the bytes are the user's own backup, adopted whole — which is why
  * `userDbReplaceRefusal` is checked HERE, in the writer, and not only by the callers.
  *
@@ -317,7 +320,7 @@ function assertRestorable(): void {
   const refusal = userDbReplaceRefusal();
   if (refusal !== undefined) throw new Error(refusal);
   if (!userDbNeedsRestore()) {
-    throw new Error('restoreUserDbFromBytes: the database is not in a failed state — use importUserFile');
+    throw new Error('your Snug data is not in a failed state, so nothing was restored — pick the file again to import it');
   }
 }
 

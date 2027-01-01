@@ -455,6 +455,7 @@ describe('the database could not open (AC 10): `corrupt` restores through Settin
     const backend = createMemoryBackend();
     const g = await booted(backend, torn());
     await renderApp(g);
+    const before = stored(backend);
 
     pick(fileOf(torn(), 'also-torn.snug'));
     await settleUntil(() => restoreDialog() !== null, 'the restore dialog');
@@ -463,6 +464,19 @@ describe('the database could not open (AC 10): `corrupt` restores through Settin
     await settleUntil(() => g.openFile.openUserFileErrorStore.get() !== null, 'the failure', 10_000);
     expect(g.openFile.openUserFileErrorStore.get()).toMatch(/still could not be opened/);
     expect(g.userdb.userDbStatusStore.get().state).not.toBe('ready');
+    expectUnwritten(backend, before);
+  });
+
+  it('a database that opens while the backup is being tried is left alone', async () => {
+    const backend = createMemoryBackend();
+    const g = await booted(backend, torn());
+    const before = stored(backend);
+
+    const restoring = g.userdb.restoreUserDbFromBytes(await donorBytes('Rescued App'));
+    g.userdb.userDbStatusStore.set({ state: 'ready' });
+
+    await expect(restoring).rejects.toThrow(/not in a failed state/);
+    expectUnwritten(backend, before);
   });
 
   it('a backup written by a newer Snug is refused before anything is written, so an older backup can still be restored', async () => {
