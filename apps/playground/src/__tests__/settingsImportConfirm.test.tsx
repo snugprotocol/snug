@@ -41,8 +41,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 // Each test renders the whole app, and several run the real boot open and a real restore.
 // Every wait below is on a condition with its own deadline, which names what it waited for;
-// the test's own limit only has to sit above those.
-vi.setConfig({ testTimeout: 40_000 });
+// the test's own limit only has to sit above those, so a failure says which wait it was.
+vi.setConfig({ testTimeout: 30_000 });
 
 const SQLITE_MAGIC = new TextEncoder().encode('SQLite format 3\0');
 const SECRET = 'sk-ant-a-backup-keeps-its-own-key';
@@ -84,7 +84,11 @@ function tooLarge(): Uint8Array {
 
 /** A healthy file from a newer Snug: the donor with its schema version raised. */
 async function tooNew(): Promise<Uint8Array> {
-  const initSqlJs = (await import('sql.js')).default;
+  // @ts-expect-error -- the playground carries sql.js but not its typings (only @snugprotocol/db does); the shape used is stated below.
+  const untyped: { default: unknown } = await import('sql.js');
+  const initSqlJs = untyped.default as (config: { locateFile: () => string }) => Promise<{
+    Database: new (bytes: Uint8Array) => { run(sql: string): void; export(): Uint8Array; close(): void };
+  }>;
   const SQL = await initSqlJs({ locateFile: locateWasm });
   const db = new SQL.Database(await donorBytes('From The Future'));
   db.run('PRAGMA user_version = 9999');
@@ -176,7 +180,7 @@ async function settle(): Promise<void> {
   });
 }
 
-async function settleUntil(done: () => boolean, label: string, ms = 8_000): Promise<void> {
+async function settleUntil(done: () => boolean, label: string, ms = 5_000): Promise<void> {
   const deadline = Date.now() + ms;
   for (;;) {
     if (done()) return;
@@ -437,7 +441,7 @@ describe('the database could not open (AC 10): `corrupt` restores through Settin
     pick(backup);
     await settleUntil(() => restoreDialog() !== null, 'the restore dialog, for the same file');
     click(restoreDialog(), /restore from this file/);
-    await settleUntil(() => g.userdb.userDbStatusStore.get().state === 'ready', 'the restore', 20_000);
+    await settleUntil(() => g.userdb.userDbStatusStore.get().state === 'ready', 'the restore', 10_000);
 
     const db = await g.userdb.getUserDb();
     expect(appNames(db)).toEqual(['Rescued App']);
@@ -456,7 +460,7 @@ describe('the database could not open (AC 10): `corrupt` restores through Settin
     await settleUntil(() => restoreDialog() !== null, 'the restore dialog');
     click(restoreDialog(), /restore from this file/);
 
-    await settleUntil(() => g.openFile.openUserFileErrorStore.get() !== null, 'the failure', 20_000);
+    await settleUntil(() => g.openFile.openUserFileErrorStore.get() !== null, 'the failure', 10_000);
     expect(g.openFile.openUserFileErrorStore.get()).toMatch(/still could not be opened/);
     expect(g.userdb.userDbStatusStore.get().state).not.toBe('ready');
   });
