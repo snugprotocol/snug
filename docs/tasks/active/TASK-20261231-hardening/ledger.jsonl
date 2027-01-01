@@ -16,3 +16,13 @@
 {"at":"2027-01-01T03:10:09.763Z","slice":2,"commit":"3565e048cebe","tree":"3565e048cebe","command":"pnpm run check-deploy-relay","exit":0,"seconds":0.2}
 {"at":"2027-01-01T03:10:09.952Z","slice":2,"commit":"3565e048cebe","tree":"3565e048cebe","command":"pnpm --filter website build","exit":0,"seconds":2.1}
 {"at":"2027-01-01T03:10:12.052Z","slice":2,"commit":"3565e048cebe","tree":"3565e048cebe","command":"pnpm exec turbo run test --force --concurrency=2 --filter=website --filter=desktop --filter=host-mcp --filter=share-relay --filter=@snugprotocol/runner --filter=@snugprotocol/sdk","exit":0,"seconds":78.4}
+{"at":"2027-01-01T03:24:14.175Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm run check-overrides","exit":0,"seconds":0.2}
+{"at":"2027-01-01T03:24:14.361Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm run check-deploy-web","exit":1,"seconds":0.2}
+{"at":"2027-01-01T03:24:14.551Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm run check-deploy-relay","exit":0,"seconds":0.2}
+{"at":"2027-01-01T03:24:14.736Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm --filter website build","exit":0,"seconds":3.9}
+{"at":"2027-01-01T03:24:18.643Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm exec turbo run test --force --concurrency=2 --filter=website --filter=desktop --filter=host-mcp --filter=share-relay --filter=@snugprotocol/runner --filter=@snugprotocol/sdk","exit":0,"seconds":82.5}
+{"at":"2027-01-01T03:25:48.420Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm run check-overrides","exit":0,"seconds":0.2}
+{"at":"2027-01-01T03:25:48.624Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm run check-deploy-web","exit":1,"seconds":0.2}
+{"at":"2027-01-01T03:25:48.844Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm run check-deploy-relay","exit":0,"seconds":0.2}
+{"at":"2027-01-01T03:25:49.057Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm --filter website build","exit":0,"seconds":2.3}
+{"at":"2027-01-01T03:25:51.390Z","slice":2,"commit":"60636f67c808","tree":"60636f67c808","command":"pnpm exec turbo run test --force --concurrency=2 --filter=website --filter=desktop --filter=host-mcp --filter=share-relay --filter=@snugprotocol/runner --filter=@snugprotocol/sdk","exit":0,"seconds":70.6}
