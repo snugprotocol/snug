@@ -48,7 +48,12 @@ futures-util = "0.3"
 # `cargo check --lib` — and every release build — unable to compile the crate
 # while `cargo test` was never run to notice.
 tokio = { version = "1", default-features = false, features = ["net", "io-util"] }
-tauri-plugin-updater = "2"
+# Default features off (TASK-20261231-hardening S4a): they are `rustls-tls`, kept here by
+# name, and `zip`, which put an unused `zip` crate with a critical and a high advisory in
+# Cargo.lock. macOS unpacks its .app.tar.gz without that feature. A future Windows build
+# would need it back to read a zipped installer, and a future Linux build to read a
+# .tar.gz AppImage; neither is a shipped target (ADR-0021 D8).
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 tauri-plugin-process = "2"
 # ADR-0064 / TASK-20260904: the `snug://` scheme for share links. The plugin registers
 # CFBundleURLTypes at bundle time and delivers URLs through its own seat; a URL is data,
