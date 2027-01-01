@@ -12,7 +12,7 @@ import {
 } from '@snugprotocol/db';
 import { admitConnectionRequirement, type AdmissionChannel } from '@snugprotocol/auth';
 import { USERDB_FILE } from '@snugprotocol/protocol';
-import { getPlatform } from '../platform/platform.js';
+import { getPlatform, secretsUsable } from '../platform/platform.js';
 import { sqlJsEngineOptions } from '../run/sqlJsEngine.js';
 import { armDoorbell } from '../access/doorbell.js';
 import { resetAccessSession } from '../access/grants.js';
@@ -184,7 +184,7 @@ export async function unlockUserDb(secrets: ContainerSecrets): Promise<boolean> 
 }
 
 /**
- * Is the database in a state where the normal import path CANNOT run?
+ * Is the database in a state a BACKUP is the way out of?
  *
  * `importUserFile` starts by awaiting `getUserDb()`, and that promise deliberately
  * never resolves while the status is corrupt/unsupported/load-failed (F6: corruption
@@ -198,7 +198,48 @@ export function userDbNeedsRestore(): boolean {
   // unreadable — restore a backup", and offering that to someone who mistyped a
   // passphrase would coach them into overwriting perfectly good data with an older
   // copy. A locked file is healthy; the unlock screen owns it.
-  return state === 'corrupt' || state === 'unsupported' || state === 'load-failed';
+  //
+  // 'unsupported' is absent for the same reason (TASK-20261231-hardening AC 10): a file
+  // written by a newer Snug is HEALTHY, so "nothing to lose" would be false, and the db
+  // package's own message for it is "do not overwrite the file". `userDbReplaceRefusal`
+  // says so instead.
+  return state === 'corrupt' || state === 'load-failed';
+}
+
+/**
+ * WHY A PICKED FILE MAY NOT REPLACE THE DATABASE RIGHT NOW — one sentence for the user, or
+ * `undefined` when it may (TASK-20261231-hardening AC 10). The one table for every route
+ * that replaces the file with a picked one: the open-file seam, Settings' import, and
+ * `restoreUserDbFromBytes` itself, so a limit holds even for a caller that skipped the ask.
+ *
+ *   - `locked`: healthy and waiting for its secret; a backup is not the answer to a
+ *     mistyped passphrase.
+ *   - `unsupported`: healthy, from a newer Snug; overwriting it would destroy good data.
+ *   - `corrupt` / `load-failed` are the RESTORE states, and a restore writes the picked
+ *     bytes raw — none of `importUserFile`'s reconciliation, none of its secret stripping.
+ *     So it is refused where there is nothing to write to (web/OPFS: no direct-write seam),
+ *     and where no credential can be used (C1: the host kit — a file's `snug_secrets` would
+ *     go live in a store nothing reads). Both point at the route that does work there:
+ *     start fresh, then import, which reconciles and strips.
+ */
+export function userDbReplaceRefusal(): string | undefined {
+  const state = userDbStatusStore.get().state;
+  if (state === 'locked') return 'unlock this Snug file first, then open the one you want to import';
+  if (state === 'unsupported') {
+    return 'your Snug data was written by a newer version of Snug, so this copy will not replace it — update Snug to open it';
+  }
+  if (state !== 'corrupt' && state !== 'load-failed') return undefined;
+  const wayIn =
+    state === 'corrupt'
+      ? 'choose “start fresh” first, then import this file'
+      : 'put your Snug file back in place and try again';
+  if (getPlatform().userdbBackend === undefined) {
+    return `this copy of Snug cannot restore a backup while your data is unreadable — ${wayIn}`;
+  }
+  if (!secretsUsable()) {
+    return `this host cannot restore a backup while your data is unreadable, because a backup is restored whole and no saved key or token can be used here — ${wayIn}`;
+  }
+  return undefined;
 }
 
 /**
@@ -207,24 +248,24 @@ export function userDbNeedsRestore(): boolean {
  *
  * The ordinary import route is unavailable here by construction (see
  * `userDbNeedsRestore`), so this writes the backup bytes straight to the persistence
- * backend and re-runs the SAME boot open over them. Nothing is bypassed: the open
- * applies every magic/version/quarantine guard, so a bad backup lands back in a
- * failure state rather than being trusted.
+ * backend and re-runs the SAME boot open over them. The open applies every
+ * magic/version/quarantine guard, so a bad backup lands back in a failure state rather
+ * than being trusted. What it does NOT apply is the import's reconciliation and secret
+ * stripping — the bytes are the user's own backup, adopted whole — which is why
+ * `userDbReplaceRefusal` is checked HERE, in the writer, and not only by the callers.
  *
  * Throws (rather than silently doing nothing) when the db is healthy — a healthy db
  * must import through `importUserFile`, which arms the F15 endpoint re-confirmation.
  */
 export async function restoreUserDbFromBytes(bytes: Uint8Array): Promise<void> {
+  const refusal = userDbReplaceRefusal();
+  if (refusal !== undefined) throw new Error(refusal);
   if (!userDbNeedsRestore()) {
     throw new Error('restoreUserDbFromBytes: the database is not in a failed state — use importUserFile');
   }
+  // `userDbReplaceRefusal` already refused a platform with no backend; this is the type's proof.
   const backend = getPlatform().userdbBackend;
-  if (backend === undefined) {
-    // Web/OPFS: no direct-write seam is wired here. Say so plainly rather than hang.
-    throw new Error(
-      'this copy of Snug cannot restore a backup while the database is unreadable — open the app on a working file first',
-    );
-  }
+  if (backend === undefined) throw new Error('restoreUserDbFromBytes: no backend to write to');
   // Overwrite the stored file, then re-run the real open over the new bytes. The
   // sidecar identity harvest is scoped to one user-file identity (TASK-20260820).
   resetSidecarIdentitySession();

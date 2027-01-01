@@ -75,7 +75,6 @@ import {
   DROPBOX_TOKEN_SECRET,
   exportUserFile,
   hubOriginAvailable,
-  importUserFile,
   pushLocal,
   setSyncOrigin,
   useSyncStatus,
@@ -86,7 +85,14 @@ import { useBrain, useWebllmFlag, WEBLLM_FALLBACK_BANNER } from '../state/webllm
 import { getUserDb } from '../state/userdb.js';
 import { downloadBlob } from '../run/exportDb.js';
 import { sniffSnugFile } from '@snugprotocol/db';
-import { unwrapOpenedWrapper } from '../platform/openFile.js';
+import {
+  NOT_A_SNUG_FILE,
+  clearOpenUserFileError,
+  confirmThenReplaceUserFile,
+  confirmViaDialog,
+  openUserFileErrorStore,
+  unwrapOpenedWrapper,
+} from '../platform/openFile.js';
 import { receiveSharedBundle, sharedOpenRequestStore } from '../share/sharedInbox.js';
 import { FeedbackCard } from '../feedback/FeedbackCard.js';
 import { ADAPTER_DEFAULTS, labelFor, PROVIDER_LABELS } from '../run/ModelSelect.js';
@@ -1090,33 +1096,53 @@ function DataCard(): ReactElement {
 
   // BOTH importers SNIFF (TASK-20260904 AC15, owner Q4): a `.snug` is a user file OR an
   // app bundle, told apart by its first bytes. Hand the wrong kind to either button and
-  // it says so and points at the other — a bundle can never reach `importUserFile`
-  // (which replaces the whole file), a user file can never land on the shared shelf.
-  const onImport = (file: File | undefined): void => {
+  // it says so and points at the other — a bundle can never reach the replace path, a
+  // user file can never land on the shared shelf.
+  //
+  // AND A USER FILE ASKS FIRST (TASK-20261231-hardening S5). An import replaces the whole
+  // database, so it goes through the open-file route's one confirm-then-replace and the
+  // same in-page dialog; nothing is replaced until the user says so. Two places a failure
+  // can land, by when it happens: BEFORE the ask (not a Snug file, a wrapper that does not
+  // unwrap, a database this file may not replace) it is this card's own note; AFTER a
+  // confirmed ask it is the app-level banner, because this card may be gone by then.
+  //
+  // The input is cleared as soon as its file is read (AC 11): a browser fires no `change`
+  // for the file the input already holds, so without this a cancelled import could not be
+  // tried again with the same file.
+  const onImport = (input: HTMLInputElement): void => {
+    const file = input.files?.[0];
+    input.value = '';
     if (file === undefined) return;
     setDataError(undefined);
-    void file
-      .arrayBuffer()
-      .then(async (buffer) => {
-        const bytes = new Uint8Array(buffer);
+    clearOpenUserFileError();
+    void (async () => {
+      let userFile: Uint8Array;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
         const kind = sniffSnugFile(bytes);
         if (kind === 'app-bundle') {
           await addSharedFromBytes(bytes);
           setDataError('that file is a shared app, not a whole snug file — it has been added to “shared with you” on your apps page');
           return;
         }
-        if (kind === 'user-file-wrapper') {
-          // The artifact export (T4 AC6): the open-file route's one unwrap — sha verified,
-          // payload re-sniffed — then the ordinary import with the real bytes.
-          const unwrapped = await unwrapOpenedWrapper(bytes);
-          const copy = new ArrayBuffer(unwrapped.byteLength);
-          new Uint8Array(copy).set(unwrapped);
-          await importUserFile({ arrayBuffer: () => Promise.resolve(copy) });
+        if (kind === 'unknown') {
+          setDataError(NOT_A_SNUG_FILE);
           return;
         }
-        await importUserFile({ arrayBuffer: () => Promise.resolve(buffer) });
-      })
-      .catch((err: unknown) => setDataError(err instanceof Error ? err.message : String(err)));
+        // The artifact export (T4 AC6): the open-file route's one unwrap — sha verified,
+        // payload re-sniffed — so what is asked about is the real file inside.
+        userFile = kind === 'user-file-wrapper' ? await unwrapOpenedWrapper(bytes) : bytes;
+      } catch (err) {
+        setDataError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      try {
+        const result = await confirmThenReplaceUserFile(userFile, file.name, confirmViaDialog);
+        if (result.outcome === 'refused') setDataError(result.message);
+      } catch (err) {
+        openUserFileErrorStore.set(err instanceof Error ? err.message : String(err));
+      }
+    })();
   };
 
   const onAddSharedApp = (file: File | undefined): void => {
@@ -1268,7 +1294,7 @@ function DataCard(): ReactElement {
               type="file"
               accept=".snug,.sqlite,.json,application/x-sqlite3,application/octet-stream,application/json"
               style={{ display: 'none' }}
-              onChange={(event) => onImport(event.target.files?.[0])}
+              onChange={(event) => onImport(event.currentTarget)}
             />
           </label>
           {/* The THIRD button (owner Q4): a shared app someone sent as a `.snug` attachment
