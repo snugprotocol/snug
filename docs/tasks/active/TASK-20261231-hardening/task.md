@@ -87,6 +87,8 @@ Final list (S6, 2026-12-31), for after the merge. Evidence: ADR-0056, outcome of
 - **Releases**: a WhatsApp helper release (ws 8.23.4; both published archives hold the vulnerable 8.21.3), then a desktop release that pins it. react-router goes out with any Playground deploy, desktop or host kit release; the vulnerable code is in none of those bundles. No release delivers a zod fix.
 - **Dismiss**: tinypool #94 #95 (tolerable risk, until vitest 4); domutils #196 #205 (not used).
 - **Leave open**: zod #130. It is reachable at runtime and not fixed.
+- **Accepted by the run, yours to overrule**: (a) the five open advisories (tinypool ×2, domutils ×2, zod) until 2027-02-28; `pnpm audit:deps` is red from the day after. (b) App frames, for now, with no date: the runner parses an untrusted app's frame before it checks the size, so one frame can cost about 720 MB, and a 1.2 MB one throws uncaught. The ground is that the threat model excludes denial of service on the user's own browser tab; the runner is also in the desktop app and the host kit.
+- **Four tasks queued** (`next-steps/process-and-tests.md`, 2026-12-31), to approve: vitest 4, zod 4.6 and svgo on css-select 7, which end the entries in (a), so before 2027-02-28; and a size cap before `parseFrame`, which ends (b).
 
 ## Owner questions
 
