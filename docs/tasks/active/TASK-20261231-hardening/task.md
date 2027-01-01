@@ -79,13 +79,14 @@ S1, S4 and S5 start together (disjoint paths). S2 and S3 follow S1 because all t
 
 ### For the owner to approve (nothing here is done by the run)
 
-First draft; S6 replaces it with the final list.
-- **Close #213**: duplicate of #212, opened for a directory with no lockfile, cannot install.
-- **#232, #227, #212, #222, #220**: superseded by this task's PR; Dependabot closes each when `main` reaches its version. Close by hand any it leaves.
-- **#180 vitest 4**: keep open for `TASK-20261008-vitest-4-upgrade`.
-- **#223 fastify, #224 cookie, #219 rustls**: green patch bumps with no critical or high alert; merge on their own. #219 moves the desktop shell's TLS library, so read its desktop-shell leg.
-- **Releases that deliver the runtime fixes** (each the owner's act): a WhatsApp helper release (ws, zod), then a desktop release that pins it; a Playground deploy (zod, react-router).
-- **Dismiss** (only if S6 records them as dispositioned): zip #159 #160 as not used in the shipped target; tinypool #94 #95 as tolerable risk until vitest 4.
+Final list (S6, 2026-12-31), for after the merge. Evidence: ADR-0056, outcome of 2026-12-31.
+- **Close #222 zod, never merge it**: it changes what the protocol accepts; the queued zod task replaces it. **Close #213**: a duplicate of #212 for a directory with no lockfile.
+- **#232, #227, #212, #220**: superseded. Dependabot closes each when `main` reaches its version; close by hand any it leaves.
+- **#180 vitest 4**: keep open for its own task.
+- **#223 fastify, #224 cookie, #219 rustls**: checks green, no critical or high alert; merge on their own. #219 moves the desktop shell's TLS library, so read its desktop-shell leg.
+- **Releases**: a WhatsApp helper release (ws 8.23.4; both published archives hold the vulnerable 8.21.3), then a desktop release that pins it. react-router goes out with any Playground deploy, desktop or host kit release; the vulnerable code is in none of those bundles. No release delivers a zod fix.
+- **Dismiss**: tinypool #94 #95 (tolerable risk, until vitest 4); domutils #196 #205 (not used).
+- **Leave open**: zod #130. It is reachable at runtime and not fixed.
 
 ## Owner questions
 
