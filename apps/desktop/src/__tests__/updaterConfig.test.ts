@@ -19,6 +19,10 @@
 //    never per-frame, gate/ipc.ts amendment-16 doctrine).
 //  - ADR-0021 D8 stands: `bundle.targets` stays macOS-only (bundleTargets.test.ts owns
 //    the full claim; the updater block must not have grown a Windows installMode).
+//  - The crate's default features stay off (TASK-20261231-hardening S4a). They bring the
+//    `zip` crate into Cargo.lock for a Windows target Snug does not ship, and with it a
+//    critical and a high advisory. `rustls-tls` must then be named by hand: nothing
+//    else gives the updater's HTTP client TLS.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -72,5 +76,22 @@ describe('updater config (AC10)', () => {
     // explicit sidecar reap, ADR-0047 §10); a bare exit seat would be an unused door.
     expect(permissions).not.toContain('process:allow-exit');
     expect(permissions).not.toContain('process:default');
+  });
+});
+
+describe('the updater crate carries no unused zip reader (TASK-20261231-hardening S4a)', () => {
+  const lock = readFileSync(here('../../src-tauri/Cargo.lock'), 'utf8');
+  const manifest = readFileSync(here('../../src-tauri/Cargo.toml'), 'utf8');
+  const lockedCrates = [...lock.matchAll(/^name = "([^"]+)"$/gm)].map((m) => m[1]);
+
+  it('Cargo.lock holds the updater and no zip package', () => {
+    expect(lockedCrates).toContain('tauri-plugin-updater');
+    expect(lockedCrates).not.toContain('zip');
+  });
+
+  it('the manifest turns the default features off and keeps TLS', () => {
+    const line = /^tauri-plugin-updater = (.*)$/m.exec(manifest)?.[1] ?? '';
+    expect(line).toContain('default-features = false');
+    expect(line).toContain('features = ["rustls-tls"]');
   });
 });
