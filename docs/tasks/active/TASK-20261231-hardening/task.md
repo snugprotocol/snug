@@ -173,3 +173,7 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 - **S6, zod**: GHSA-mrhx-c7xc-m3w5 is not fixed: the three importers are pinned to 4.4.3. Class runtime-reachable; write "no fix inside this task's limits". 4.6.7 counts string caps in code points (admits more) and changes URL output: queue both as one task. For caps: SPEC_SYNC, or a UTF-16 check beside each (0 differences in 276,000 generated inputs, protocol schemas only; `connection-requirement.ts:310` needs its check before `z.url()`). Say the entry also covers the fixed transitive copies. #222 must not be merged; no release delivers zod.
 - **S6, app frames**: `packages/runner/src/host.ts:787` parses an app's frame with no size cap before it, and zod 4.6.7 does not close that. Record a disposition; queue the cap as a separate task. All boundaries: `s3.md`, Notes.
 - **Close-out**: no spec-changelog entry is due. No non-frozen install: it drops `@astrojs/sitemap`'s zod to 4.4.3.
+
+**From slice 6**
+
+- **Close-out**: `pnpm run check-brain` is red, from slice 3, so root `pnpm test` is too: `instants-and-urls-stable.test.ts:45` reads the manifests of `apps/playground` and `apps/server`. Declare both edges and a `dynamic` line in `brain/affected.json`.
