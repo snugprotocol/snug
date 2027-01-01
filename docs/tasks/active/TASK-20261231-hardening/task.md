@@ -1,6 +1,6 @@
 # TASK-20261231-hardening: Fix or disposition the critical and high dependency advisories; confirm before a Settings import replaces the file
 
-- **Status**: in-progress
+- **Status**: done
 - **Owner**: Jeetu
 - **Risk tier**: high (see [PROCESS.md](../../../engineering/PROCESS.md#risk-tiers)). Why: the zod fix changes the library that runs every `packages/protocol` schema and, unhandled, changes one published schema (C3); the lockfile moves under `packages/auth` and `packages/runner`; the Cargo lockfile of the desktop shell is a release input. Part B reaches C1: a restore from Settings must not bring credentials into a host where none can be used (plan review, finding 1).
 - **Branch**: `fix/TASK-20261231-hardening` (worktree `/Users/ji/SnugProtocol/snug-hardening`)
