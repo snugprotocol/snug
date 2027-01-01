@@ -114,3 +114,32 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 
 - **S6**: alerts #159, #160 and #161 are fixed in the tree: `zip` is gone from `Cargo.lock` (3fb16894). Nothing to deliver, as the DMG never had it. No allowlist entry and no dismissal. The updater's minor bump (2.14.1, rust 1.90) is not needed for these alerts.
 - **The desktop gate needs port 43120 to itself.** `SNUG_GATE_STUB_PORT` does not help: the shell's HTTP scope refuses any other port, and `stub-saw-signed-headers` fails. Another process on the port gives `EADDRINUSE`. Do not run it in two worktrees at once.
+
+**From slice 1**
+
+**S2**
+- Already done by the two overrides: wrangler/miniflare's ws (8.21.0 to 8.23.4) and sharp (0.35.2 to 0.35.6), and astro's sharp (0.35.4 to 0.35.6). Take the website's "before" build from `main`, not from this branch.
+- `pnpm update --depth Infinity <pkg>` changed nothing in pnpm 9.0.0. What worked for an in-range transitive: add a temporary override, install, remove it, `pnpm install --no-frozen-lockfile`; the lockfile keeps the version.
+- `check-overrides` refuses a target in another major than the key's bounds. parse5 (`>=7.0.0 <8.1.1`) has no fix in major 7, so a 7.x consumer needs its parent moved or a disposition. Write one override per major (undici 7 and 8).
+- `better-sqlite3` in a worktree is built for the Node that installed it (24 here). For Node 22, run its `prebuild-install` under 22, and put the old file back afterwards.
+
+**S3**
+- A helper tree built today resolves **zod 4.6.7**: `helper-tree.mjs` passes the protocol's `^4` range to a fresh npm install. The next helper release has zod's new datetime behaviour whatever the lockfile says, so the fallback (stay on 4.4.3) would also have to narrow that range.
+
+**S6, evidence per advisory** (48 alerts re-measured 2026-12-31, the same set as the plan's)
+
+| Alerts | Package | Class and evidence | Result |
+|---|---|---|---|
+| #191 #121 | vite 6 | build/dev-only: direct dev dependency of four apps, and under vitest | fixed, 6.4.6 |
+| #197 #198 | react-router | runtime-unreachable: app source uses only the browser, hash and memory routers; `SingleFetchRedirect` and `/__manifest` are in react-router's dist and in none of the playground, host and desktop bundles | fixed in the tree, 7.18.8; reaches users by a Playground deploy, a desktop release and a host kit/plugin release |
+| #109 #110 #115 | MCP SDK | build/dev-only: imported only by `apps/host-mcp/src/__tests__/mcp-interop.test.ts`; not in `dist/snug-mcp.mjs` | fixed, 1.32.0 |
+| #199 #185 #180, #131 | cross-spawn, body-parser | build/dev-only: only under the MCP SDK | fixed, 7.1.2 and 2.4.0 |
+| #75 #85 | brace-expansion | runtime-unreachable: `@fastify/static` calls glob only with `wildcard: false`; `apps/server/src/app.ts` passes `root` alone | fixed, 5.1.6 |
+| #179 #207 #208 #210 #211 | ws | runtime-reachable in the WhatsApp helper: baileys opens a ws client to WhatsApp's servers, so the other end must be WhatsApp or sit inside its TLS. Dev-only under wrangler | fixed in the tree, 8.23.4; **not in what users have** |
+| #50 #100 | sharp | not in the helper (absent from a built tree and from the released archive); build/dev-only under astro and wrangler | fixed, 0.35.6 |
+
+- **The released helper is still vulnerable.** The published aarch64 archive of `helper-whatsapp-sidecar-v0.1.0` (sha256 equal to the pin in `helpers.json`) holds ws 8.21.3, zod 4.4.3, baileys 7.0.0-rc14. The x86_64 archive was not opened. A tree built today with `buildHelperTree(…, { omitPeers: true })` holds ws 8.23.4, zod 4.6.7 and no sharp. No lockfile change reaches users: it takes a new helper release, then a desktop release that pins it.
+- Left in the gate: js-yaml, undici, devalue, source-map-js, vite 8, http-cache-semantics, parse5, domutils (S2); zod (S3); tinypool ×2 (S6).
+
+**Close-out**
+- `docs/code-map/tooling.md` has no row for `check-overrides` yet.
