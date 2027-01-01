@@ -19,8 +19,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createMemoryBackend, openUserDb, wrapUserFile, type MemoryBackend, type PersistenceBackend, type UserDb } from '@snugprotocol/db';
-import { APP_BUNDLE_FORMAT, USERDB_FILE } from '@snugprotocol/protocol';
+import { createMemoryBackend, encryptContainer, generateRecoveryKey, openUserDb, wrapUserFile, type MemoryBackend, type PersistenceBackend, type UserDb } from '@snugprotocol/db';
+import { APP_BUNDLE_FORMAT, USERDB_FILE, USERDB_LIMITS } from '@snugprotocol/protocol';
 
 import type { SnugPlatform } from '../platform/platform.js';
 import { locateWasm } from './userdbTestHelper.js';
@@ -75,9 +75,9 @@ function torn(): Uint8Array {
   return bytes;
 }
 
-/** Past the 5 MiB import cap, with a valid header. */
+/** One byte past the import cap, with a valid header. */
 function tooLarge(): Uint8Array {
-  const bytes = new Uint8Array(6 * 1024 * 1024);
+  const bytes = new Uint8Array(USERDB_LIMITS.MAX_USERDB_BYTES + 1);
   bytes.set(SQLITE_MAGIC);
   return bytes;
 }
@@ -400,10 +400,10 @@ describe('Settings → import snug file: what never reaches the replace prompt (
 
 describe('Settings → import snug file: a failure after the confirm reaches the app-level banner (AC 12)', () => {
   it.each([
-    ['too large', async () => tooLarge()],
-    ['written by a newer Snug', tooNew],
-    ['not openable', async () => torn()],
-  ])('a confirmed file that is %s fails in the banner, never silently, and replaces nothing', async (_label, make) => {
+    ['too large', async () => tooLarge(), /cap is/],
+    ['written by a newer Snug', tooNew, /schema v9999/],
+    ['not openable', async () => torn(), /not an openable/],
+  ])('a confirmed file that is %s fails in the banner, never silently, and replaces nothing', async (_label, make, why) => {
     const g = await ready();
     await renderApp(g);
 
@@ -412,7 +412,7 @@ describe('Settings → import snug file: a failure after the confirm reaches the
     click(replaceDialog(), /^replace$/);
 
     await settleUntil(() => failureBanner() !== null, 'the failure banner');
-    expect(g.openFile.openUserFileErrorStore.get()).not.toBeNull();
+    expect(g.openFile.openUserFileErrorStore.get(), 'each row fails for its own reason').toMatch(why);
     expect(settingsNote(), 'a post-confirm failure belongs to the banner — the card may be gone by then').toBe('');
     expect(appNames(g.db)).toEqual(['Mine']);
   });
@@ -463,6 +463,86 @@ describe('the database could not open (AC 10): `corrupt` restores through Settin
     await settleUntil(() => g.openFile.openUserFileErrorStore.get() !== null, 'the failure', 10_000);
     expect(g.openFile.openUserFileErrorStore.get()).toMatch(/still could not be opened/);
     expect(g.userdb.userDbStatusStore.get().state).not.toBe('ready');
+  });
+
+  it('a backup written by a newer Snug is refused before anything is written, so an older backup can still be restored', async () => {
+    const backend = createMemoryBackend();
+    const g = await booted(backend, torn());
+    const before = stored(backend);
+    const confirm = vi.fn(async () => true);
+
+    await expect(g.openFile.confirmThenReplaceUserFile(await tooNew(), 'future.snug', confirm)).rejects.toThrow(/newer version of Snug/);
+    expect(g.userdb.userDbStatusStore.get().state, 'the way back must stay open').toBe('corrupt');
+    expectUnwritten(backend, before);
+
+    const result = await g.openFile.confirmThenReplaceUserFile(await donorBytes('Rescued App'), 'backup.snug', confirm);
+    expect(result).toEqual({ outcome: 'replaced' });
+    expect(appNames(await g.userdb.getUserDb())).toEqual(['Rescued App']);
+  });
+
+  it('a passphrase-protected backup is restored: it lands on the unlock screen, which is not a failure', async () => {
+    const backend = createMemoryBackend();
+    const g = await booted(backend, torn());
+    const secrets = { passphrase: 'a long enough passphrase', recoveryKey: generateRecoveryKey() };
+    const sealed = await encryptContainer(await donorBytes('Protected App'), secrets);
+
+    const result = await g.openFile.confirmThenReplaceUserFile(sealed, 'protected.snug', async () => true);
+
+    expect(result).toEqual({ outcome: 'replaced' });
+    expect(g.userdb.userDbStatusStore.get().state).toBe('locked');
+    expect(await g.userdb.unlockUserDb({ passphrase: secrets.passphrase })).toBe(true);
+    expect(appNames(await g.userdb.getUserDb())).toEqual(['Protected App']);
+  });
+});
+
+describe('the ask matches what the yes does: a database that changed state meanwhile asks again', () => {
+  it('confirmed while the database is still opening, and the open ends `corrupt`: asked again as a restore, never parked in silence', async () => {
+    const inner = createMemoryBackend();
+    await inner.save(USERDB_FILE, torn());
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = true;
+    const backend: PersistenceBackend = {
+      kind: inner.kind,
+      load: async (file) => {
+        if (held) await gate;
+        return inner.load(file);
+      },
+      save: (file, bytes) => inner.save(file, bytes),
+    };
+    const g = await graph(webWithBackend(backend));
+    void g.userdb.bootUserDb();
+    expect(g.userdb.userDbStatusStore.get().state).toBe('opening');
+    const asked: boolean[] = [];
+
+    const result = await g.openFile.confirmThenReplaceUserFile(await donorBytes('Rescued App'), 'backup.snug', async ({ needsRestore }) => {
+      asked.push(needsRestore);
+      held = false;
+      release();
+      return true;
+    });
+
+    expect(asked).toEqual([false, true]);
+    expect(result).toEqual({ outcome: 'replaced' });
+    expect(appNames(await g.userdb.getUserDb())).toEqual(['Rescued App']);
+  });
+
+  it('asked as a restore ("nothing to lose"), and the database is open by the yes: asked again as a replacement, and a no keeps the data', async () => {
+    const g = await ready(webWithBackend(createMemoryBackend()));
+    g.userdb.userDbStatusStore.set({ state: 'load-failed', message: 'torn' });
+    const asked: boolean[] = [];
+
+    const result = await g.openFile.confirmThenReplaceUserFile(await donorBytes('Ported App'), 'backup.snug', async ({ needsRestore }) => {
+      asked.push(needsRestore);
+      g.userdb.userDbStatusStore.set({ state: 'ready' });
+      return needsRestore;
+    });
+
+    expect(asked).toEqual([true, false]);
+    expect(result).toEqual({ outcome: 'declined' });
+    expect(appNames(g.db)).toEqual(['Mine']);
   });
 });
 
