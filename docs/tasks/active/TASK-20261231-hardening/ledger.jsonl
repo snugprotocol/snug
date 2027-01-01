@@ -45,3 +45,6 @@
 {"at":"2027-01-01T04:43:36.698Z","slice":3,"commit":"04e80adb8fd5","tree":"04e80adb8fd5","command":"pnpm --filter @snugprotocol/protocol test","exit":0,"seconds":2.5}
 {"at":"2027-01-01T04:43:39.243Z","slice":3,"commit":"04e80adb8fd5","tree":"04e80adb8fd5","command":"pnpm exec turbo run build --filter=playground^... && pnpm --filter playground exec vitest run src/__tests__/accessWriteCardInstant.test.ts src/__tests__/chatCrossAppCard.test.tsx","exit":0,"seconds":4.9}
 {"at":"2027-01-01T04:43:44.095Z","slice":3,"commit":"04e80adb8fd5","tree":"04e80adb8fd5","command":"git diff --exit-code main -- packages/protocol/schemas","exit":0,"seconds":0}
+{"at":"2027-01-01T04:53:22.254Z","slice":6,"commit":"9819785e7d2d","tree":"9819785e7d2d","command":"pnpm audit:deps","exit":0,"seconds":2.5}
+{"at":"2027-01-01T04:53:24.782Z","slice":6,"commit":"9819785e7d2d","tree":"9819785e7d2d","command":"pnpm run check-overrides","exit":0,"seconds":0.2}
+{"at":"2027-01-01T04:53:24.972Z","slice":6,"commit":"9819785e7d2d","tree":"9819785e7d2d","command":"pnpm run check-context-budget","exit":0,"seconds":0.8}
