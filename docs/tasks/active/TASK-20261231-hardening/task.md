@@ -143,3 +143,16 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 
 **Close-out**
 - `docs/code-map/tooling.md` has no row for `check-overrides` yet.
+
+**From slice 5**
+
+- **One function replaces the file from a pick**: `confirmThenReplaceUserFile(bytes, name, confirm)` in `apps/playground/src/platform/openFile.ts`. `handleOpenedUserFile` (after its silent gates) and Settings' `DataCard.onImport` both call it. It returns `replaced`, `declined` or `refused` with a sentence; a failure after a confirmed ask is thrown, and the caller sends it to `openUserFileErrorStore`.
+- **One table of limits**: `userDbReplaceRefusal()` in `state/userdb.ts`, read before the ask, after it, and at the top of `restoreUserDbFromBytes`. `userDbNeedsRestore()` no longer counts `unsupported`: only `corrupt` and `load-failed`.
+- **Host restore is refused, not stripped** (AC 10 allowed either). A strip needs a second open of the candidate and cannot reach inside a protected file. The way in on the kit is "start fresh", then the ordinary import, which reconciles and strips. The local runner can use credentials (`connections` on), so it restores like the desktop.
+- **Plan-review finding 1, confirmed by running it**: before the change, under the host platform `restoreUserDbFromBytes` resolved and wrote a file's `snug_secrets` raw (the host row in `hostSettings.test.tsx` failed first with "promise resolved").
+- **Open, not changed (item 2's other half)**: a restore adopts the picked file whole. No reconciliation, no F15. That is the desktop open route's behaviour since before this task; it is now also reachable from Settings while the file is `corrupt`, on the desktop and the local runner. F15 is pinned for the import route only. `docs/next-steps/security.md` item 2 says so. A candidate for its own task with R-20.
+- **Seen, left alone**: the banner's fixed sentence "Nothing was changed" is untrue after a restore that failed to open (the backend was already written); "add shared app" does not clear its input, so the same bundle cannot be re-picked after a refusal.
+- **For S3**: `apps/playground/src/__tests__/settingsImportConfirm.test.tsx` is new; it renders the whole `App` and mocks `../run/wasm.js`. It must stay green under zod 4.6.6.
+- **For the close-out**: the threat model is now v3.17 (header, one "What v3.17 added" bullet, the A5 row, one new §5 row); `pnpm run check-threat-model` passes (734). This machine has Node 24.16.0 only: every run below was on it, none on Node 22. The host e2e needs `pnpm --filter host build` first; the playground's e2e has no import step.
+- **Tests first**: commit `b28b539a` holds the 23 new tests alone, and all 23 failed on that tree (19 in `settingsImportConfirm.test.tsx`, 4 host rows in `hostSettings.test.tsx`). Afterwards that file changed in its harness only (named wait deadlines, the `load-failed` backend, `sql.js` typing); no assertion changed.
+- **Also green on this code**: `pnpm --filter playground test` (372 files, 9223 passed, 3 skipped), `pnpm --filter host test` (814), `pnpm --filter desktop test` (328), `pnpm run check-context-budget`.
