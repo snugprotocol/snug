@@ -109,3 +109,8 @@ Cargo `zip` (alerts #159 critical GHSA-m665-v7pm-7grj, fixed in 9.0.5; #160 high
 - **Class: not-a-shipped-target.** `zip` 4.6.1 has one parent, `tauri-plugin-updater` 2.10.1, which declares it under `cfg(target_os = "windows")` behind its default feature `zip`. `cargo tree --locked -i zip --target <t>` prints it for `all` and `x86_64-pc-windows-msvc`, and nothing for `aarch64-apple-darwin`, `x86_64-apple-darwin` (the two halves of the universal DMG) or `x86_64-unknown-linux-gnu`. Snug bundles `app` and `dmg` only (`bundleTargets.test.ts`).
 - **No fix by an in-range release.** 2.10.1 is the last 2.10.x. Releases 2.8.0 to 2.14.0 ask for `zip ^4`; 2.14.1 is the first to ask for `^9`.
 - **Fix without a release: row a.** With the updater's `zip` feature off, `zip` leaves `Cargo.lock`. S6: if row a is done, #159 to #161 are "fixed in the tree" (package gone; nothing to deliver, the DMG never had it) and need no allowlist entry and no dismissal. If it is not, they are not-a-shipped-target, `tool: "cargo"`.
+
+**From slice 8**
+
+- **S6**: alerts #159, #160 and #161 are fixed in the tree: `zip` is gone from `Cargo.lock` (3fb16894). Nothing to deliver, as the DMG never had it. No allowlist entry and no dismissal. The updater's minor bump (2.14.1, rust 1.90) is not needed for these alerts.
+- **The desktop gate needs port 43120 to itself.** `SNUG_GATE_STUB_PORT` does not help: the shell's HTTP scope refuses any other port, and `stub-saw-signed-headers` fails. Another process on the port gives `EADDRINUSE`. Do not run it in two worktrees at once.
